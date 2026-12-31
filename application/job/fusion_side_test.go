@@ -443,7 +443,7 @@ func (s *optionsSpy) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.T
 	return nil
 }
 
-func (s *optionsSpy) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+func (s *optionsSpy) Steer(context.Context, string, valueobject.UserInput, *entity.Message, string, func()) bool {
 	return false
 }
 
@@ -941,7 +941,7 @@ func (boomAgentRuntime) Prompt(context.Context, dservice.AgentPrompt, event.Turn
 	return errors.New("transient upstream failure")
 }
 
-func (boomAgentRuntime) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+func (boomAgentRuntime) Steer(context.Context, string, valueobject.UserInput, *entity.Message, string, func()) bool {
 	return false
 }
 

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jahrulnr/nusashell/application/transcript"
@@ -283,11 +284,9 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if ht == nil || relayedTool(tc.Name()) {
 			return
 		}
-		toolHooks.Add(1)
-		go func() {
-			defer toolHooks.Done()
+		toolHooks.Go(func() {
 			ht.toolPostEventFor(ctx, tc.Name(), hookToolInput(tc.Input(), nil), tc.ID(), tc.Output(), nil)
-		}()
+		})
 	}
 	// emitLocked is the mutex-held body every callback shares: record the
 	// events that would write the room, track the last update stamp, then
@@ -582,19 +581,58 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 	}()
 	promptInputs := []entity.Message{input}
+	// A confined turn's replay hides every reminder: it renders and
+	// acknowledges no background completions, and no input it carries —
+	// however owner-looking — releases the hold for them.
+	confined := dservice.ConfinedWorkspace(ctx)
 	// Unread background finishes ride the prompt as app context. The closure
 	// remembers the records it rendered so the turn can acknowledge those once
 	// the conversation saved; a failed attempt or a rate-limit retry clears
 	// nothing, and the next prompt reads the same records again.
 	var renderedCompletions []dservice.Completion
+	claims := newCompletionClaims()
+	// The turn is the owner's own carrier when its initiation is the owner's
+	// act or an accepted owner steer folds into it; a machine start (a wake,
+	// an automatic continue, an agent follow) never is.
+	ownerTurn := !follow && ownerCarrierFrom(ctx) && !confined
+	var ownerSteered atomic.Bool
+	// ownerFollowUp marks the one prompt being assembled: true only when
+	// that prompt actually carries a claimed owner steer. Such a prompt
+	// spends every fresh pending record — including finishes that landed
+	// after the turn-start snapshot — the same privilege an accepted live
+	// steer has; every other prompt stays inside the snapshot. It is read
+	// and written only on this goroutine, inside Prompt's call.
+	var ownerFollowUp bool
+	// completionSnapshot holds the occurrence keys pending at the moment the
+	// turn first went running: a prompt that is not an owner follow-up may
+	// spend only those still pending — a finish that lands later waits for
+	// an accepted owner steer or the safe wake, never for a prompt that
+	// could still fail.
+	var completionSnapshot map[string]bool
 	var completions func() string
-	if !follow && d.Completions != nil {
+	if !follow && d.Completions != nil && !confined {
 		completions = func() string {
-			pending := d.Completions.PendingCompletions(convID)
+			// Held completions belong to the owner: a prompt of a turn that is
+			// neither the owner's own nor carrying the owner's steer reads
+			// none of them — the records stay pending for an owner carrier.
+			if conv.CompletionHeld() && !ownerTurn && !ownerSteered.Load() {
+				return ""
+			}
+			var pending []dservice.Completion
+			if ownerFollowUp {
+				pending = claims.fresh(d.Completions.PendingCompletions(convID))
+			} else {
+				for _, c := range d.Completions.PendingCompletions(convID) {
+					if completionSnapshot[c.Key()] {
+						pending = append(pending, c)
+					}
+				}
+			}
 			if len(pending) == 0 {
 				return ""
 			}
 			renderedCompletions = pending
+			claims.reserve(pending)
 			return RenderCompletions(pending)
 		}
 	}
@@ -632,6 +670,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		prevFailure, prevFailed := conv.Failure()
 		prevInterruption, prevInterrupted := conv.Interruption()
 		prevHold, held := CurrentAgentHold(convID)
+		if completionSnapshot == nil && !follow && d.Completions != nil {
+			// The turn-start snapshot: taken the moment before the first
+			// prompt stores running, so a completion landing inside the
+			// running window is never this turn's to spend.
+			pending := d.Completions.PendingCompletions(convID)
+			completionSnapshot = make(map[string]bool, len(pending))
+			for _, c := range pending {
+				completionSnapshot[c.Key()] = true
+			}
+		}
 		// Each prompt — a follow-up for steering included — is a turn the
 		// agent may die under; it stores running until its outcome lands.
 		if perr := d.startOutcome(ctx, conv); perr != nil {
@@ -713,7 +761,49 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 								}
 							}
 						}
-						if !d.AgentRuntime.Steer(live, convID, in.input, in.record, settle) {
+						// Only the owner's own words — web input or a
+						// verified owner-private channel line — may carry
+						// the room's unread finishes as app context on the
+						// same request, a separate reminder block, never
+						// the owner's words. A channel contact's steer
+						// folds in as conversation but does not spend the
+						// owner's record. Only records no carrier of this
+						// turn already took ride it, and only an accepted
+						// delivery reserves the snapshot; a refused steer
+						// leaves every record for the prompt or the wake.
+						appContext := ""
+						var snap *steerCompletionSnapshot
+						owner := in.input.OwnerChat(origin.Kind)
+						if in.record != nil {
+							owner = in.record.OwnerChat()
+						}
+						// A confined turn is never a completion carrier, so
+						// its owner-looking input neither rides the snapshot
+						// nor releases the hold.
+						carrier := owner && !confined
+						if carrier && d.Completions != nil {
+							if fresh := claims.fresh(d.Completions.PendingCompletions(convID)); len(fresh) > 0 {
+								snap = &steerCompletionSnapshot{
+									text:        entity.ReminderText(entity.RecordReminder(CompletionRecord, RenderCompletions(fresh))),
+									completions: fresh,
+								}
+								appContext = snap.text
+							}
+						}
+						delivered := func() {
+							settle()
+							if carrier {
+								// Only a delivery the runtime accepted makes
+								// this turn an owner carrier — a refused steer,
+								// or one withdrawn before the follow-up could
+								// claim it, releases nothing.
+								ownerSteered.Store(true)
+							}
+							if snap != nil {
+								claims.accept(*snap)
+							}
+						}
+						if !d.AgentRuntime.Steer(live, convID, in.input, in.record, appContext, delivered) {
 							if in.input.InputID != "" && d.Inputs != nil {
 								_ = d.Inputs.ReleaseClaim(ctx, in.input.InputID, steerClaim)
 							}
@@ -782,6 +872,47 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		mu.Unlock()
 		stopLive()
 		steering.Wait()
+		// Completions the prompt itself rendered become their own harness
+		// reminder line — the durable record of what the turn was shown,
+		// so a reopened transcript still carries the report's detail. It
+		// persists and acknowledges only on a prompt that returned clean:
+		// a failed prompt leaves every record pending for the next turn,
+		// and a persistence failure keeps them pending while surfacing
+		// the error.
+		if err == nil && len(renderedCompletions) > 0 {
+			user, uerr := entity.NewUserMessage(valueobject.UserInput{
+				Text: entity.ReminderText(entity.RecordReminder(CompletionRecord, RenderCompletions(renderedCompletions))),
+			})
+			if uerr != nil {
+				return uerr
+			}
+			user.SetUserType(enum.LLMUserTypeHarness)
+			user.SetCompletionReceipts(completionReceipts(renderedCompletions))
+			if _, perr := d.Convs.AppendMessage(context.WithoutCancel(ctx), convID, user); perr != nil {
+				return perr
+			}
+			d.Completions.AcknowledgeCompletions(convID, renderedCompletions)
+			renderedCompletions = nil
+		}
+		// Completions an accepted steer carried become their own harness
+		// reminder lines — the transcript's record of what the turn was
+		// shown mid-turn, never the owner's words. Each acknowledges as its
+		// line commits: the agent already received the record on the
+		// accepted steer, so a turn that fails afterwards must not
+		// redeliver it on Continue, and a persistence failure leaves that
+		// snapshot pending while surfacing the error.
+		for _, snap := range claims.drain() {
+			user, uerr := entity.NewUserMessage(valueobject.UserInput{Text: snap.text})
+			if uerr != nil {
+				return uerr
+			}
+			user.SetUserType(enum.LLMUserTypeHarness)
+			user.SetCompletionReceipts(completionReceipts(snap.completions))
+			if _, perr := d.Convs.AppendMessage(context.WithoutCancel(ctx), convID, user); perr != nil {
+				return perr
+			}
+			d.Completions.AcknowledgeCompletions(convID, snap.completions)
+		}
 		mu.Lock()
 		pending := reports.drain()
 		streamErr := rs.err
@@ -989,7 +1120,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				}
 			}
 		} else {
-			conv.SetTerminal(terminal)
+			conv.Complete(ownerTurn || ownerSteered.Load())
 		}
 		// The runtime appends the reply even when the turn broke off —
 		// partial output is history the owner already watched stream. The
@@ -1036,10 +1167,6 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			return err
 		}
 		ClearAgentHold(convID)
-		if len(renderedCompletions) > 0 {
-			d.Completions.AcknowledgeCompletions(convID, renderedCompletions)
-			renderedCompletions = nil
-		}
 		lastUpdate = 0
 		rateAttempts = 0
 		cut = nil
@@ -1053,7 +1180,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		var stopNext *entity.Message
 		stopChecked := false
 		for {
-			if !stopChecked && !follow && ht != nil && !dservice.ConfinedWorkspace(ctx) && !steers.waiting() {
+			if !stopChecked && !follow && ht != nil && !confined && !steers.waiting() {
 				stopChecked = true
 				// The tools the agent ran itself finish their PostToolUse
 				// hooks first, so a Stop block is the turn's last word.
@@ -1125,6 +1252,19 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 					}
 					claimed = delivered
 					if len(claimed) > 0 {
+						// An owner steer that missed the live-steering window is
+						// still the owner's own words: the follow-up prompt this
+						// run becomes is an owner carrier — unless the turn is
+						// confined, which is never one. The flag is per-prompt:
+						// only a prompt that actually contains the claimed
+						// owner input may spend arrivals past the snapshot.
+						ownerFollowUp = false
+						for _, e := range claimed {
+							if !confined && ((e.record != nil && e.record.OwnerChat()) || (e.record == nil && e.input.OwnerChat(origin.Kind))) {
+								ownerSteered.Store(true)
+								ownerFollowUp = true
+							}
+						}
 						break
 					}
 				}
@@ -1135,9 +1275,11 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				}
 				// The Stop hook sent the turn on: the agent is prompted with
 				// the reminder just stored, and any context waiting rides
-				// after it.
+				// after it. A hook reminder is no owner steer — the prompt
+				// stays inside the turn-start snapshot.
 				input = *stopNext
 				promptInputs = []entity.Message{*stopNext}
+				ownerFollowUp = false
 				if taken, terr := d.takeHookContext(ctx, convID, conv, ht, false); terr != nil {
 					return terr
 				} else {

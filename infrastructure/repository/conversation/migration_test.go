@@ -951,12 +951,15 @@ func TestAgentOptionsSecondRunNoop(t *testing.T) {
 
 func TestAgentOptionsStepRegistered(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 9 {
-		t.Fatalf("steps = %d, want 9", len(steps))
+	if len(steps) != 10 {
+		t.Fatalf("steps = %d, want 10", len(steps))
 	}
-	last := steps[8]
-	if last.Version != 11 || last.Name != "watch_room_label" || last.Apply == nil {
-		t.Fatalf("step 11 = %+v", last)
+	last := steps[9]
+	if last.Version != 12 || last.Name != "completion_hold_from_failure" || last.Apply == nil {
+		t.Fatalf("step 12 = %+v", last)
+	}
+	if prior := steps[8]; prior.Version != 11 || prior.Name != "watch_room_label" || prior.Apply == nil {
+		t.Fatalf("step 11 = %+v", prior)
 	}
 	if prior := steps[7]; prior.Version != 10 || prior.Name != "skill_loop_takeout" || prior.Apply == nil {
 		t.Fatalf("step 10 = %+v", prior)
@@ -1232,7 +1235,7 @@ func TestBrowserRecordingTakeoutRemovesRecordingStoreAndIsNoop(t *testing.T) {
 
 func TestBrowserRecordingTakeoutStepRegisteredAndRoomLoads(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 9 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
+	if len(steps) != 10 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
 		t.Fatalf("step = %+v", steps)
 	}
 	if steps[6].Version != 8 || steps[6].Name != "worker_takeout" || steps[6].Apply == nil {
@@ -1240,6 +1243,9 @@ func TestBrowserRecordingTakeoutStepRegisteredAndRoomLoads(t *testing.T) {
 	}
 	if steps[7].Version != 10 || steps[7].Name != "skill_loop_takeout" || steps[7].Apply == nil {
 		t.Fatalf("step 10 = %+v", steps[7])
+	}
+	if steps[9].Version != 12 || steps[9].Name != "completion_hold_from_failure" || steps[9].Apply == nil {
+		t.Fatalf("step 12 = %+v", steps[9])
 	}
 	if steps[3].Version != 4 || steps[3].Name != "browser_recording_takeout" || steps[3].Apply == nil {
 		t.Fatalf("step 4 = %+v", steps[3])
@@ -1551,5 +1557,84 @@ func TestWatchRoomLabelMigration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// --- completion_hold_from_failure -------------------------------------------
+
+// A released room whose last outcome was a public 4xx/5xx failure parked its
+// unread completions without writing the hold down; the step derives the hold
+// from the stored outcome so the upgraded wake path does not spend them.
+func TestCompletionHoldFromFailureMigration(t *testing.T) {
+	base := `"id":"c_hold","environment":"local","title":"room","usage":{},"messageCount":1,"activeCount":1,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:05Z","future":{"keep":1},`
+	for _, tc := range []struct {
+		name     string
+		outcome  string
+		wantHold bool
+	}{
+		{"failed behind a 500", `"terminal":"failed","failure":{"status":500,"message":"upstream gone","at":"2025-01-02T03:04:06Z"}`, true},
+		{"failed behind a 404", `"terminal":"failed","failure":{"status":404,"message":"not found","at":"2025-01-02T03:04:06Z"}`, true},
+		{"failed behind a 302", `"terminal":"failed","failure":{"status":302,"message":"redirect","at":"2025-01-02T03:04:06Z"}`, false},
+		{"completed", `"terminal":"completed"`, false},
+		{"hold already stored false", `"terminal":"failed","failure":{"status":500,"message":"upstream gone","at":"2025-01-02T03:04:06Z"},"completionHold":false`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storageDir, convDir := migStorage(t, "c_hold")
+			backupDir := filepath.Join(t.TempDir(), "backups")
+			orig := `{` + base + tc.outcome + `}`
+			writeMetaRaw(t, convDir, orig)
+
+			if err := migrateCompletionHoldFromFailure(t.Context(), storageDir, backupDir); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(convDir, metaFile)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				CompletionHold *bool          `json:"completionHold"`
+				Future         map[string]int `json:"future"`
+			}
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if doc.Future["keep"] != 1 {
+				t.Fatalf("meta = %s, want every other field kept", raw)
+			}
+			if tc.wantHold {
+				if doc.CompletionHold == nil || !*doc.CompletionHold {
+					t.Fatalf("meta = %s, want completionHold true", raw)
+				}
+				// The backup holds the original bytes.
+				bak, err := os.ReadFile(filepath.Join(backupDir, "c_hold", metaFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(bak) != orig {
+					t.Fatal("backup does not hold original bytes")
+				}
+				// A second run changes nothing.
+				if err := migrateCompletionHoldFromFailure(t.Context(), storageDir, backupDir); err != nil {
+					t.Fatal(err)
+				}
+				again, _ := os.ReadFile(path)
+				if string(again) != string(raw) {
+					t.Fatal("second run rewrote the file")
+				}
+				return
+			}
+			// Skipped records are never rewritten: the stored-false case
+			// keeps its key, the rest keep no completionHold at all.
+			if string(raw) != orig {
+				t.Fatalf("meta = %s, want the file untouched", raw)
+			}
+		})
+	}
+
+	// No conversations dir at all is a fresh install, not an error.
+	storageDir, _ := migStorage(t, "none")
+	if err := migrateCompletionHoldFromFailure(t.Context(), storageDir, t.TempDir()); err != nil {
+		t.Fatalf("missing conversations: %v", err)
 	}
 }

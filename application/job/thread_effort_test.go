@@ -100,7 +100,7 @@ func (stubAgentRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ even
 	return nil
 }
 
-func (stubAgentRuntime) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+func (stubAgentRuntime) Steer(context.Context, string, valueobject.UserInput, *entity.Message, string, func()) bool {
 	return false
 }
 

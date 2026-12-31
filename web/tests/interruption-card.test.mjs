@@ -54,7 +54,7 @@ beforeEach(() => {
 });
 
 test('each cause titles the card its own way', () => {
-  const titles = { restart: 'Interrupted by a restart', transient: 'Interrupted by a network drop', user: 'You stopped this turn', 'caller-gone': 'The turn was cut off' };
+  const titles = { restart: 'Interrupted by a restart', transient: 'Interrupted by a network drop', 'no-answer': 'Interrupted — the model gave no answer', user: 'You stopped this turn', 'caller-gone': 'The turn was cut off' };
   for (const [cause, title] of Object.entries(titles)) {
     const r = chat.room('c_' + cause);
     Object.assign(r, interruptedRoom({ id: 'c_' + cause, info: { ...interruptedRoom().info, interruption: { cause, at: '2026-12-08T02:00:00Z' } } }));
@@ -118,8 +118,8 @@ test('an agent room gets no checkbox and no Continue now', () => {
   } finally { unmount(host); }
 });
 
-test('a restart, death, or network cut with its try unspent states the shared limit', () => {
-  for (const cause of ['restart', 'died', 'transient']) {
+test('a restart, death, no-answer reply, or network cut with its try unspent states the shared limit', () => {
+  for (const cause of ['restart', 'died', 'no-answer', 'transient']) {
     const r = chat.room('c_' + cause);
     Object.assign(r, interruptedRoom({
       id: 'c_' + cause,

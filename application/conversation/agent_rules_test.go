@@ -129,9 +129,10 @@ func TestElicitationBroker(t *testing.T) {
 	if len(resolved) != 1 || resolved[0] != "accept" || len(app.PendingElicitations("c_form")) != 0 {
 		t.Fatalf("resolved = %v", resolved)
 	}
-	// The first resolution stands — an answer for the settled request 404s.
-	if err := app.AnswerElicitation("c_form", e.ID(), valueobject.ElicitationAnswer{Action: "decline"}); apperror.As(err).StatusCode() != 404 {
-		t.Fatalf("an answer after resolution = %v, want 404", err)
+	// The first resolution stands — an answer for the settled request
+	// hears 409 until the request's deadline.
+	if err := app.AnswerElicitation("c_form", e.ID(), valueobject.ElicitationAnswer{Action: "decline"}); apperror.As(err).StatusCode() != 409 {
+		t.Fatalf("an answer after resolution = %v, want 409", err)
 	}
 }
 

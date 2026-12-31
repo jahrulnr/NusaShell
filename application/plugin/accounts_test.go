@@ -685,7 +685,7 @@ func TestAccountListPaginationAndQuery(t *testing.T) {
 	ctx := context.Background()
 	app, _, _, _, _, _ := accountFixture(t)
 	id := installMailacct(t, app)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		alias := fmt.Sprintf("acct%d", i)
 		pw := "pw"
 		if _, err := app.SaveAccount(ctx, id, alias,

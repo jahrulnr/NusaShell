@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -124,9 +125,7 @@ func TestProbeAuthStatusOtherAnswers(t *testing.T) {
 			env := map[string]string{
 				"FAKE_ACP_AUTH": "1", "FAKE_ACP_AUTH_OPEN": "1", "FAKE_ACP_AUTH_STATUS": "1",
 			}
-			for k, v := range extra {
-				env[k] = v
-			}
+			maps.Copy(env, extra)
 			a := probeCandidate(t, "candidate", env)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()

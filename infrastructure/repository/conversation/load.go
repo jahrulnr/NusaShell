@@ -143,6 +143,8 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	if interruption != nil {
 		c.Interrupt(*interruption)
 	}
+	// Restored after Fail so the stored value wins over Fail's public-status rule.
+	c.RestoreCompletionHold(meta.CompletionHold)
 	// The stored chain restores after the outcome methods above: their
 	// resets are live-transition semantics, hydration replays the record.
 	c.SetContinueChain(meta.ContinueChain)

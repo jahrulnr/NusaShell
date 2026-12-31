@@ -104,8 +104,7 @@ func (r *Runtime) Quota(ctx context.Context, a *aggregate.Agent) (valueobject.Pl
 // error is a bad gateway, anything else (a dead process, a cancelled
 // context) keeps its own identity.
 func quotaStatusError(err error) error {
-	var rpcErr *acp.RPCError
-	if errors.As(err, &rpcErr) {
+	if _, ok := errors.AsType[*acp.RPCError](err); ok {
 		return apperror.New(502, "the agent could not report its plan usage", err)
 	}
 	return err

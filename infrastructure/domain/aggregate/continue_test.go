@@ -187,6 +187,10 @@ func TestContinueEligibility(t *testing.T) {
 			continueInterrupted(t, c, enum.InterruptCauseCallerGone, at)
 			continueReplyTail(t, c)
 		}, globalOn: true, reason: ContinueReasonCause},
+		{name: "no-answer cause continues", setup: func(t *testing.T, c *Conversation) {
+			continueInterrupted(t, c, enum.InterruptCauseNoAnswer, at)
+			continueReplyTail(t, c)
+		}, globalOn: true, ok: true, nudge: true},
 		{name: "died cause continues", setup: func(t *testing.T, c *Conversation) {
 			continueInterrupted(t, c, enum.InterruptCauseDied, at)
 			continueReplyTail(t, c)
@@ -305,7 +309,7 @@ func TestContinueChainResetSemantics(t *testing.T) {
 	at := time.Now().Add(-time.Minute)
 
 	t.Run("continuable interruptions preserve the chain", func(t *testing.T) {
-		for _, cause := range []enum.InterruptCause{enum.InterruptCauseRestart, enum.InterruptCauseDied, enum.InterruptCauseTransient} {
+		for _, cause := range []enum.InterruptCause{enum.InterruptCauseRestart, enum.InterruptCauseDied, enum.InterruptCauseTransient, enum.InterruptCauseNoAnswer} {
 			c := continueRoom(t)
 			c.SetContinueChain(4)
 			c.Interrupt(valueobject.TurnInterruption{Cause: cause, At: at})

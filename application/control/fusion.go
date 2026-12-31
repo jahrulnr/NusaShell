@@ -22,13 +22,20 @@ import (
 
 // FusionRooms is what a lead's handoff reads of the rooms: the side room of
 // each role its first handoff opened, the latest input a room accepted, so a
-// wait can tell the owner's new message from one that was already there, and
-// the clear a room mode asks for before a brief lands.
+// wait can tell the owner's new message from one that was already there, the
+// clear a room mode asks for before a brief lands, and the lead's running
+// turn mailbox a wait attributes accepted steers to.
 type FusionRooms interface {
 	SideRoom(ctx context.Context, leadID string, role enum.RoomRole) (drepo.ConversationInfo, bool, error)
 	LastArrival(convID string) valueobject.InputArrival
+	// LastQueuedArrival is the room's newest queued input alone — a later
+	// steer into a turn cannot overwrite it the way LastArrival can.
+	LastQueuedArrival(convID string) valueobject.InputArrival
 	Clear(ctx context.Context, convID string) error
 	RoomBusy(convID string) bool
+	// FusionSteering is the room's running turn input mailbox, or nil when
+	// no steerable turn runs — the wait then keeps the room-level record.
+	FusionSteering(convID string) *appjob.SteeringInput
 }
 
 // Limits of a handoff.
@@ -209,6 +216,10 @@ func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in H
 	if brief == "" {
 		return nil, apperror.New(400, "message is required: the brief for the "+role.String(), nil)
 	}
+	// The wait cursor is captured before any blocking work below: a steer
+	// the lead's turn already accepted — or accepts while the handoff
+	// opens, queues, or waits — is newer than it and releases the wait.
+	box, cursor := a.fusionWaitCursor(self)
 	lead, f, fside, err := a.ledSide(ctx, self, role)
 	if err != nil {
 		return nil, err
@@ -228,6 +239,7 @@ func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in H
 	// agent lead can issue parallel handoffs; without the lock both can
 	// observe no room and open one each, and the index would name only the
 	// first.
+	var opening *sideOpening
 	room, delivery, before, err := func() (drepo.ConversationInfo, string, int, error) {
 		unlock := a.lockSide(self, role)
 		defer unlock()
@@ -241,8 +253,16 @@ func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in H
 		before := room.MessageCount
 		switch {
 		case !ok:
-			room, err = a.openSide(ctx, lead, f, role, fside, brief, checkpoint)
-			return room, "opened", before, err
+			att, created, berr := a.beginOpening(lead, f, role, fside, brief, checkpoint)
+			if berr != nil {
+				return room, "", 0, berr
+			}
+			if !created {
+				return room, "", 0, apperror.NewCoded(409, "busy",
+					fmt.Sprintf("the %s is still opening — call %s for its answer, then ask again", role, tools.Wait), nil)
+			}
+			opening = att
+			return room, "", 0, nil
 		case room.SidePrepared:
 			_, err := a.queueHandoff(ctx, lead, room, brief, enum.HandoffFirst, checkpoint, nil)
 			if err == nil {
@@ -290,10 +310,25 @@ func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in H
 			return room, "continued", before, err
 		}
 	}()
-	target = room.ID
 	if err != nil {
 		return nil, err
 	}
+	if opening != nil {
+		// The first handoff's attempt resolves here: admission continues
+		// as an ordinary opened handoff, a real failure answers its
+		// error, and a steer the lead's turn took releases the call with
+		// the opening contract while the start keeps running.
+		target = opening.sideID
+		info, steered, oerr := a.awaitOpening(ctx, opening, box, cursor)
+		if oerr != nil {
+			return nil, oerr
+		}
+		if steered.Seq > 0 {
+			return a.openingRelease(ctx, box, cursor, steered, opening, role)
+		}
+		room, delivery, before = info, "opened", 0
+	}
+	target = room.ID
 	a.handedOff(self, role)
 	// A brief cannot land while the side is parked on a question, so a
 	// handoff re-tells any open one: the wait below releases on it at once
@@ -303,9 +338,28 @@ func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in H
 	a.mu.Unlock()
 	runtime := sideRuntime(fside)
 	if in.Wait != nil && !*in.Wait {
-		a.awaitLanding(ctx, room.ID, before)
+		steered := a.awaitLanding(ctx, room.ID, before, box, cursor)
 		if info, err := a.rooms.Info(ctx, room.ID); err == nil {
 			room = info
+		}
+		if steered.Seq > 0 {
+			// The lead's turn took input while the brief was landing:
+			// release on it exactly as a parked wait would, keeping the
+			// dispatch facts the nonblocking call already earned.
+			out, err := a.report(ctx, self, role, room.ID, false)
+			if out != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return nil, cerr
+				}
+				box.AcknowledgeFusionArrival(steered.Seq)
+				newInputRelease(out, steered, cursor, tools)
+				out["delivery"] = delivery
+				out["runtime"] = runtime
+				if checkpoint != "" {
+					out["checkpoint"] = checkpoint.String()
+				}
+			}
+			return out, err
 		}
 		out := map[string]any{
 			"status": "running", "delivery": delivery, "runtime": runtime, role.String(): a.thread(ctx, self, room),
@@ -317,7 +371,7 @@ func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in H
 		return out, nil
 	}
 	window, unlimited := sideWait(f, keepAlive)
-	out, err := a.awaitReport(ctx, self, role, room.ID, before, window, unlimited)
+	out, err := a.awaitReportInput(ctx, self, role, room.ID, before, window, unlimited, box, cursor)
 	if out != nil {
 		out["delivery"] = delivery
 		out["runtime"] = runtime
@@ -356,75 +410,34 @@ func (a *App) lockSide(leadID string, role enum.RoomRole) func() {
 // awaitLanding returns once the brief is in the side's hands: its turn
 // runs, its queue holds it, or its room grew past before. The bound is for a
 // room that never answers; the lead returns then, and the wait tool still
-// waits for the report.
-func (a *App) awaitLanding(ctx context.Context, sideID string, before int) {
+// waits for the report. A steer the lead's turn accepted — before the call
+// or while it waited — ends the landing wait at once with that arrival, so
+// a brief that never lands cannot hold the lead's newer input hostage.
+func (a *App) awaitLanding(ctx context.Context, sideID string, before int, box *appjob.SteeringInput, cursor uint64) valueobject.InputArrival {
 	bound := time.NewTimer(landingWait)
 	defer bound.Stop()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
+		if box != nil {
+			if steered := box.FusionArrival(cursor); steered.Seq > 0 {
+				return steered
+			}
+		}
 		if a.turns.Busy(sideID) || (a.queue != nil && a.queue.QueueDepth(sideID) > 0) {
-			return
+			return valueobject.InputArrival{}
 		}
 		if info, err := a.rooms.Info(ctx, sideID); err == nil && info.MessageCount > before {
-			return
+			return valueobject.InputArrival{}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return valueobject.InputArrival{}
 		case <-bound.C:
-			return
+			return valueobject.InputArrival{}
 		case <-tick.C:
 		}
 	}
-}
-
-// openSide opens the side room on its first handoff: the fusion's side for
-// the role, the lead's project and folders, and no relay header — the brief
-// is the side's task, not another thread's data. The line keeps the brief
-// alone; its handoff record frames it for the model.
-func (a *App) openSide(ctx context.Context, lead drepo.ConversationInfo, f *aggregate.Fusion, role enum.RoomRole, fside valueobject.FusionSide, brief string, checkpoint enum.Checkpoint) (drepo.ConversationInfo, error) {
-	title := lead.Title
-	if title == "" {
-		title = f.Name()
-	}
-	first := valueobject.NewHandoff(enum.HandoffFirst, lead.ID, lead.Label, lead.Title)
-	if checkpoint != "" {
-		first = first.ForReview(checkpoint)
-	}
-	opts := appjob.SendOptions{
-		Title:               role.TitlePrefix() + title,
-		LabelBase:           valueobject.RoleLabelSuffix(lead.Label, role.String()),
-		Origin:              valueobject.TurnOrigin{Kind: enum.TurnOriginConversation},
-		Handoff:             &first,
-		Marks:               valueobject.SideMarks(role, lead.ID),
-		Project:             lead.ProjectID,
-		Workspace:           lead.Workspace,
-		Environment:         lead.Environment,
-		EnvironmentTargetID: lead.EnvironmentTargetID,
-	}
-	provider, model := "", ""
-	// The first turn starts on this binding and every later turn takes the
-	// side's current one.
-	b := fside.Binding()
-	if b.Kind() == enum.RuntimeAgent {
-		opts.Agent, model = b.AgentID(), b.AgentModel()
-	} else {
-		provider, model = b.ProviderID(), b.ModelID()
-	}
-	conv, err := aggregate.NewConversation("")
-	if err != nil {
-		return drepo.ConversationInfo{}, err
-	}
-	done := a.start(conv.ID(), provider, model, brief, opts)
-	info, err := a.awaitAdmission(ctx, conv.ID(), done)
-	// The lead's record names its side only once it exists, and the lead's
-	// open tab read it before this handoff — tell it to read again, even when
-	// the admission failed after the room was made.
-	if a.roomChanged != nil {
-		a.roomChanged(lead.ID)
-	}
-	return info, err
 }
 
 // updateSide folds a brief into the side's running work. A turn that
@@ -478,6 +491,9 @@ func (a *App) AwaitHandoff(ctx context.Context, self string, role enum.RoomRole,
 	}
 	target := ""
 	defer func(start time.Time) { a.note(self, tools.Wait, target, start, err) }(time.Now())
+	// As in HandOff: the cursor is captured before the wait parks, so a
+	// steer accepted into the lead's turn before this call still counts.
+	box, cursor := a.fusionWaitCursor(self)
 	_, f, fside, err := a.ledSide(ctx, self, role)
 	if err != nil {
 		return nil, err
@@ -486,13 +502,24 @@ func (a *App) AwaitHandoff(ctx context.Context, self string, role enum.RoomRole,
 	if err != nil {
 		return nil, err
 	}
-	if !ok || room.SidePrepared {
+	if !ok {
+		// A first handoff whose opening is still pending is not "no side
+		// yet": the wait parks on the attempt — admission, another steer,
+		// or its real failure — instead of erroring on a room that is on
+		// its way.
+		if att := a.fusionOpening(self, role, f.ID()); att != nil {
+			target = att.sideID
+			return a.awaitOpeningWait(ctx, self, role, att, f, fside, box, cursor, keepAlive)
+		}
+		return nil, apperror.New(400, fmt.Sprintf("there is no %s yet — the first %s call opens it", role, role), nil)
+	}
+	if room.SidePrepared {
 		return nil, apperror.New(400, fmt.Sprintf("there is no %s yet — the first %s call opens it", role, role), nil)
 	}
 	target = room.ID
 	a.handedOff(self, role)
 	window, unlimited := sideWait(f, keepAlive)
-	out, err := a.awaitReport(ctx, self, role, room.ID, 0, window, unlimited)
+	out, err := a.awaitReportInput(ctx, self, role, room.ID, 0, window, unlimited, box, cursor)
 	if out != nil {
 		out["runtime"] = sideRuntime(fside)
 	}
@@ -538,6 +565,10 @@ func (a *App) TurnEnded(convID string, err error) {
 		return
 	}
 	for role := range roles {
+		// A side still opening has no room to cancel: its attempt's own
+		// context dies here, and the pending start ends with the turn
+		// that asked for it.
+		a.cancelOpening(convID, role)
 		side, ok, serr := a.sides.SideRoom(a.ctx, convID, role)
 		if serr != nil || !ok {
 			continue
@@ -607,6 +638,23 @@ func (a *App) StopSide(ctx context.Context, leadID, sideID string) error {
 	return apperror.New(404, "the side room is no longer attached to this room", nil)
 }
 
+// fusionWaitCursor resolves the lead room's running turn mailbox and the
+// arrival cursor this call captured before any blocking work: every wait
+// already parked when an input lands sees it as newer than its own
+// capture, and a wait started later begins past what earlier waits
+// released. A nil box keeps the room-level arrival record as the only
+// source — the legacy path for a room with no steerable turn.
+func (a *App) fusionWaitCursor(self string) (*appjob.SteeringInput, uint64) {
+	if a.sides == nil {
+		return nil, 0
+	}
+	box := a.sides.FusionSteering(self)
+	if box == nil {
+		return nil, 0
+	}
+	return box, box.FusionCursor()
+}
+
 // awaitReport parks the lead until its side settles and answers the
 // report: the final reply after the latest handoff. A brief handed to the
 // queue lands a moment later than the call returns, and the room is idle in
@@ -628,8 +676,17 @@ func (a *App) StopSide(ctx context.Context, leadID, sideID string) error {
 // caller abandons returns without touching the side: TurnEnded decides
 // whether the owner stopped it.
 func (a *App) awaitReport(ctx context.Context, self string, role enum.RoomRole, sideID string, before int, window time.Duration, unlimited bool) (map[string]any, error) {
+	return a.awaitReportInput(ctx, self, role, sideID, before, window, unlimited, nil, 0)
+}
+
+// awaitReportInput is awaitReport with the lead turn's mailbox and the
+// cursor its caller captured at entry: a steer that turn accepted —
+// before or during the wait — releases it once, attributed to that turn
+// alone, and a failed report leaves it for the next wait.
+func (a *App) awaitReportInput(ctx context.Context, self string, role enum.RoomRole, sideID string, before int, window time.Duration, unlimited bool, box *appjob.SteeringInput, cursor uint64) (map[string]any, error) {
 	tools := dservice.SideToolsOf(role)
 	start := a.sides.LastArrival(self).Seq
+	queuedStart := a.sides.LastQueuedArrival(self).Seq
 	windowStart := time.Now()
 	asked := map[string]bool{}
 	for _, r := range a.rooms.PendingApprovals(sideID) {
@@ -661,32 +718,38 @@ func (a *App) awaitReport(ctx context.Context, self string, role enum.RoomRole, 
 			}
 			return a.report(ctx, self, role, sideID, true)
 		}
-		if arrival := a.sides.LastArrival(self); arrival.Seq > start {
+		// The room's latest accepted input still speaks for queued prompts
+		// — and for everything when no turn mailbox exists. With the
+		// mailbox in hand a room-level steer is only its echo: the turn's
+		// own cursor, captured before this call parked, decides which
+		// accepted steers are still unreported, so a steer aimed at a
+		// queued sibling turn never releases this wait. The queue keeps
+		// its own snapshot so that same steer cannot hide a queued prompt
+		// either.
+		arrival := a.sides.LastArrival(self)
+		since, ack := start, uint64(0)
+		if box != nil {
+			arrival = a.sides.LastQueuedArrival(self)
+			since = queuedStart
+			if arrival.Seq <= queuedStart {
+				if steered := box.FusionArrival(cursor); steered.Seq > 0 {
+					arrival, since, ack = steered, cursor, steered.Seq
+				}
+			}
+		}
+		if arrival.Seq > since {
 			out, err := a.report(ctx, self, role, sideID, false)
 			if out != nil {
-				input, count := arrivalInput(arrival, start)
-				clause := ""
-				if arrival.Preview != "" {
-					clause = ` ("` + arrival.Preview + `")`
-				}
-				if count > 1 {
-					clause += fmt.Sprintf(" (%d inputs arrived; this is the latest.)", count)
-				}
-				out["released"] = "new_input"
-				out["input"] = input
-				if arrival.Via == "steer" {
-					tail := "."
-					if tools.Stop != "" {
-						tail = "; or " + tools.Handoff + " to redirect, " + tools.Stop + " to stop."
+				if ack > 0 {
+					// A wait the caller already abandoned must not
+					// consume the input: leave it unacknowledged so a
+					// later wait still finds it.
+					if cerr := ctx.Err(); cerr != nil {
+						return nil, cerr
 					}
-					out["next"] = "New input from " + arrival.Source + " was steered into your running turn while you waited" + clause + " — it usually already shows in your turn. Answer it if you have not yet, then call " + tools.Wait + tail
-				} else {
-					tail := "Call " + tools.Wait + " to keep waiting."
-					if tools.Stop != "" {
-						tail = "If it changes the work, redirect with " + tools.Handoff + " or stop with " + tools.Stop + "; otherwise call " + tools.Wait + "."
-					}
-					out["next"] = "New input from " + arrival.Source + " is queued behind your turn" + clause + " — it starts once this turn ends. " + tail
+					box.AcknowledgeFusionArrival(ack)
 				}
+				newInputRelease(out, arrival, since, tools)
 			}
 			return out, err
 		}
@@ -728,6 +791,37 @@ func (a *App) awaitReport(ctx context.Context, self string, role enum.RoomRole, 
 			return nil, ctx.Err()
 		case <-tick.C:
 		}
+	}
+}
+
+// newInputRelease fills a wait's report with the new_input release for the
+// newest arrival it saw: the input object — source, via, count since the
+// wait's baseline, id and preview — and the next text that says how the
+// input reached the room. Shared by the parked wait and the nonblocking
+// handoff's landing wait so both name a steer the same way.
+func newInputRelease(out map[string]any, arrival valueobject.InputArrival, since uint64, tools dservice.SideTools) {
+	input, count := arrivalInput(arrival, since)
+	clause := ""
+	if arrival.Preview != "" {
+		clause = ` ("` + arrival.Preview + `")`
+	}
+	if count > 1 {
+		clause += fmt.Sprintf(" (%d inputs arrived; this is the latest.)", count)
+	}
+	out["released"] = "new_input"
+	out["input"] = input
+	if arrival.Via == "steer" {
+		tail := "."
+		if tools.Stop != "" {
+			tail = "; or " + tools.Handoff + " to redirect, " + tools.Stop + " to stop."
+		}
+		out["next"] = "New input from " + arrival.Source + " was steered into your running turn before or while you waited" + clause + " — it usually already shows in your turn. Answer it if you have not yet, then call " + tools.Wait + tail
+	} else {
+		tail := "Call " + tools.Wait + " to keep waiting."
+		if tools.Stop != "" {
+			tail = "If it changes the work, redirect with " + tools.Handoff + " or stop with " + tools.Stop + "; otherwise call " + tools.Wait + "."
+		}
+		out["next"] = "New input from " + arrival.Source + " is queued behind your turn" + clause + " — it starts once this turn ends. " + tail
 	}
 }
 

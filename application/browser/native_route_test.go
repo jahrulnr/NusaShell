@@ -261,7 +261,7 @@ func TestNativeRoutePoolCap(t *testing.T) {
 	gate := make(chan struct{})
 	nb.blockFetchAnswers(gate)
 	defer nb.unblockFetchAnswers()
-	for i := 0; i < dservice.RouteConcurrency+1; i++ {
+	for i := range dservice.RouteConcurrency + 1 {
 		nb.pushFetch(tabID, nativeRoutePause("f5-"+string(rune('a'+i)), "https://a.test/x"+string(rune('a'+i))))
 	}
 	waitNative(t, "the pool to fill", func() bool {
@@ -307,7 +307,7 @@ func TestNativeRoutePendingCap(t *testing.T) {
 		}
 	}()
 	total := dservice.RoutePendingCap + 2
-	for i := 0; i < total; i++ {
+	for i := range total {
 		nb.pushFetch(tabID, nativeRoutePause(
 			"f6-x"+strconv.Itoa(i), "https://a.test/x"))
 	}

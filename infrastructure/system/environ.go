@@ -1,6 +1,7 @@
 package system
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -57,8 +58,8 @@ func PathInEnv(env []string) string {
 }
 
 func envValue(env []string, name string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		key, value, _ := strings.Cut(env[i], "=")
+	for _, e := range slices.Backward(env) {
+		key, value, _ := strings.Cut(e, "=")
 		if strings.EqualFold(key, name) {
 			return value
 		}

@@ -361,8 +361,7 @@ func (h *handler) putText(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, transport.TextBodyLimit)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		var mb *http.MaxBytesError
-		if errors.As(err, &mb) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			h.problem(w, http.StatusRequestEntityTooLarge, "input_too_large", "request body exceeds 8 MiB")
 			return
 		}

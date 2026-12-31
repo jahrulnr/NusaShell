@@ -113,6 +113,10 @@ type ConversationInfo struct {
 	// word means a live turn or one the process died under, and only the
 	// caller's liveness check tells them apart.
 	Interruption *valueobject.TurnInterruption
+	// CompletionHold holds the room's pending completions for the owner: set
+	// by a public 4xx/5xx failure, cleared by the owner's own completed turn.
+	// It survives a restart and stands independent of the outcome.
+	CompletionHold bool
 	// AutoContinue is the room's resume pick; inherit when unset.
 	AutoContinue enum.AutoContinue
 	// ChatLinks are the chats linked to the room, decorated by the
@@ -182,6 +186,12 @@ func (i ConversationInfo) WorksFor(leadID string) bool {
 func (i ConversationInfo) ActiveSide() bool {
 	return i.Role().WorksForLead() && i.SideDetachedAt.IsZero()
 }
+
+// CompletionWakeHeld reports whether the room holds its pending completions for
+// the owner (ConversationInfo.CompletionHold). While it stands, no automatic
+// wake runs and a turn that is not the owner's own leaves the records pending;
+// the owner's own turn carries them and releases the hold when it completes.
+func (i ConversationInfo) CompletionWakeHeld() bool { return i.CompletionHold }
 
 // ChatLinkInfo is one chat linked to a room, as a room projection carries
 // it: the channel and its chat id, the optional thread inside it, the stable

@@ -183,6 +183,12 @@ type App struct {
 	// sideLocks serializes the first-handoff check-and-open per lead and
 	// role; without it parallel handoffs can both see no room and open two.
 	sideLocks map[sideLockKey]*sync.Mutex
+	// openings is the one first-side opening attempt per lead and role,
+	// from just before the side's first turn starts until its brief's
+	// admission lands or the start fails for real. A pending attempt
+	// answers a second handoff's busy and a wait's park; it is never a
+	// delivered brief.
+	openings map[sideLockKey]*sideOpening
 	// search adds meaning matches to Search; nil keeps word search alone.
 	search ThreadSearcher
 	// toldQuestions holds, per side room, the open requests for input a

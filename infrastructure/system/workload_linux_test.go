@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func factsIn(t *testing.T, uid int, sockets, controllers string) workloadHostFac
 	t.Helper()
 	root := t.TempDir()
 	f := workloadHostFacts{uid: uid, username: "nsaudit", cgroupRoot: filepath.Join(root, "cgroup"), runtimeDir: filepath.Join(root, "run"), systemdBooted: true}
-	for _, name := range strings.Fields(sockets) {
+	for name := range strings.FieldsSeq(sockets) {
 		sock := filepath.Join(f.runtimeDir, name)
 		if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
 			t.Fatal(err)
@@ -219,12 +220,7 @@ func TestUserRuntimeDirIsSharedWithScopeEnv(t *testing.T) {
 }
 
 func containsEnv(env []string, kv string) bool {
-	for _, e := range env {
-		if e == kv {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(env, kv)
 }
 
 // On a machine OpenRC booted the no_user_manager block carries the fix a

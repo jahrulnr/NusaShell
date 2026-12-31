@@ -206,7 +206,7 @@ func TestSessionLeaderExitKillsRedirectedGroupMember(t *testing.T) {
 func TestSessionStopAndInterruptRaceExit(t *testing.T) {
 	store := NewSessionStore(nil)
 	defer store.TerminateAll()
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		sess := open(t, store, dservice.TerminalOpenRequest{Command: "sleep 0.05; exit 0"})
 		go sess.Terminate()
 		if i%2 == 0 {

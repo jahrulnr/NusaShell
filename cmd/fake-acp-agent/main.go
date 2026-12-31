@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -558,6 +559,7 @@ func (s *server) handle(msg message) {
 			} `json:"prompt"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
+		trace("steering_blocks " + strconv.Itoa(len(p.Prompt)))
 		var textBuilder strings.Builder
 		for _, block := range p.Prompt {
 			textBuilder.WriteString(block.Text)
@@ -830,7 +832,7 @@ func (s *server) configOptionsAll() []any {
 		// A test-named mode list, e.g. "plan,ask" for an agent whose most
 		// restrictive offered mode is plan.
 		choices = nil
-		for _, v := range strings.Split(raw, ",") {
+		for v := range strings.SplitSeq(raw, ",") {
 			if v = strings.TrimSpace(v); v != "" {
 				choices = append(choices, map[string]any{"value": v, "name": v})
 			}

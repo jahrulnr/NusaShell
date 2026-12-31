@@ -12,11 +12,11 @@ func TestImportRoundTripKeepsDispatchAndHandoff(t *testing.T) {
 	when := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	cases := []messageDTO{
 		{ID: "m_auto", Role: "user", Content: "run", UserType: "dispatch", CreatedAt: when,
-			Dispatch: ptrDispatch(valueobject.NewAutomationDispatch("au_1", "nightly"))},
+			Dispatch: new(valueobject.NewAutomationDispatch("au_1", "nightly"))},
 		{ID: "m_own", Role: "user", Content: "ticket", UserType: "dispatch", CreatedAt: when,
-			Dispatch: ptrDispatch(valueobject.NewBoardDispatch("tk_1", "#1", "Title", "p1", valueobject.OwnerActor()))},
+			Dispatch: new(valueobject.NewBoardDispatch("tk_1", "#1", "Title", "p1", valueobject.OwnerActor()))},
 		{ID: "m_thr", Role: "user", Content: "ticket", UserType: "dispatch", CreatedAt: when,
-			Dispatch: ptrDispatch(valueobject.NewBoardDispatch("tk_1", "#1", "Title", "p1", valueobject.ThreadActor("c_h", "hornet", "Hornet")))},
+			Dispatch: new(valueobject.NewBoardDispatch("tk_1", "#1", "Title", "p1", valueobject.ThreadActor("c_h", "hornet", "Hornet")))},
 		{ID: "m_hand", Role: "user", Content: "brief", UserType: "relay", CreatedAt: when,
 			Handoff: &handoffDTO{Kind: "first", ID: "c_lead", Label: "dragonfly", Title: "Lead"}},
 	}
@@ -48,5 +48,3 @@ func TestImportRoundTripKeepsDispatchAndHandoff(t *testing.T) {
 		t.Fatalf("forged name survived: %q", m.Dispatch().Name)
 	}
 }
-
-func ptrDispatch(d valueobject.Dispatch) *valueobject.Dispatch { return &d }

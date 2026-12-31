@@ -242,7 +242,7 @@ func TestSessionNavigateWaitFalseLastAddressWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		first := srv.URL + "/first-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 		last := srv.URL + "/last-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 		if err := s.Navigate(ctx, dservice.BrowserLoad{URL: first}); err != nil {

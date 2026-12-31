@@ -229,7 +229,7 @@ func TestNeedsFetch(t *testing.T) {
 	respOp := valueobject.BrowserHeaderOp{Op: "set", Name: "X", Value: "1", Response: true}
 	reqOp := valueobject.BrowserHeaderOp{Op: "set", Name: "X", Value: "1"}
 	entry := func(ops ...valueobject.BrowserHeaderOp) *RouteEntry {
-		return &RouteEntry{BrowserRouteRule: BrowserRouteRule{HeaderOps: ops}}
+		return &RouteEntry{HeaderOps: ops}
 	}
 	cases := []struct {
 		name          string

@@ -1707,10 +1707,10 @@ func TestRawUsageStreamAbsenceZeroAndHit(t *testing.T) {
 		wantRawInput     *int
 		wantRawCacheRead *int
 	}{
-		{"reported cache hit", `,"usage":{"input_tokens":100,"output_tokens":15,"input_tokens_details":{"cached_tokens":40}}`, 60, 40, rawIntPtr(100), rawIntPtr(40)},
-		{"usage without nested details", `,"usage":{"input_tokens":100,"output_tokens":15}`, 100, 0, rawIntPtr(100), nil},
+		{"reported cache hit", `,"usage":{"input_tokens":100,"output_tokens":15,"input_tokens_details":{"cached_tokens":40}}`, 60, 40, new(100), new(40)},
+		{"usage without nested details", `,"usage":{"input_tokens":100,"output_tokens":15}`, 100, 0, new(100), nil},
 		{"omitted", "", 0, 0, nil, nil},
-		{"reported zero", `,"usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":{"cached_tokens":0}}`, 0, 0, rawIntPtr(0), rawIntPtr(0)},
+		{"reported zero", `,"usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":{"cached_tokens":0}}`, 0, 0, new(0), new(0)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1743,8 +1743,6 @@ func TestRawUsageStreamAbsenceZeroAndHit(t *testing.T) {
 		})
 	}
 }
-
-func rawIntPtr(n int) *int { return &n }
 
 func assertRawCounter(t *testing.T, name string, got, want *int) {
 	t.Helper()

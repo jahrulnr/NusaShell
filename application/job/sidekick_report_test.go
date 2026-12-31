@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,9 +87,9 @@ func storedClosing(t *testing.T, d Deps, convID string) (entity.Message, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := len(hist) - 1; i >= 0; i-- {
-		if hist[i].Role() == enum.RoleAssistant && hist[i].Closing() != "" {
-			return hist[i], i
+	for i, h := range slices.Backward(hist) {
+		if h.Role() == enum.RoleAssistant && h.Closing() != "" {
+			return h, i
 		}
 	}
 	t.Fatalf("stored history of %s holds no assistant closing", convID)

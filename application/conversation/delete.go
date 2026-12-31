@@ -65,6 +65,7 @@ func (app *ConversationApp) DeleteReport(ctx context.Context, convID string, req
 	app.forgetCompletions(convID)
 	app.mu.Lock()
 	delete(app.arrivals, convID)
+	delete(app.queued, convID)
 	app.mu.Unlock()
 	res := make(chan error, 1)
 	j := &appjob.Delete{}

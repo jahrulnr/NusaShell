@@ -422,8 +422,8 @@ func Embedding(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		for lineNumber := 1; ; lineNumber++ {
 			line, err := reader.ReadString('\n')
 			if len(line) > 0 {
-				if strings.HasSuffix(line, "\n") {
-					line = strings.TrimSuffix(line, "\n")
+				if before, ok0 := strings.CutSuffix(line, "\n"); ok0 {
+					line = before
 					line = strings.TrimSuffix(line, "\r")
 				}
 				if strings.TrimSpace(line) == "" {
@@ -710,7 +710,7 @@ func saveGenerated(resp *http.Response, kind, outputDir, identity string, stdout
 	var output *os.File
 	var path string
 	var err error
-	for attempt := 0; attempt < 5; attempt++ {
+	for range 5 {
 		var random [4]byte
 		if _, err := io.ReadFull(mediaRandom, random[:]); err != nil {
 			return err

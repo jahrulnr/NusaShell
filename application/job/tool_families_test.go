@@ -527,7 +527,7 @@ func TestBuiltinInventorySectionLifecycle(t *testing.T) {
 	}
 
 	// Same state again — the announced baseline already cites it.
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := sectionReminders(conv, builtinInventoryTool); len(got) != 0 {
@@ -536,7 +536,7 @@ func TestBuiltinInventorySectionLifecycle(t *testing.T) {
 
 	// Activation rewrites once: browser leaves the inactive list.
 	conv.ActivateToolFamilies("browser")
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	baseline = conv.Announced()[builtinInventoryTool]
@@ -549,7 +549,7 @@ func TestBuiltinInventorySectionLifecycle(t *testing.T) {
 
 	// The last activation closes the set with the empty-state line.
 	conv.ActivateToolFamilies("media", "chat", "board", "conversation", "memory")
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	baseline = conv.Announced()[builtinInventoryTool]

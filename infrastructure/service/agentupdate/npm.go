@@ -154,7 +154,7 @@ func (n *NPM) runNPM(ctx context.Context, env []string, dir, npm string, args ..
 // nothing recognizable.
 func npmErrorText(stderr []byte) string {
 	var parts []string
-	for _, line := range strings.Split(string(stderr), "\n") {
+	for line := range strings.SplitSeq(string(stderr), "\n") {
 		line = strings.TrimSpace(line)
 		for _, prefix := range []string{"npm error", "npm ERR!"} {
 			if rest, ok := strings.CutPrefix(line, prefix); ok {

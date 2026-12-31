@@ -8,6 +8,7 @@ package livedb
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -38,10 +39,8 @@ func Register(path string) {
 	resolved := filepath.Join(dir, filepath.Base(abs))
 	mu.Lock()
 	defer mu.Unlock()
-	for _, r := range registry {
-		if r == resolved {
-			return
-		}
+	if slices.Contains(registry, resolved) {
+		return
 	}
 	registry = append(registry, resolved)
 }

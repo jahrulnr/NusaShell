@@ -1024,14 +1024,14 @@ func TestOriginOldJSONBaselineAnnouncedOnce(t *testing.T) {
 	driver := EnvironmentBundle{DefaultRoot: "/work"}
 	conv.Announce("origin", `{"kind":"web"}`)
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := recordReminders(conv, "origin")
 	if len(got) != 1 || !strings.Contains(got[0], "turn origin: web") {
 		t.Fatalf("origin reminders = %v", got)
 	}
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(recordReminders(conv, "origin")) != 1 {
@@ -1051,12 +1051,12 @@ func TestExWorkerAnnouncementIsRemovedOnce(t *testing.T) {
 	if err := d.syncSystemHead(t.Context(), conv, driver, origin); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The released room stored the worker note's baseline beside its head.
 	conv.Announce("worker", `{"workerOf":"c_parent","envelope":"read"}`)
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin, nil); err != nil {
 		t.Fatal(err)
 	}
 	removed := func() int {
@@ -1075,7 +1075,7 @@ func TestExWorkerAnnouncementIsRemovedOnce(t *testing.T) {
 		t.Fatalf("announced worker baseline = %q, want cleared", got)
 	}
 	// The turn after adds nothing more.
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, origin, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := removed(); got != 1 {
@@ -1192,7 +1192,7 @@ func TestHeadContextRecordDedupsOnNormalizedOutput(t *testing.T) {
 
 	// Same semantic payload behind a fresh timestamp: still quiet.
 	driver.contexts = contexts("2026-01-01T00:00:13Z", "nusashell")
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(conv.Messages()); got != 1 {
@@ -1201,7 +1201,7 @@ func TestHeadContextRecordDedupsOnNormalizedOutput(t *testing.T) {
 
 	// A semantic change announces with the full output, timestamp and all.
 	driver.contexts = contexts("2026-01-01T00:00:26Z", "nusashell 1.2")
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := sectionReminders(conv, "runtime_context")
@@ -1237,7 +1237,7 @@ func TestSyncContextAnnouncesOnlyChangedSections(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass("tick-1", "bin-b")
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
@@ -1257,7 +1257,7 @@ func TestSyncContextAnnouncesOnlyChangedSections(t *testing.T) {
 
 	// Nothing changed at all → no new note.
 	pass("tick-1", "bin-b")
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(conv.Messages()); got != 2 {
@@ -1274,7 +1274,7 @@ func TestSyncContextEmptyAndError(t *testing.T) {
 	if err := d.syncSystemHead(t.Context(), conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(conv.Messages()); got != 1 {
@@ -1282,7 +1282,7 @@ func TestSyncContextEmptyAndError(t *testing.T) {
 	}
 	want := errors.New("production failed")
 	driver.err = want
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}); !errors.Is(err, want) {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)
 	}
 	if got := len(conv.Messages()); got != 1 {
@@ -1366,10 +1366,10 @@ func TestBundleToolContextsRunsSystemToolsSorted(t *testing.T) {
 	if err := d.syncSystemHead(ctx, conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	msgs := conv.Messages()
@@ -1414,7 +1414,7 @@ func TestBundleToolContextsExtraFoldersReachTheHead(t *testing.T) {
 	}
 	dead, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := d.syncContext(dead, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != context.Canceled {
+	if err := d.syncContext(dead, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != context.Canceled {
 		t.Fatalf("cancel = %v", err)
 	}
 	if got := len(conv.Messages()); got != 1 {
@@ -1471,7 +1471,7 @@ func TestProjectContextNotReinjectedWhenOnlyCountsChange(t *testing.T) {
 
 	// A file below the displayed depth moves both counts and no name.
 	write("cmd/app/deep/more.go", "package deep")
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(projectSections(conv)); got != 0 {
@@ -1480,7 +1480,7 @@ func TestProjectContextNotReinjectedWhenOnlyCountsChange(t *testing.T) {
 
 	// A real change still refreshes the announcement.
 	write("AGENTS.md", "rules v2")
-	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(t.Context(), conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(projectSections(conv)); got != 1 {
@@ -1557,7 +1557,7 @@ func stepPass(t *testing.T, d Deps, convID string, driver EnvironmentDriver) *ag
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.syncContext(t.Context(), convID, conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(t.Context(), convID, conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	return conv
@@ -1932,12 +1932,10 @@ func TestStepBoundaryBundlesSkillsAndMemoryChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := &contextScript{
-		EnvironmentBundle: EnvironmentBundle{
-			DefaultRoot:  "/ws",
-			SkillCatalog: store,
-			Tools:        map[string]dservice.Tool{"skills": &skillDiscovery{schema: skillsSchema, text: "{}"}},
-		},
-		contexts: []ToolContext{{Name: "memory", Input: `{"path":"/ws"}`, Output: "mem-1"}},
+		DefaultRoot:  "/ws",
+		SkillCatalog: store,
+		Tools:        map[string]dservice.Tool{"skills": &skillDiscovery{schema: skillsSchema, text: "{}"}},
+		contexts:     []ToolContext{{Name: "memory", Input: `{"path":"/ws"}`, Output: "mem-1"}},
 	}
 	seedRoom(t, d.Convs, "bundle-room", "seed")
 	svc := &headRecordingSvc{}

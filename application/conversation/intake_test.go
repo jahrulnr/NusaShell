@@ -322,7 +322,7 @@ func TestConcurrentChannelInputsOnOneRoom(t *testing.T) {
 		}
 		// Every steer attempt reaches the mailbox while the gated tool still
 		// holds the turn open — no sleep races the turn's seal.
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			<-steered
 		}
 		close(tool.release)

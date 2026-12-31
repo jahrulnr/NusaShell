@@ -1113,16 +1113,13 @@ func keepBoth(name string, isDir bool, n int) string {
 	if !isDir && !strings.HasPrefix(name, ".") {
 		if e := filepath.Ext(name); len(e) <= 16 && !strings.Contains(e, " ") && len(e) < len(name) {
 			stem, ext = strings.TrimSuffix(name, e), e
-			if strings.HasSuffix(stem, ".tar") {
-				stem = strings.TrimSuffix(stem, ".tar")
+			if before, ok := strings.CutSuffix(stem, ".tar"); ok {
+				stem = before
 				ext = ".tar" + ext
 			}
 		}
 	}
-	budget := fileNameMax - len(suffix) - len(ext)
-	if budget < 0 {
-		budget = 0
-	}
+	budget := max(fileNameMax-len(suffix)-len(ext), 0)
 	if len(stem) > budget {
 		stem = stem[:runeFloor(stem, budget)]
 	}
@@ -1148,7 +1145,7 @@ func matchQuery(name, q string) bool {
 		return true
 	}
 	lower := strings.ToLower(name)
-	for _, w := range strings.Fields(q) {
+	for w := range strings.FieldsSeq(q) {
 		if !strings.Contains(lower, strings.ToLower(w)) {
 			return false
 		}

@@ -579,6 +579,12 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// tombstones pruned, orphaned claims recovered, each room's waiting
 	// head offered under the same idle discipline (ADR-0006 §3).
 	eng.conversations.InputSweep(ctx)
+	// Completions a stop parked before their batch timer fired find their
+	// wake here — offered through the same broker path a live arrival
+	// takes, so every room gate still decides what spends a turn.
+	if err := eng.conversations.CompletionSweep(ctx); err != nil {
+		return fmt.Errorf("completion sweep: %w", err)
+	}
 	// Threads work with each other and drive a browser through two
 	// built-in MCP servers. The model runtime reaches them over an
 	// in-process connection; agents start this binary as a relay that
@@ -612,11 +618,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	var chatProxy *servicenetwork.PublicProxy
 	stopBrowser := sync.OnceFunc(func() {
 		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() { defer wg.Done(); browserMgr.Shutdown() }()
+		wg.Go(func() { ; browserMgr.Shutdown() })
 		if chatBrowser != nil {
-			wg.Add(1)
-			go func() { defer wg.Done(); chatBrowser.Shutdown() }()
+			wg.Go(func() { ; chatBrowser.Shutdown() })
 		}
 		wg.Wait()
 		if chatProxy != nil {
@@ -955,6 +959,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	eng.conversations.OnDeleted(func(convID string) {
 		_ = approvalRules.DeleteByConversation(context.Background(), convID)
 		browsers.Close(convID)
+		browsers.ForgetAgentPages(convID)
 		browsers.ForgetNative(convID)
 		mcpPool.Release(convID)
 		eng.mcpTools.Release(convID)

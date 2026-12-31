@@ -171,13 +171,16 @@ type App struct {
 	// once-per-(thread,port) record, openedFiles the once-per-(thread,
 	// file) one, agentOpened the foreground page NusaShell opened,
 	// agentRuns the agent turns' spans, pageTrack the stopped-server
-	// poller over the pages still in a tab.
+	// poller over the pages still in a tab, pageWatches the live page
+	// watcher per conversation — the newest turn's watch retires the
+	// last one's.
 	pageMu      sync.Mutex
 	openedPages map[string]map[int]bool
 	openedFiles map[string]map[string]bool
 	agentOpened map[string]agentOpenedPage
 	agentRuns   map[string][]*agentRunWindow
 	pageTrack   *agentPageTracker
+	pageWatches map[string]*agentPageWatch
 
 	// docMu guards the document registry's maps and each capability's
 	// fields; documents stays nil until UseDocuments wires file browsing.
@@ -1364,8 +1367,9 @@ func (a *App) Close(convID string) {
 	delete(a.pending, convID)
 	a.mu.Unlock()
 	a.pageMu.Lock()
-	delete(a.openedPages, convID)
-	delete(a.openedFiles, convID)
+	// openedPages and openedFiles stay: closing the last tab is not the
+	// room's end, and a later watch must not reopen what was dismissed.
+	// ForgetAgentPages clears them when the room is deleted.
 	delete(a.agentOpened, convID)
 	track := a.pageTrack
 	for agent, runs := range a.agentRuns {

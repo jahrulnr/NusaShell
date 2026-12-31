@@ -375,10 +375,14 @@ type AgentRuntime interface {
 	// takes input mid-turn, and reports whether it did. record is the user
 	// line acceptance already committed for this input, nil for the owner's
 	// own unrecorded steer; the runtime uses that line's provenance when it
-	// announces the fold. delivered runs just before the input is recorded
-	// in the turn and announced, so the caller can settle its receipt first.
-	// False leaves the input with the caller, which sends it after the turn.
-	Steer(ctx context.Context, conversationID string, input valueobject.UserInput, record *entity.Message, delivered func()) bool
+	// announces the fold. appContext is empty or a complete system-reminder
+	// text; on the same steer or prompt request it rides as a separate text
+	// block after the input — app context the turn was shown, never the
+	// input's own words and never an owner message. delivered runs just
+	// before the input is recorded in the turn and announced, so the caller
+	// can settle its receipt first. False leaves the input with the caller,
+	// which sends it after the turn.
+	Steer(ctx context.Context, conversationID string, input valueobject.UserInput, record *entity.Message, appContext string, delivered func()) bool
 	// Status reports the agent's process: whether it runs, its recent
 	// stderr, and how it can be signed in to. It never starts the agent.
 	Status(agentID string) AgentStatus

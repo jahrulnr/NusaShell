@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -502,9 +503,7 @@ func Automation(args []string, stdout, stderr io.Writer) int {
 				return fail("this automation has no check; add --check-url or --check-tcp")
 			}
 			check := map[string]any{}
-			for k, v := range cur {
-				check[k] = v
-			}
+			maps.Copy(check, cur)
 			if given["check-when"] {
 				check["when"] = checkWhen
 			}

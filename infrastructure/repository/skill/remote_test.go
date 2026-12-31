@@ -49,8 +49,8 @@ func (p fakePaths) Rel(base, target string) (string, bool) {
 	if target == base {
 		return ".", true
 	}
-	if strings.HasPrefix(target, strings.TrimSuffix(base, "/")+"/") {
-		return strings.TrimPrefix(target, strings.TrimSuffix(base, "/")+"/"), true
+	if after, ok := strings.CutPrefix(target, strings.TrimSuffix(base, "/")+"/"); ok {
+		return after, true
 	}
 	return "", false
 }
@@ -293,11 +293,9 @@ func TestRemoteScanSingleFlight(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, callers)
 	for i := range callers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, errs[i] = r.List(context.Background(), "/ws")
-		}()
+		})
 	}
 	wg.Wait()
 	for _, err := range errs {

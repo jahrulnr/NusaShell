@@ -535,9 +535,9 @@ func TestReplyStreamToolPreviewValidation(t *testing.T) {
 	head.ToolCallID = "call-1"
 
 	badFirst := []drepo.ReplyStreamPiece{
-		{CallID: "call-1"},                                     // no output
-		{CallID: "call-2", Output: "x"},                        // wrong call
-		{CallID: "call-1", Output: "x", Result: boolPtr(true)}, // verdict is canonical-only
+		{CallID: "call-1"},                                 // no output
+		{CallID: "call-2", Output: "x"},                    // wrong call
+		{CallID: "call-1", Output: "x", Result: new(true)}, // verdict is canonical-only
 		{Part: &entity.MessagePart{Kind: entity.MessagePartText, Text: "x"}},
 	}
 	for i, p := range badFirst {
@@ -587,5 +587,3 @@ func TestReplyStreamToolPreviewValidation(t *testing.T) {
 		}
 	}
 }
-
-func boolPtr(b bool) *bool { return &b }

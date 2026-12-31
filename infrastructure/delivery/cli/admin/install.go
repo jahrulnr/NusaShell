@@ -167,8 +167,7 @@ func Uninstall(args []string, stdout, stderr io.Writer, svc system.Service) int 
 		fmt.Fprintf(stderr, "%s: %s\n", CLIName, note)
 	}
 	if err != nil {
-		var rootErr *system.NeedsRootError
-		if errors.As(err, &rootErr) {
+		if rootErr, ok := errors.AsType[*system.NeedsRootError](err); ok {
 			// The service is still installed: remove nothing else, or the
 			// binary would go from under a service the owner has not
 			// removed yet.
@@ -281,8 +280,7 @@ func writeNeedsRoot(stderr io.Writer, sentence string, commands []string) {
 // a root refusal names the commands, anything else its own error.
 func stopService(stderr io.Writer, svc system.Service) int {
 	if err := svc.Stop(CLIName); err != nil {
-		var rootErr *system.NeedsRootError
-		if errors.As(err, &rootErr) {
+		if rootErr, ok := errors.AsType[*system.NeedsRootError](err); ok {
 			writeNeedsRoot(stderr, fmt.Sprintf("%s needs root to %s the service. Run:", rootErr.Manager, rootErr.What), rootErr.Commands)
 			return 1
 		}
@@ -401,8 +399,7 @@ func serveControl(action string, stdout, stderr io.Writer, svc system.Service) i
 		return 1
 	}
 	if err := svc.Start(CLIName); err != nil {
-		var rootErr *system.NeedsRootError
-		if errors.As(err, &rootErr) {
+		if rootErr, ok := errors.AsType[*system.NeedsRootError](err); ok {
 			writeNeedsRoot(stderr, fmt.Sprintf("%s needs root to %s the service. Run:", rootErr.Manager, rootErr.What), rootErr.Commands)
 			return 1
 		}
@@ -708,8 +705,7 @@ func installWebService(svc system.Service, restarting, linger bool, stdout, stde
 	// restarted onto the new binary, a stopped one is started — install
 	// and update are one command either way.
 	if err := svc.Register(spec); err != nil {
-		var rootErr *system.NeedsRootError
-		if errors.As(err, &rootErr) {
+		if rootErr, ok := errors.AsType[*system.NeedsRootError](err); ok {
 			if rootErr.Restarted {
 				writeNeedsRoot(stderr, fmt.Sprintf("service restarted onto the new binary. Its %s service file also changed, and that needs root. Run these commands:", rootErr.Manager), rootErr.Commands)
 			} else {

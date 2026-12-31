@@ -405,11 +405,11 @@ func TestStreamJournalConcurrentAppends(t *testing.T) {
 	const workers, perWorker = 8, 25
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
-	for w := 0; w < workers; w++ {
+	for w := range workers {
 		wg.Add(1)
 		go func(w int) {
 			defer wg.Done()
-			for i := 0; i < perWorker; i++ {
+			for i := range perWorker {
 				rec := json.RawMessage(fmt.Sprintf(`{"w":%d,"i":%d}`, w, i))
 				if err := r.AppendStreamJournal(ctx, id, rec); err != nil {
 					errs <- err
@@ -438,8 +438,8 @@ func TestStreamJournalConcurrentAppends(t *testing.T) {
 	if seen[`{"seq":0}`] != 1 {
 		t.Fatalf("first record count = %d", seen[`{"seq":0}`])
 	}
-	for w := 0; w < workers; w++ {
-		for i := 0; i < perWorker; i++ {
+	for w := range workers {
+		for i := range perWorker {
 			key := fmt.Sprintf(`{"w":%d,"i":%d}`, w, i)
 			if seen[key] != 1 {
 				t.Fatalf("record %s seen %d times", key, seen[key])

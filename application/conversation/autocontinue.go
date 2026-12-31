@@ -35,7 +35,7 @@ func continueInfoEligible(info drepo.ConversationInfo, globalOn bool) bool {
 	if i == nil || i.Attempted {
 		return false
 	}
-	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseDied && i.Cause != enum.InterruptCauseTransient {
+	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseDied && i.Cause != enum.InterruptCauseTransient && i.Cause != enum.InterruptCauseNoAnswer {
 		return false
 	}
 	switch info.AutoContinue {
@@ -183,6 +183,12 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 				// vocabulary — and the honest one: power loss, a kill, and a
 				// crash share the signature, and "crash" would pretend to know.
 				phrase = "the server died"
+			case enum.InterruptCauseNoAnswer:
+				// The reply settled with nothing to show — an output budget
+				// spent on reasoning, a blocked answer — and nothing about
+				// the stream broke. The model must not be told the network
+				// dropped and must finish the answer it never wrote.
+				phrase = "the model gave no answer"
 			}
 		}
 		nudge, err := entity.NewMessage(enum.RoleUser, "[Continued by NusaShell after "+phrase+" — the turn was cut mid-answer. Continue from where you stopped; do not start over.]")

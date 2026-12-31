@@ -1,6 +1,7 @@
 package job
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -11,9 +12,9 @@ import (
 
 func lastAssistant(conv *aggregate.Conversation) entity.Message {
 	msgs := conv.Messages()
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role() == enum.RoleAssistant {
-			return msgs[i]
+	for _, msg := range slices.Backward(msgs) {
+		if msg.Role() == enum.RoleAssistant {
+			return msg
 		}
 	}
 	return entity.Message{}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,7 +32,7 @@ type previewTool struct {
 	block     bool
 	started   chan struct{}
 	startOnce sync.Once
-	calls     int32
+	calls     atomic.Int32
 }
 
 func newPreviewTool(t *testing.T, name string, chunks []string, result string, block bool) *previewTool {
@@ -48,7 +49,7 @@ func newPreviewTool(t *testing.T, name string, chunks []string, result string, b
 func (tool *previewTool) Schema() valueobject.ToolSchema { return tool.schema }
 
 func (tool *previewTool) Execute(ctx context.Context, _ entity.ToolCall, emit dservice.ToolEmitter) (dservice.ToolResult, error) {
-	atomic.AddInt32(&tool.calls, 1)
+	tool.calls.Add(1)
 	tool.startOnce.Do(func() { close(tool.started) })
 	for _, c := range tool.chunks {
 		emit(c)
@@ -114,8 +115,8 @@ func callOutput(t *testing.T, convs drepo.Conversation, convID, callID string) e
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := len(loaded.Messages()) - 1; i >= 0; i-- {
-		for _, tc := range loaded.Messages()[i].ToolCalls() {
+	for _, v := range slices.Backward(loaded.Messages()) {
+		for _, tc := range v.ToolCalls() {
 			if tc.ID() == callID {
 				return tc
 			}
@@ -436,7 +437,7 @@ func TestToolPreviewJournalFailureSuppresses(t *testing.T) {
 	if sawResult {
 		t.Fatal("terminal result published despite journal failure")
 	}
-	if got := atomic.LoadInt32(&tool.calls); got != 1 {
+	if got := tool.calls.Load(); got != 1 {
 		t.Fatalf("executor ran %d times — the second pending call must never execute", got)
 	}
 	// Nothing settled canonical; the durable prefix recovers at boot.

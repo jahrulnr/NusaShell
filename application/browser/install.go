@@ -49,8 +49,7 @@ func (a *App) Install(ctx context.Context, method string) (InstallResult, error)
 		// A method this host cannot run is refused, not reported as a
 		// failed install: the offer already said so, and the message names
 		// the commands an administrator runs instead.
-		var manual *dservice.BrowserInstallManual
-		if errors.As(err, &manual) {
+		if manual, ok := errors.AsType[*dservice.BrowserInstallManual](err); ok {
 			return InstallResult{}, apperror.NewCoded(409, "browser_install_manual", manual.Error(), err)
 		}
 		return InstallResult{Error: err.Error(), Log: string(log.buf)}, nil

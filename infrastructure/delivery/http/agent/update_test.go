@@ -132,7 +132,7 @@ func TestUpdatePostAnswersAccepted(t *testing.T) {
 	r, pkgs, rt := updateApp(t, true)
 	// Reach available first.
 	deadline := 0
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		rec := doUpdate(t, r, http.MethodGet, "claude")
 		if strings.Contains(rec.Body.String(), `"state":"available"`) {
 			break

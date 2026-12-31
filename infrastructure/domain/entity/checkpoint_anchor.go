@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -26,9 +27,9 @@ const checkpointClipMarker = "\n[… clipped]"
 func NextCheckpointAnchor(sealed []Message, plan []valueobject.PlanStep, planFound bool) valueobject.CheckpointAnchor {
 	prev := valueobject.CheckpointAnchor{}
 	start := 0
-	for i := len(sealed) - 1; i >= 0; i-- {
-		if sealed[i].Role() == enum.RoleUser && sealed[i].UserType() == enum.LLMUserTypeCompaction {
-			prev = sealed[i].CheckpointAnchor()
+	for i, s := range slices.Backward(sealed) {
+		if s.Role() == enum.RoleUser && s.UserType() == enum.LLMUserTypeCompaction {
+			prev = s.CheckpointAnchor()
 			start = i + 1
 			break
 		}

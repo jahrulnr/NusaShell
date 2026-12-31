@@ -869,7 +869,7 @@ func TestLocalOnlyRoomTitleStaysOutOfIncidents(t *testing.T) {
 	fact := providerFact()
 	fact.Title = "Secret project thread"
 	fact.LocalOnly = true
-	for i := 0; i < threadFailingAfter; i++ {
+	for range threadFailingAfter {
 		r.app.TurnFinished(room, "send", origin, true, apperror.New(401, "invalid api key", nil), fact)
 	}
 	r.deliver()

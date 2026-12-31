@@ -19,10 +19,10 @@ type automationListRow struct {
 
 func automationListFixture() *liveRoom {
 	extra := make([]drepo.ConversationInfo, 0, 64)
-	for i := 0; i < 31; i++ {
+	for i := range 31 {
 		extra = append(extra, drepo.ConversationInfo{ID: fmt.Sprintf("c_plain%02d", i), Title: fmt.Sprintf("Plain thread %02d", i)})
 	}
-	for i := 0; i < 31; i++ {
+	for i := range 31 {
 		extra = append(extra, drepo.ConversationInfo{ID: fmt.Sprintf("c_auto%02d", i), Title: fmt.Sprintf("Automation thread %02d", i), AutomationID: "au_1"})
 	}
 	extra = append(extra,

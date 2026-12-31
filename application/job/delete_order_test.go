@@ -17,6 +17,12 @@ type failingDeleteConversations struct {
 
 func (f failingDeleteConversations) Delete(context.Context, string) error { return f.err }
 
+// The fake must answer the pre-delete room read instead of panicking
+// through a nil embedded interface.
+func (f failingDeleteConversations) Info(context.Context, string) (drepo.ConversationInfo, error) {
+	return drepo.ConversationInfo{}, nil
+}
+
 type recordingTerminals struct {
 	dservice.TerminalSessions
 	terminated atomic.Bool

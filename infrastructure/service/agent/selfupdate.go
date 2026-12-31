@@ -204,8 +204,8 @@ func selfUpdateErrorText(ctx context.Context, stdout, stderr []byte, runErr erro
 		}
 	}
 	if text == "" {
-		for i := len(se) - 1; i >= 0; i-- {
-			if line := strings.TrimSpace(se[i]); line != "" {
+		for _, s := range slices.Backward(se) {
+			if line := strings.TrimSpace(s); line != "" {
 				text = line
 				break
 			}

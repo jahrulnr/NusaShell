@@ -74,7 +74,7 @@ func (d ModelDatabase) Resolve(modelID string) (match string, record ModelRecord
 		}
 		return matchOf(key), rec, true
 	}
-	if key, rec, found := d.vendorEntry(id, name); found {
+	if key, rec, found := d.vendorEntry(name); found {
 		return matchOf(key), rec, true
 	}
 	// An effort suffix rides on the id a caller spells; the model under it
@@ -92,7 +92,7 @@ func (d ModelDatabase) Resolve(modelID string) (match string, record ModelRecord
 		if i := strings.LastIndex(stripped, "/"); i >= 0 {
 			sname = stripped[i+1:]
 		}
-		if key, rec, found := d.vendorEntry(stripped, sname); found {
+		if key, rec, found := d.vendorEntry(sname); found {
 			return matchOf(key), rec, true
 		}
 		break
@@ -103,8 +103,8 @@ func (d ModelDatabase) Resolve(modelID string) (match string, record ModelRecord
 // matchOf is the model id a database key carries without its provider
 // prefix.
 func matchOf(key string) string {
-	if i := strings.Index(key, "/"); i >= 0 {
-		return key[i+1:]
+	if _, after, ok := strings.Cut(key, "/"); ok {
+		return after
 	}
 	return key
 }
@@ -131,7 +131,7 @@ func (d ModelDatabase) newestClaude(name string) (string, ModelRecord, bool) {
 
 // vendorEntry resolves a bare or prefixed name to its vendor's entry:
 // "<vendor>/<name>" must exist as a key.
-func (d ModelDatabase) vendorEntry(id, name string) (string, ModelRecord, bool) {
+func (d ModelDatabase) vendorEntry(name string) (string, ModelRecord, bool) {
 	for _, v := range vendorPrefix {
 		if !strings.HasPrefix(name, v.prefix) {
 			continue

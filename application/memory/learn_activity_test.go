@@ -140,7 +140,7 @@ func TestLearnStepNonOwnerFeedsNeither(t *testing.T) {
 func TestLearnStepFullListUpdateAndMergeAdd(t *testing.T) {
 	f := learnSetup(t, activityRooms(t))
 	var ids []string
-	for i := 0; i < aggregate.LearnedProfileMaxPerKind; i++ {
+	for i := range aggregate.LearnedProfileMaxPerKind {
 		ids = append(ids, f.seed(t, enum.LearnedKindAbout, "seeded fact "+string(rune('a'+i))))
 	}
 	f.model.learnReply = ops(

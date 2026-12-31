@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,12 +43,7 @@ func (f *chromedpFake) recorded() []string {
 }
 
 func (f *chromedpFake) called(name string) bool {
-	for _, c := range f.recorded() {
-		if c == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(f.recorded(), name)
 }
 
 // assertQuiet fails when the fake saw a call outside the lifecycle
@@ -1292,7 +1288,7 @@ func TestNativeRoomPortedOps(t *testing.T) {
 	// The xy click is the chromedp sequence: move, press, release —
 	// fractions resolve against the tab's page like Point.resolve.
 	half, quarter := 0.5, 0.25
-	if _, err := app.Click(ctx, "c1", ClickInput{Point: Point{X: &half, Y: &quarter}}); err != nil {
+	if _, err := app.Click(ctx, "c1", ClickInput{X: &half, Y: &quarter}); err != nil {
 		t.Fatal(err)
 	}
 	// A second room keeps its own tab; click there too for isolation.
@@ -1300,7 +1296,7 @@ func TestNativeRoomPortedOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := app.Click(ctx, "c2", ClickInput{
-		Point:       Point{X: &half, Y: &quarter},
+		X: &half, Y: &quarter,
 		Button:      "right",
 		DoubleClick: true,
 	}); err != nil {
@@ -1940,7 +1936,7 @@ func TestNativeRoomComposedOps(t *testing.T) {
 
 	// Click by ref: List, Evaluate(actionPointExpr), Mouse move+press+release.
 	nb.reset()
-	if _, err := app.Click(ctx, "c1", ClickInput{Point: Point{Ref: "e1"}}); err != nil {
+	if _, err := app.Click(ctx, "c1", ClickInput{Ref: "e1"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := namesOf(nb.calls); strings.Join(got, ",") != "List,Evaluate,Mouse,Mouse,Mouse" {
@@ -3225,7 +3221,7 @@ func TestNativeInitScripts(t *testing.T) {
 		}
 	}
 	// "s2" already holds one slot; fill to the cap, then one more fails.
-	for i := 0; i < nativeInitScriptCountCap-1; i++ {
+	for i := range nativeInitScriptCountCap - 1 {
 		if _, err := app.AddInitScript(ctx, "c1", fmt.Sprintf("window.f%d=1", i), fmt.Sprintf("f%d", i), false); err != nil {
 			t.Fatalf("fill script %d: %v", i, err)
 		}

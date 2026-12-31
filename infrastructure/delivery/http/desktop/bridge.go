@@ -85,8 +85,7 @@ func (s *server) decode(c *gin.Context, v any) bool {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBody)
 	raw, err := io.ReadAll(c.Request.Body)
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		transport.WriteProblem(c, http.StatusRequestEntityTooLarge, "input_too_large",
 			"desktop browser bridge request is too large")
 		return false

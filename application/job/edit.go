@@ -91,6 +91,9 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		j.Deps.rescueSteers(j.ConvID(), j.mailbox(), j.Opts.Origin, j.exec != nil && j.exec.followUpRelay())
 	}()
 	ctx := j.Cancellable(execCtx, j.Ctx)
+	// An edit is the owner taking their own message back: the rewrite and its
+	// regenerated turn are the owner's act unless a machine origin says not.
+	ctx = withOwnerCarrier(ctx, !j.Opts.Origin.Kind.Machine())
 	d := j.Deps
 	convID := j.ConvID()
 	applied := false

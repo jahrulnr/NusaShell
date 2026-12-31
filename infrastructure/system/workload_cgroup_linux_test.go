@@ -247,10 +247,7 @@ func TestCgroupUsableCPUsAndQuotaLine(t *testing.T) {
 			if got := w.usableCPUs(base); math.Abs(got-want) > 1e-9 {
 				t.Fatalf("usableCPUs = %v, want %v", got, want)
 			}
-			wantQuota := int64(math.Round(want / 2 * 100000))
-			if wantQuota < 1000 {
-				wantQuota = 1000
-			}
+			wantQuota := max(int64(math.Round(want/2*100000)), 1000)
 			if got, wantLine := w.cpuMaxLine(base), strconv.FormatInt(wantQuota, 10)+" 100000"; got != wantLine {
 				t.Fatalf("cpuMaxLine = %q, want %q", got, wantLine)
 			}

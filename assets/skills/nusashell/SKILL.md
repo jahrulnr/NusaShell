@@ -94,7 +94,7 @@ Agent updates are in the web UI only: Settings → Providers → ACP agents, ope
 
 Use `sidekick` with `wait: false` to hand off and end the lead turn; the room receives a completion when the sidekick finishes or needs attention. Wait only if the result is needed in the same turn. Configure a fusion's sidekick wait in Settings → Fusions. Targets under 5 minutes keep the full minute count; the 5-minute default target gives a 270-second window after the 30-second margin. A progress-capable client can bypass periodic releases when the default checkbox is enabled; turn it off to enforce the window. Without progress the window applies. The external client can end a call sooner and cache retention is not guaranteed. CLI edits preserve these settings; the CLI has no wait-setting flags.
 
-A report or request returned by `sidekick` or `sidekick_wait` counts as read, and so does a question you answer with `sidekick_answer`. An exit that `exec_session` or `write_stdin` already returned counts as read too. If an automatic wake fails, unread completions wait for the next ordinary turn or a new completion.
+A report or request returned by `sidekick` or `sidekick_wait` counts as read, and so does a question you answer with `sidekick_answer`. An exit that `exec_session` or `write_stdin` already returned counts as read too. If a turn fails with a public 4xx/5xx error, unread completions are held for you: other turns and automatic wakes leave them pending, and your own message, edit, resume, or mid-turn steer carries them and releases the hold.
 
 ```sh
 nusashell fusion list

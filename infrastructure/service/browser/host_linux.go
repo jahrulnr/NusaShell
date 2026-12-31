@@ -34,7 +34,7 @@ func readOSRelease() osRelease {
 		case "ID":
 			rel.ID = strings.ToLower(value)
 		case "ID_LIKE":
-			for _, word := range strings.Fields(strings.ToLower(value)) {
+			for word := range strings.FieldsSeq(strings.ToLower(value)) {
 				rel.IDLike = append(rel.IDLike, word)
 			}
 		}

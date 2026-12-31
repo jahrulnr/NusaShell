@@ -99,9 +99,9 @@ func (r *ConversationRepository) Save(ctx context.Context, conv *aggregate.Conve
 	return r.writeMeta(conv.ID(), m)
 }
 
-// SaveOutcome rewrites the stored terminal, failure, interruption, and
-// continuation chain of an existing room — the turn's outcome state,
-// nothing else.
+// SaveOutcome rewrites the stored terminal, failure, interruption,
+// continuation chain, and completion hold of an existing room — the turn's
+// outcome state, nothing else.
 func (r *ConversationRepository) SaveOutcome(ctx context.Context, conv *aggregate.Conversation) error {
 	if err := validID(conv.ID()); err != nil {
 		return err
@@ -119,6 +119,7 @@ func (r *ConversationRepository) SaveOutcome(ctx context.Context, conv *aggregat
 	}
 	outcome := metaFor(conv)
 	m.Terminal, m.Failure, m.Interruption, m.ContinueChain = outcome.Terminal, outcome.Failure, outcome.Interruption, outcome.ContinueChain
+	m.CompletionHold = outcome.CompletionHold
 	return r.writeMeta(conv.ID(), m)
 }
 

@@ -5,8 +5,9 @@ package enum
 // are the contract's vocabulary: restart is a planned shutdown cutting
 // the turn, died is the process dying without its teardown — power loss,
 // a kill, a crash; their signature is one — user is the owner's own stop,
-// caller-gone is a caller that left without a verdict, and transient is a
-// transport failure that cut the stream.
+// caller-gone is a caller that left without a verdict, transient is a
+// transport failure that cut the stream, and no-answer is a provider call
+// that settled with no deliverable answer to show.
 type InterruptCause string
 
 const (
@@ -26,6 +27,13 @@ const (
 	// InterruptCauseTransient marks a transport failure that cut the
 	// stream — the turn may be worth resuming.
 	InterruptCauseTransient InterruptCause = "transient"
+	// InterruptCauseNoAnswer marks a provider call that settled with no
+	// deliverable answer — the reply contract refused it (an empty reply,
+	// reasoning that never produced one, a blocked answer). Nothing cut
+	// the stream, so it is not the transport failure transient names; the
+	// reply is still owed, so it earns the automatic continuation the
+	// other cuts do.
+	InterruptCauseNoAnswer InterruptCause = "no-answer"
 )
 
 func (c InterruptCause) String() string {
@@ -34,7 +42,7 @@ func (c InterruptCause) String() string {
 
 func ParseInterruptCause(v string) (InterruptCause, bool) {
 	switch c := InterruptCause(v); c {
-	case InterruptCauseRestart, InterruptCauseDied, InterruptCauseUser, InterruptCauseCallerGone, InterruptCauseTransient:
+	case InterruptCauseRestart, InterruptCauseDied, InterruptCauseUser, InterruptCauseCallerGone, InterruptCauseTransient, InterruptCauseNoAnswer:
 		return c, true
 	}
 	return "", false

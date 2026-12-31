@@ -188,9 +188,7 @@ func (h *hookTurn) runHookEvent(ctx context.Context, ev enum.HookEvent, payload 
 	verdicts := make([]valueobject.HookVerdict, len(matches))
 	var wg sync.WaitGroup
 	for i, m := range matches {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			res := h.runner.Run(ctx, dservice.HookRunRequest{
 				Event: ev, Matcher: m.Matcher, Command: m.HookCommand, Payload: raw, Dir: h.dir,
 			})
@@ -198,7 +196,7 @@ func (h *hookTurn) runHookEvent(ctx context.Context, ev enum.HookEvent, payload 
 			if res.Verdict.Outcome == valueobject.HookOutcomeFailed {
 				h.warn("a hook failed", "event", ev.String(), "command", m.Command, "cause", res.Verdict.Detail)
 			}
-		}()
+		})
 	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()

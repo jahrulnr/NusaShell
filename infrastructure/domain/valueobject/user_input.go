@@ -91,6 +91,22 @@ func (u UserInput) UserType() enum.LLMUserType {
 	return ""
 }
 
+// OwnerChat reports whether the submission is the owner's own words in this
+// room: an ordinary user line (not a relay, event, dispatch, or system
+// payload) whose provenance is the owner's — web input carrying no chat, or a
+// channel chat the channel verified as the owner's private chat. An input
+// with no origin of its own carries the turn's origin.
+func (u UserInput) OwnerChat(turnOrigin enum.TurnOriginKind) bool {
+	if !u.UserType().OwnerInput() {
+		return false
+	}
+	origin := u.Origin
+	if origin == "" {
+		origin = turnOrigin
+	}
+	return OwnerChat(origin, u.Chat)
+}
+
 // Empty reports whether the input carries nothing — no text, uploads,
 // or marks. An empty submission would mint an empty room and
 // burn a turn on nothing, so transports reject it.

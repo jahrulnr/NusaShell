@@ -109,13 +109,11 @@ func TestRegisterAndHoldsConcurrent(t *testing.T) {
 	db := setupDB(t)
 	var wg sync.WaitGroup
 	for i := range 16 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			Register(fmt.Sprintf("%s-r%d.db", db, i))
 			_ = Holds(db)
 			_ = Holds(db + "-shm")
-		}()
+		})
 	}
 	wg.Wait()
 }

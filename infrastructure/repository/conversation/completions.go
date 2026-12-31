@@ -105,7 +105,11 @@ func (r *ConversationRepository) SaveCompletions(ctx context.Context, convID str
 	return true, nil
 }
 
-// PendingCompletions reads the room's unread finishes, oldest first.
+// PendingCompletions reads the room's unread finishes, oldest first. A
+// finish whose reminder line already reached active.jsonl is delivered even
+// when its acknowledgement never landed — the receipts the lines carry are
+// reconciled into the book first, so a crashed ack cannot make the next
+// read report the same occurrence again.
 func (r *ConversationRepository) PendingCompletions(ctx context.Context, convID string) ([]valueobject.Completion, error) {
 	if err := validID(convID); err != nil {
 		return nil, err
@@ -115,6 +119,11 @@ func (r *ConversationRepository) PendingCompletions(ctx context.Context, convID 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unlock, err := r.lockStore()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	dir := r.convDir(convID)
 	if _, err := os.Stat(filepath.Join(dir, metaFile)); errors.Is(err, os.ErrNotExist) {
 		return nil, apperror.NewNotFoundError("conversation "+convID, err)
@@ -128,7 +137,90 @@ func (r *ConversationRepository) PendingCompletions(ctx context.Context, convID 
 	if !ok {
 		return nil, nil
 	}
+	if err := r.reconcileReceipts(dir, &book); err != nil {
+		return nil, err
+	}
 	return book.Pending, nil
+}
+
+// reconcileReceipts folds the active tail's completion receipts into book:
+// a reminder line committed to history is the delivery, so its occurrence
+// keys leave pending and join seen, and the book is rewritten atomically
+// when anything moved. A book with nothing pending skips the history scan
+// entirely. Callers hold r.mu and the store lock; a failed reconcile must
+// surface rather than answer from the stale book.
+func (r *ConversationRepository) reconcileReceipts(dir string, book *completionBook) error {
+	if len(book.Pending) == 0 {
+		return nil
+	}
+	receipts, err := activeCompletionReceipts(filepath.Join(dir, activeFile))
+	if err != nil {
+		return err
+	}
+	if len(receipts) == 0 {
+		return nil
+	}
+	seen := len(book.Seen)
+	known := make(map[string]bool, seen+len(receipts))
+	for _, k := range book.Seen {
+		known[k.key()] = true
+	}
+	delivered := make(map[string]bool, len(receipts))
+	for _, rc := range receipts {
+		key := rc.Key()
+		delivered[key] = true
+		if !known[key] {
+			known[key] = true
+			book.Seen = append(book.Seen, completionKey{Source: rc.Source, ID: rc.ID, Occurrence: rc.Occurrence})
+		}
+	}
+	kept := book.Pending[:0]
+	for _, c := range book.Pending {
+		if !delivered[c.Key()] {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) == len(book.Pending) && len(book.Seen) == seen {
+		return nil
+	}
+	book.Pending = kept
+	raw, err := json.Marshal(book)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(dir, completionsFile), raw, 0o600)
+}
+
+// activeCompletionReceipts collects the distinct completion occurrences the
+// active tail's message lines committed, in first-seen order. Only the
+// active file is scanned: sealed segments were reconciled before their
+// lines moved, so ordinary recovery never reads the archive.
+func activeCompletionReceipts(path string) ([]valueobject.CompletionReceipt, error) {
+	lines, err := readLines(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []valueobject.CompletionReceipt
+	seen := make(map[string]bool)
+	for _, l := range lines {
+		var lr lineRecord
+		if err := json.Unmarshal(l, &lr); err != nil {
+			return nil, fmt.Errorf("corrupt line: %w", err)
+		}
+		if lr.Type != lineMessage || lr.Data == nil {
+			continue
+		}
+		for _, rc := range lr.Data.CompletionReceipts {
+			if rc.Source == "" || rc.ID == "" {
+				continue
+			}
+			if key := rc.Key(); !seen[key] {
+				seen[key] = true
+				out = append(out, rc)
+			}
+		}
+	}
+	return out, nil
 }
 
 // AcknowledgeCompletions records read keys even if a publisher has yet to

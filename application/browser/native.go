@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -1122,9 +1123,7 @@ func (a *App) nativeRouteWS(ctx context.Context, convID string, rule dservice.Br
 	shimSrc := a.nativeWSShimLocked(r)
 	oldShim := map[string]string{}
 	if r.wsShim != nil {
-		for tabID, id := range r.wsShim {
-			oldShim[tabID] = id
-		}
+		maps.Copy(oldShim, r.wsShim)
 	}
 	a.mu.Unlock()
 	for _, tab := range tabs {
@@ -1178,9 +1177,7 @@ func (a *App) nativeClearWSRoutes(ctx context.Context, convID string, reload boo
 	removed := len(r.wsRoutes)
 	r.wsRoutes = nil
 	shims := map[string]string{}
-	for tabID, id := range r.wsShim {
-		shims[tabID] = id
-	}
+	maps.Copy(shims, r.wsShim)
 	r.wsShim = map[string]string{}
 	a.mu.Unlock()
 	for tabID, id := range shims {

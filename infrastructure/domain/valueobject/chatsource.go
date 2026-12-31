@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 )
 
 // OwnerMarker is the line a model reads above a message the channel
@@ -78,6 +80,21 @@ func (c ChatSource) Set() bool { return c.Channel != "" }
 // owner writing from their own chat — not a group, not a contact.
 func (c ChatSource) OwnerPrivate() bool {
 	return c.Owner && c.Actor != nil && !c.Actor.Group
+}
+
+// OwnerChat reports whether words with this provenance are the owner's own
+// chat in the room: web input carrying no chat source, or a channel line the
+// channel verified as the owner's private chat — not a group, not a contact.
+// Every other origin — automation, conversation, board, event, an unknown ""
+// — is not counted, and a new origin is not counted unless it is added here.
+func OwnerChat(origin enum.TurnOriginKind, chat *ChatSource) bool {
+	switch origin {
+	case enum.TurnOriginWeb:
+		return chat == nil || !chat.Set()
+	case enum.TurnOriginChannel:
+		return chat != nil && chat.OwnerPrivate()
+	}
+	return false
 }
 
 // BrowserProfile names the browser profile kept for this chat: one per

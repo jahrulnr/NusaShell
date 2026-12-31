@@ -23,8 +23,7 @@ func ErrorKind(err error) string {
 	if err == nil {
 		return ""
 	}
-	var se *StatusError
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*StatusError](err); ok {
 		if se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden {
 			return KindUnauthorized
 		}

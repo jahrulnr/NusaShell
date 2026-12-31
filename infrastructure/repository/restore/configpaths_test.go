@@ -74,7 +74,6 @@ func TestConfigPathFieldsClassified(t *testing.T) {
 	var walk func(t reflect.Type, prefix string)
 	walk = func(rt reflect.Type, prefix string) {
 		for f := range rt.Fields() {
-			f := f
 			if f.PkgPath != "" {
 				continue // unexported
 			}

@@ -36,13 +36,60 @@ type roomSidekicks struct {
 	arrivals *arrivalCount
 	// busy answers RoomBusy; nil is a room whose worker is always idle.
 	busy func(convID string) bool
+	// boxes holds the running turns' input mailboxes a test installs,
+	// keyed by room — the fake's stand-in for the worker's Running() job.
+	// Nil keeps the legacy room-level arrival path.
+	boxes *steerBoxes
 }
 
 func (s roomSidekicks) RoomBusy(convID string) bool { return s.busy != nil && s.busy(convID) }
 
+// FusionSteering answers the room's installed turn mailbox, nil when the
+// test never opened one — the same answer the real app gives with no
+// steerable turn running.
+func (s roomSidekicks) FusionSteering(convID string) *appjob.SteeringInput {
+	if s.boxes == nil {
+		return nil
+	}
+	return s.boxes.get(convID)
+}
+
+// steerBoxes are the per-room steering mailboxes tests submit into
+// directly — a pointer so the copy UseFusions stores sees the same map
+// the test holds.
+type steerBoxes struct {
+	mu sync.Mutex
+	m  map[string]*appjob.SteeringInput
+}
+
+// get answers the room's mailbox without creating one; mailbox creates.
+func (b *steerBoxes) get(convID string) *appjob.SteeringInput {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.m[convID]
+}
+
+// mailbox answers the room's running turn mailbox, creating it on first
+// use so a test can accept a steer into it before the wait begins.
+func (b *steerBoxes) mailbox(convID string) *appjob.SteeringInput {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.m == nil {
+		b.m = map[string]*appjob.SteeringInput{}
+	}
+	box := b.m[convID]
+	if box == nil {
+		box = appjob.NewSteeringInput()
+		b.m[convID] = box
+	}
+	return box
+}
+
 type arrivalCount struct {
 	mu sync.Mutex
 	n  map[string]valueobject.InputArrival
+	// q is the queued-only latest, mirroring ConversationApp.queued.
+	q map[string]valueobject.InputArrival
 }
 
 func (s roomSidekicks) LastArrival(convID string) valueobject.InputArrival {
@@ -52,6 +99,17 @@ func (s roomSidekicks) LastArrival(convID string) valueobject.InputArrival {
 	s.arrivals.mu.Lock()
 	defer s.arrivals.mu.Unlock()
 	return s.arrivals.n[convID]
+}
+
+// LastQueuedArrival answers the room's newest queued input alone, like the
+// real app's — a later steer echo cannot overwrite it.
+func (s roomSidekicks) LastQueuedArrival(convID string) valueobject.InputArrival {
+	if s.arrivals == nil {
+		return valueobject.InputArrival{}
+	}
+	s.arrivals.mu.Lock()
+	defer s.arrivals.mu.Unlock()
+	return s.arrivals.q[convID]
 }
 
 // arrive stands in for the owner's queued message reaching the lead.
@@ -64,6 +122,11 @@ func (s roomSidekicks) arriveInput(convID string, in valueobject.UserInput, via 
 	arrival := valueobject.NewInputArrival(in, via)
 	arrival.Seq = s.arrivals.n[convID].Seq + 1
 	s.arrivals.n[convID] = arrival
+	if via == "queued" {
+		// The queue keeps its own sequence, like the real app's.
+		arrival.Seq = s.arrivals.q[convID].Seq + 1
+		s.arrivals.q[convID] = arrival
+	}
 	s.arrivals.mu.Unlock()
 }
 
@@ -128,7 +191,7 @@ func setupFusionAggregate(t *testing.T, steers Steers) (*App, *fakeRooms, *fakeT
 	rooms.infos[0].FusionID = f.ID()
 	rooms.infos[0].ProjectID = "p1"
 	rooms.mu.Unlock()
-	sidekicks := roomSidekicks{rooms: rooms, arrivals: &arrivalCount{n: map[string]valueobject.InputArrival{}}}
+	sidekicks := roomSidekicks{rooms: rooms, arrivals: &arrivalCount{n: map[string]valueobject.InputArrival{}, q: map[string]valueobject.InputArrival{}}, boxes: &steerBoxes{}}
 	app.UseFusions(fakeFusions{f: f}, sidekicks)
 	return app, rooms, turns, sidekicks, f
 }
@@ -267,7 +330,7 @@ func TestHandoffWaitReleaseNamesASteeredInput(t *testing.T) {
 		input["preview"] != "owner steered this" || input["count"] != uint64(1) {
 		t.Fatalf("input = %v", input)
 	}
-	wantNext := `New input from owner was steered into your running turn while you waited ("owner steered this") — it usually already shows in your turn. Answer it if you have not yet, then call sidekick_wait; or sidekick to redirect, sidekick_stop to stop.`
+	wantNext := `New input from owner was steered into your running turn before or while you waited ("owner steered this") — it usually already shows in your turn. Answer it if you have not yet, then call sidekick_wait; or sidekick to redirect, sidekick_stop to stop.`
 	if out["next"] != wantNext {
 		t.Fatalf("next = %q, want %q", out["next"], wantNext)
 	}

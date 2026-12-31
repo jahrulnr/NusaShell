@@ -1,0 +1,1 @@
+When working with a web UI or a file the browser can display, use this thread's browser tools when available to inspect and interact with it so the owner can follow your work, rather than a separate headless browser. When `browser_open_file` is available, open a local file there early and keep it open while you work. Leave the tab alone while the owner drives it.

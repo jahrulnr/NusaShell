@@ -905,7 +905,7 @@ returns the shipped value (`on` for `default`, off for the rest).
 
 Configure the per-Fusion sidekick wait in **Settings → Fusions**; the CLI shows these values and preserves them on edits but has no wait-setting flags. The target defaults to 5 minutes (270 seconds after the 30-second margin). Targets under 5 minutes keep the full minute count. Progress-capable clients may wait without periodic releases by default; the setting can be disabled. External timeouts and cache retention are not guaranteed. See [Pair two runtimes in a fusion](tutorials/fusions.md#configure-the-wait).
 
-A report returned by `sidekick` or `sidekick_wait` counts as read, and so does a question you answer with `sidekick_answer`. An exit that an `exec_session` or `write_stdin` result already returned counts as read too. If an automatic wake fails, unread background completions wait for an ordinary turn or a new completion.
+A report returned by `sidekick` or `sidekick_wait` counts as read, and so does a question you answer with `sidekick_answer`. An exit that an `exec_session` or `write_stdin` result already returned counts as read too. If a turn fails with a public 4xx/5xx error, unread completions are held for you: other turns and automatic wakes leave them pending, and your own message, edit, resume, or mid-turn steer carries them and releases the hold.
 
 A *fusion* pairs a lead and one sidekick in a thread — the lead the owner
 talks to, and a persistent sidekick the lead hands work to. Each side is

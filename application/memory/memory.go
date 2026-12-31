@@ -266,8 +266,8 @@ func (a *App) place(ctx context.Context, convID string) (place, error) {
 	if err != nil {
 		return place{}, apperror.New(409, err.Error(), err)
 	}
-	p := place{convID: convID, project: info.ProjectID, memoryGlobal: true, memoryProject: true, localOnly: false, machine: machine}
-	p.machines = valueobject.MemoryMachines(machine)
+	p := place{convID: convID, project: info.ProjectID, memoryGlobal: true, memoryProject: true, localOnly: false, machine: machine,
+		machines: valueobject.MemoryMachines(machine)}
 	if info.ProjectID != "" {
 		if a.projects == nil {
 			return place{}, apperror.New(503, "memory project settings are unavailable", nil)

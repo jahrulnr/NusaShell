@@ -45,10 +45,20 @@ export function useBrowser(r, pane, setPane) {
   // that send is in flight would name a different thread.
   const startBlocked = !r.id && busy;
   const panel = pane === 'browser';
+  // statusBody is the status answer's state: the stateData routes wrap
+  // BrowserState in {data}, and a state answer exists only while the
+  // session does, so the wrapper implies open.
+  const statusBody = (res) => (res?.data && res.open === undefined ? { ...res.data, open: true } : res);
+  // showOpenedPage is how a page NusaShell opened for the agent reaches
+  // the owner: the pane itself on a wide screen, and under lg — where the
+  // pane covers the chat — a notice whose Open action is the owner's own
+  // forward. The agentOpened mark and the turn's session-open rule share it.
+  const showOpenedPage = () => {
+    if (typeof matchMedia === 'function' && matchMedia('(min-width: 1024px)').matches) setPane('browser');
+    else toast('NusaShell opened a page in the Browser tab.', 'info', 8000, { label: 'Open', run: () => setPane('browser') });
+  };
   const apply = (res) => {
-    // The stateData routes answer {data: BrowserState}: a state answer
-    // exists only while the session does, so the wrapper implies open.
-    const body = res?.data && res.open === undefined ? { ...res.data, open: true } : res;
+    const body = statusBody(res);
     const next = { open: !!body.open, page: body.page || null, native: !!body.native, profile: body.profile || null, tabs: body.tabs || null, device: body.device || null, annotation: body.annotation || null, loginOffer: body.loginOffer || null, certificate: body.certificate || null, authPrompt: body.authPrompt || null };
     setSt((x) => (x.open === next.open && same(x.page, next.page) && x.native === next.native && same(x.profile, next.profile) && same(x.tabs, next.tabs) && same(x.device, next.device) && same(x.annotation, next.annotation) && same(x.loginOffer, next.loginOffer) && same(x.certificate, next.certificate) && same(x.authPrompt, next.authPrompt) ? x : next));
     r.browserSeen = !!body.open;
@@ -64,8 +74,7 @@ export function useBrowser(r, pane, setPane) {
       const key = `${id}\n${tab?.id || ''}\n${tab?.url || body.page?.url || ''}`;
       if (key !== r.browserAgentShown) {
         r.browserAgentShown = key;
-        if (typeof matchMedia === 'function' && matchMedia('(min-width: 1024px)').matches) setPane('browser');
-        else toast('NusaShell opened a page in the Browser tab.', 'info', 8000, { label: 'Open', run: () => setPane('browser') });
+        showOpenedPage();
       }
     } else if (!body.open) {
       r.browserAgentShown = '';
@@ -82,7 +91,11 @@ export function useBrowser(r, pane, setPane) {
     try {
       const res = await api.browser(id);
       if (latest.current !== id || at !== epoch.current || starting.current) return true;
-      if (res.open && !r.browserSeen && fromTurn) setPane('browser');
+      const body = statusBody(res);
+      // A page the agent's turn opened decides its own forward in
+      // apply — the pane on a wide screen, the notice on a narrow one —
+      // so the generic session-open rule leaves it alone.
+      if (body.open && !r.browserSeen && fromTurn && !body.agentOpened) showOpenedPage();
       // A session that ended leaves the panel on its start form.
       apply(res);
       return true;

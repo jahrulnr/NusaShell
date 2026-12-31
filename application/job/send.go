@@ -332,6 +332,13 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		d.Turns.BeginTurn(convID)
 		defer d.Turns.EndTurn(convID)
 	}
+	// Every turn origin signals the room's previous page watcher before
+	// anything else runs — a turn that will not watch still tells the
+	// last one to stop at its next pass. Work the old watch already has
+	// in flight is not interrupted.
+	if d.AgentPages != nil {
+		d.AgentPages.BeginAgentPageTurn(convID)
+	}
 	// A turn no socket admitted still has an audience — its room. The seal runs
 	// on every exit, so a failed turn closes its journal too.
 	onEvent, sealLive, liveID := liveTurn(d, convID, "send", j.Opts.Origin, j.OnEvent)
@@ -397,7 +404,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			d.Log.Warn("accepted input "+settle+" failed", "conversation", convID, "input", j.InputID, "error", serr)
 		}
 	}()
-	err = func() error {
+	err = func() (retErr error) {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "send canceled", err)
 		}
@@ -415,6 +422,32 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			fresh = true
 		}
 		fact.loaded(ctx, conv, d.Projects)
+		// An accepted send on an existing room that dies before its turn
+		// starts still owes the room the failure outcome — the completion
+		// wake gate reads it, and an unrecorded 4xx/5xx would let a wake
+		// spend a turn nobody asked for. An outcome the turn itself
+		// settled disarms it; promptBlocked covers a message the owner's
+		// hooks deliberately refused.
+		accepted := j.InputID != "" || j.Opts.AcceptedRecord != nil
+		promptBlocked := false
+		if !fresh && accepted {
+			before := outcomeOf(conv)
+			defer func() {
+				d.settlePreflightOutcome(ctx, conv, retErr, promptBlocked || !before.same(conv))
+			}()
+		}
+		// The accepted handoff's identity is already on the job: mark the
+		// fact now, before the environment, binding, and provider
+		// resolution below can fail the turn, so a side that dies in
+		// preflight still settles for the lead. The input line's own mark
+		// repeats after it exists for a deferred accept, and the report
+		// read defers from here across every exit.
+		handoffPrompted := j.Opts.Handoff != nil && j.Opts.Handoff.Set()
+		if j.Opts.AcceptedRecord != nil && j.Opts.AcceptedRecord.Handoff().Set() {
+			handoffPrompted = true
+		}
+		fact.handoffTurn(factTurnID, handoffPrompted)
+		defer func() { fact.handoffReport(context.WithoutCancel(ctx), d.Convs, convID) }()
 		// A pick taken while this room was busy waits for exactly this moment:
 		// it applies before anything reads the room's runtime, so the turn that
 		// runs next — from any thread — is the one it changes. A brand-new room
@@ -659,6 +692,10 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			// unconfined, so the send refuses instead (#395).
 			return apperror.NewCoded(409, "room_sandboxed", "a sandboxed run needs a sandboxed room", nil)
 		}
+		// A fresh side room's marks exist only now: the same accepted
+		// handoff marks its fact too, still ahead of dispatch. Earlier
+		// exits left no stored room for the settlement to find anyway.
+		fact.handoffTurn(factTurnID, handoffPrompted)
 		extra, err := d.applyProject(ctx, conv)
 		if err != nil {
 			return err
@@ -854,6 +891,10 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				// move (ADR-0006 §3 as amended).
 				if inputWithdrawn(err) {
 					j.Deferred = true
+					// The acceptance left before the turn ran: nothing
+					// settles for the lead — not a completion, not a
+					// report read.
+					fact.unmarkHandoff()
 					if d.Log != nil {
 						d.Log.Debug("accepted input not claimable; job defers", "conversation", convID, "input", inputID, "error", err)
 					}
@@ -921,6 +962,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 					// next one, and a room that never got its first line
 					// is deleted, as a failed append deletes it. A line
 					// another room already recorded stays in the room.
+					promptBlocked = true
 					if inputID != "" && d.Inputs != nil {
 						if j.Opts.AcceptedRecord != nil {
 							_ = d.Inputs.MarkPersisted(context.WithoutCancel(ctx), inputID, time.Now())
@@ -984,11 +1026,16 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 		}
 		fact.dispatched(rt.providerID, rt.modelID, rt.fallback != nil)
-		// Marked before the run so a turn that fails or is stopped still
-		// settles for the lead; the report pointer lands on every exit —
-		// success, failure, stop, panic — from the store the wait reads.
+		// The input line's own handoff marks the fact again — a deferred
+		// accept's identity only exists once the line does. The report
+		// read deferred above still lands on every exit — success,
+		// failure, stop, panic — from the store the wait reads.
 		fact.handoffTurn(factTurnID, user.Handoff().Set())
-		defer func() { fact.handoffReport(context.WithoutCancel(ctx), d.Convs, convID) }()
+		// The turn's initiation is the submission's provenance: the owner's
+		// own words are the owner's act, while a channel contact, a relay, an
+		// event, or a system line is not. The ctx continues into the guard
+		// replacement round below, which answers the same input.
+		ctx = withOwnerCarrier(ctx, user.OwnerChat())
 		err = ex.run(ctx, d, convID, conv, driver, user, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID)
 		if ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)

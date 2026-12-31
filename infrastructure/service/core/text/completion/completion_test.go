@@ -2138,13 +2138,13 @@ func TestRawUsageStreamAbsenceZeroHitAndWriteAliases(t *testing.T) {
 		wantRawWrite    *int
 		wantRawCreation *int
 	}{
-		{"reported cache hit", `{` + base + `}`, 60, 40, 0, rawIntPtr(100), rawIntPtr(40), nil, nil},
-		{"usage without nested details", `{"prompt_tokens":100,"completion_tokens":15,"total_tokens":115}`, 100, 0, 0, rawIntPtr(100), nil, nil, nil},
+		{"reported cache hit", `{` + base + `}`, 60, 40, 0, new(100), new(40), nil, nil},
+		{"usage without nested details", `{"prompt_tokens":100,"completion_tokens":15,"total_tokens":115}`, 100, 0, 0, new(100), nil, nil, nil},
 		{"omitted counters", `{"completion_tokens":5}`, 0, 0, 0, nil, nil, nil, nil},
-		{"reported zero", `{"prompt_tokens":0,"completion_tokens":5,"total_tokens":5,"prompt_tokens_details":{"cached_tokens":0}}`, 0, 0, 0, rawIntPtr(0), rawIntPtr(0), nil, nil},
-		{"cache write alias", `{` + base + `,"cache_write_tokens":7}`, 53, 40, 7, rawIntPtr(100), rawIntPtr(40), rawIntPtr(7), nil},
-		{"cache creation alias", `{` + base + `,"cache_creation_input_tokens":9}`, 51, 40, 9, rawIntPtr(100), rawIntPtr(40), nil, rawIntPtr(9)},
-		{"explicit zero write keeps creation fallback normalized", `{` + base + `,"cache_write_tokens":0,"cache_creation_input_tokens":9}`, 51, 40, 9, rawIntPtr(100), rawIntPtr(40), rawIntPtr(0), rawIntPtr(9)},
+		{"reported zero", `{"prompt_tokens":0,"completion_tokens":5,"total_tokens":5,"prompt_tokens_details":{"cached_tokens":0}}`, 0, 0, 0, new(0), new(0), nil, nil},
+		{"cache write alias", `{` + base + `,"cache_write_tokens":7}`, 53, 40, 7, new(100), new(40), new(7), nil},
+		{"cache creation alias", `{` + base + `,"cache_creation_input_tokens":9}`, 51, 40, 9, new(100), new(40), nil, new(9)},
+		{"explicit zero write keeps creation fallback normalized", `{` + base + `,"cache_write_tokens":0,"cache_creation_input_tokens":9}`, 51, 40, 9, new(100), new(40), new(0), new(9)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2179,8 +2179,6 @@ func TestRawUsageStreamAbsenceZeroHitAndWriteAliases(t *testing.T) {
 		})
 	}
 }
-
-func rawIntPtr(n int) *int { return &n }
 
 func assertRawCounter(t *testing.T, name string, got, want *int) {
 	t.Helper()

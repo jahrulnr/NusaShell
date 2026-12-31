@@ -56,7 +56,7 @@ func TestLocalRunnerLeaderExitKillsRedirectedGroupMember(t *testing.T) {
 // refused, and the run still reports a sane exit.
 func TestLocalRunnerCancelRacesExit(t *testing.T) {
 	runner := NewLocalRunner(nil, "")
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		ctx, cancel := context.WithCancel(t.Context())
 		go func() {
 			time.Sleep(time.Duration(i%7) * 5 * time.Millisecond)

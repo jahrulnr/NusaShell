@@ -271,8 +271,12 @@ func (s fusionDispatchSidekicks) SideRoom(_ context.Context, _ string, role enum
 func (s fusionDispatchSidekicks) LastArrival(string) valueobject.InputArrival {
 	return valueobject.InputArrival{}
 }
-func (s fusionDispatchSidekicks) Clear(context.Context, string) error { return nil }
-func (s fusionDispatchSidekicks) RoomBusy(string) bool                { return false }
+func (s fusionDispatchSidekicks) LastQueuedArrival(string) valueobject.InputArrival {
+	return valueobject.InputArrival{}
+}
+func (s fusionDispatchSidekicks) FusionSteering(string) *appjob.SteeringInput { return nil }
+func (s fusionDispatchSidekicks) Clear(context.Context, string) error         { return nil }
+func (s fusionDispatchSidekicks) RoomBusy(string) bool                        { return false }
 
 // fusionDispatchFixture wires a lead room and its sidekick room with one
 // open native question, the way a fusion mid-wait looks to the tools.

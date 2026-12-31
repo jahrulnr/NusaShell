@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -89,12 +90,12 @@ func (s *decisionsStub) handler(t *testing.T) http.Handler {
 		// The checkpoint record is the JSON document in the trajectory's
 		// last user message — the system message carries the policy.
 		var checkpoint, subject string
-		for i := len(req.State) - 1; i >= 0; i-- {
-			if req.State[i].Role != enum.RoleUser {
+		for _, v := range slices.Backward(req.State) {
+			if v.Role != enum.RoleUser {
 				continue
 			}
 			var record map[string]string
-			if err := json.Unmarshal([]byte(req.State[i].Content), &record); err == nil {
+			if err := json.Unmarshal([]byte(v.Content), &record); err == nil {
 				checkpoint, subject = record["checkpoint"], record["subject"]
 			}
 			break

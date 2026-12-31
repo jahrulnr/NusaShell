@@ -1,5 +1,7 @@
 package valueobject
 
+import "maps"
+
 import "testing"
 
 func TestValidatePluginAccountID(t *testing.T) {
@@ -27,9 +29,7 @@ func TestPluginAppValidateAccountScoped(t *testing.T) {
 		app.AccountScoped = true
 		cfg := append([]PluginUserConfig(nil), testConfig()...)
 		srv := map[string]PluginMCPServer{}
-		for k, v := range testServers() {
-			srv[k] = v
-		}
+		maps.Copy(srv, testServers())
 		return app, cfg, srv
 	}
 

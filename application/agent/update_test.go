@@ -307,7 +307,7 @@ func TestUpdateStatusChecksOnceAndReportsAvailable(t *testing.T) {
 		t.Fatalf("first GET = %+v, %v; want checking", st, err)
 	}
 	// Reads during the check return it as it is and never restart it.
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		st, err = app.UpdateStatus(context.Background(), "claude")
 		if err != nil || st.State != updateChecking {
 			t.Fatalf("GET during check = %+v, %v", st, err)
@@ -320,7 +320,7 @@ func TestUpdateStatusChecksOnceAndReportsAvailable(t *testing.T) {
 		t.Fatalf("available = %+v", st)
 	}
 	// A finished result answers as it is: ten quick reads, one Latest.
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		st, err = app.UpdateStatus(context.Background(), "claude")
 		if err != nil || st.State != updateAvailable {
 			t.Fatalf("fresh GET = %+v, %v", st, err)

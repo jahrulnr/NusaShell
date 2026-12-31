@@ -1243,7 +1243,7 @@ func TestMessage(t *testing.T) {
 		r.git.stagedOut = "+x\n"
 		r.git.statuses = []dservice.GitStatus{status()}
 		r.text.answer = "again"
-		for i := 0; i < 2; i++ {
+		for i := range 2 {
 			got, err := r.app.Message(ctx, thread, folder)
 			if err != nil || got != "again" {
 				t.Fatalf("call %d = %q, %v", i, got, err)

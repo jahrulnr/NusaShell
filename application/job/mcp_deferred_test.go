@@ -507,10 +507,10 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	// First ref appears → one section-change block naming it.
 	set = roomToolSchemas(t.Context(), conv, driver, mustSummaryTool(t), false)
 	ctx = withDeferredTools(t.Context(), set.deferred)
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := sectionReminders(conv, mcpInventoryTool)
@@ -522,7 +522,7 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	}
 
 	// Same set again → deduped, still one.
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := sectionReminders(conv, mcpInventoryTool); len(got) != 1 {
@@ -532,7 +532,7 @@ func TestMCPInventorySnapshots(t *testing.T) {
 	// Last ref removed → the empty-state line records the change.
 	set = roomToolSchemas(t.Context(), conv, EnvironmentBundle{}, mustSummaryTool(t), false)
 	ctx = withDeferredTools(t.Context(), set.deferred)
-	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}); err != nil {
+	if err := d.syncContext(ctx, conv.ID(), conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got = sectionReminders(conv, mcpInventoryTool)

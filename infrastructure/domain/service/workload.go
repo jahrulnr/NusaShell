@@ -83,8 +83,7 @@ func (e *WorkloadBlockError) Unwrap() error { return ErrWorkloadUnavailable }
 // BlockedBy answers the diagnosis an error carries, or nil when it carries
 // none (not a workload refusal, or a refusal from an older path).
 func BlockedBy(err error) *WorkloadBlock {
-	var be *WorkloadBlockError
-	if errors.As(err, &be) {
+	if be, ok := errors.AsType[*WorkloadBlockError](err); ok {
 		block := be.Block
 		return &block
 	}

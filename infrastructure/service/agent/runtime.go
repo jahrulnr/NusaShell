@@ -309,6 +309,16 @@ type session struct {
 	// blocks because the agent took no system prompt; a completed compaction
 	// re-arms them.
 	instructionsByPreamble bool
+	// browserWorkSeen records that this attachment's agent answered a
+	// prompt carrying the browser-work guidance; browserWorkGeneration
+	// counts the completed compactions that make the guidance owed again.
+	// browserWorkCompactions holds the nonempty compaction ids this
+	// attachment already folded for that reset — a replayed completion
+	// resets nothing twice, while an empty id has no identity to dedupe
+	// on and always resets. All live under s.mu.
+	browserWorkSeen        bool
+	browserWorkGeneration  uint64
+	browserWorkCompactions map[string]bool
 	// cost is the session's cumulative-cost watermark: the agent's
 	// usage_update cost is a running total, and each finished turn claims
 	// the growth since the last one.
@@ -356,6 +366,12 @@ type preamble struct {
 	sides string
 	// cut is the note about a previous turn the owner did not stop.
 	cut string
+	// browserWork marks a prompt that carried the browser-work guidance,
+	// with browserWorkGeneration the session generation it was rendered
+	// under; the response marks the guidance read only while they still
+	// match.
+	browserWork           bool
+	browserWorkGeneration uint64
 }
 
 // personaCleared marks a prompt that told the session its persona ended.
@@ -1315,6 +1331,17 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		}
 		s.mu.Unlock()
 	}
+	if taken.browserWork && err == nil && ctx.Err() == nil && res.StopReason != "cancelled" {
+		// The agent answered a prompt carrying the guidance, so this
+		// attachment has read it. A compaction that completed while the
+		// prompt ran bumped the generation: the stale answer marks
+		// nothing and the guidance stays owed.
+		s.mu.Lock()
+		if taken.browserWorkGeneration == s.browserWorkGeneration {
+			s.browserWorkSeen = true
+		}
+		s.mu.Unlock()
+	}
 	msg, buildErr := sink.finish(res, err, ctx.Err() != nil)
 	if buildErr != nil {
 		return buildErr
@@ -1912,6 +1939,21 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: recap})
 		}
 	}
+	// The browser-work guidance is standing context the attachment owes
+	// once: a normal prompt carries it until the agent answers one, and a
+	// completed compaction makes the session owe it again. A slash command
+	// or a one-off instruction override neither carries nor acknowledges it.
+	if !command && in.Instructions == "" {
+		s.mu.Lock()
+		if !s.browserWorkSeen {
+			taken.browserWork = true
+			taken.browserWorkGeneration = s.browserWorkGeneration
+		}
+		s.mu.Unlock()
+	}
+	if taken.browserWork {
+		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: "Browser work from NusaShell — standing context, not part of the owner's message.\n\n" + prompt.SystemPrompt("browser-work")})
+	}
 	// The owner profile is the owner's: a scoped contact turn sends it only
 	// when its rules grant owner memory, and the check runs before the read
 	// so a denied turn never touches the profile at all.
@@ -2351,7 +2393,7 @@ func (r *Runtime) forgetProc(p *proc) {
 // _session/steering extension, or as a second prompt to an agent that
 // takes prompts mid-turn. The agent's updates wait while the steering
 // call is in flight, so the input is recorded before the answer to it.
-func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueobject.UserInput, record *entity.Message, delivered func()) bool {
+func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueobject.UserInput, record *entity.Message, appContext string, delivered func()) bool {
 	r.mu.Lock()
 	s := r.sessions[conversationID]
 	r.mu.Unlock()
@@ -2363,6 +2405,15 @@ func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueo
 		return false
 	}
 	caps := s.proc.client.Capabilities()
+	// App context must reach the agent inside a request it actually
+	// answers. The mid-turn prompt is fire-and-forget — the agent replies
+	// to it only when the turn ends — so a steer carrying context on an
+	// agent without _session/steering declines here, before any delivery
+	// callback or wire request, and the caller's yield/follow-up path
+	// sends it as the next prompt where delivery is certain.
+	if appContext != "" && caps.SupportsMidTurn() && !caps.SupportsSteering() {
+		return false
+	}
 	// The agent reads the input as the line it is or will be: a committed
 	// record, else the message the input makes — either way rendered through
 	// the one conversion, so a chat's head reaches it mid-turn too.
@@ -2373,6 +2424,12 @@ func (r *Runtime) Steer(ctx context.Context, conversationID string, input valueo
 		promptInput = inputForAgent(m)
 	}
 	blocks := r.userBlocks(ctx, promptInput, t.workspace, s)
+	// App context rides the same request as its own block after everything
+	// the input rendered — the agent reads it as what the turn was shown,
+	// never as more of the sender's words.
+	if appContext != "" {
+		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: appContext})
+	}
 	switch {
 	case caps.SupportsSteering():
 		if !t.gate() {
@@ -2841,6 +2898,24 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 		s.sidesSeen = ""
 		if s.instructionsByPreamble {
 			s.preamble.instructions = true
+		}
+		// The agent's context folded: whatever it read once is gone, so
+		// the browser-work guidance is owed again — a new generation keeps
+		// an older in-flight answer from marking it read. A completion
+		// replayed under an id already folded resets nothing twice; an
+		// empty id carries no identity and always resets.
+		if id := u.CompactionID; id != "" {
+			if s.browserWorkCompactions == nil {
+				s.browserWorkCompactions = map[string]bool{}
+			}
+			if !s.browserWorkCompactions[id] {
+				s.browserWorkCompactions[id] = true
+				s.browserWorkGeneration++
+				s.browserWorkSeen = false
+			}
+		} else {
+			s.browserWorkGeneration++
+			s.browserWorkSeen = false
 		}
 		s.mu.Unlock()
 	}

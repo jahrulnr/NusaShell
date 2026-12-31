@@ -114,7 +114,7 @@ func TestOwnerActivityStartDST(t *testing.T) {
 	}
 	// Chats on Mar 9 (EDT) and the last four days render wall time.
 	act.Note(time.Date(2026, 3, 9, 10, 30, 0, 0, ny), "m_mar9")
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		day := chatDayDate(now, ny).AddDate(0, 0, -i)
 		act.Note(time.Date(day.Year(), day.Month(), day.Day(), 10, 30, 0, 0, ny), "m")
 	}

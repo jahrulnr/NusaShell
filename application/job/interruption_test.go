@@ -14,6 +14,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 )
 
 // The one mapping every interrupted seal site shares: the context's named
@@ -48,6 +49,25 @@ func TestInterruptCauseMapping(t *testing.T) {
 		if got := interruptCause(tc.ctx, tc.err); got != tc.want {
 			t.Fatalf("%s: interruptCause = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A settled provider reply the reply contract refused for carrying no
+// deliverable answer is not a transport failure: the cause read from the
+// contract's code is no-answer, never transient.
+func TestInterruptCauseNoAnswerFromReplyContract(t *testing.T) {
+	live := context.Background()
+	msg, err := entity.NewMessage(enum.RoleAssistant, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.SetFinishReason(enum.FinishReasonLength)
+	refused := coretext.EmptyAnswerError(live, msg, false, "", nil)
+	if refused == nil {
+		t.Fatal("an answer-less reply settled with no refusal")
+	}
+	if got := interruptCause(live, refused); got != enum.InterruptCauseNoAnswer {
+		t.Fatalf("interruptCause(empty answer refusal) = %q, want %q", got, enum.InterruptCauseNoAnswer)
 	}
 }
 

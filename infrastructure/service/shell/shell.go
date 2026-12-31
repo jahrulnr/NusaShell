@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -95,9 +96,9 @@ func (l Local) getenv(k string) string {
 		return os.Getenv(k)
 	}
 	prefix := k + "="
-	for i := len(l.Env) - 1; i >= 0; i-- {
-		if strings.HasPrefix(l.Env[i], prefix) {
-			return l.Env[i][len(prefix):]
+	for _, v := range slices.Backward(l.Env) {
+		if strings.HasPrefix(v, prefix) {
+			return v[len(prefix):]
 		}
 	}
 	return ""

@@ -13,6 +13,12 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
 
+// ErrCodeNoAnswer is the stable machine code of a reply the contract
+// refused for carrying no deliverable answer. It is not a transport
+// failure — the call settled — so a turn that seals its partial reply
+// classifies the cut from this code instead of reading the error text.
+const ErrCodeNoAnswer = "no_answer"
+
 // EmptyAnswerError enforces the reply contract every wire's settled
 // commit shares: a finished provider call must leave something
 // deliverable — non-blank answer text, origin calls, attachments, or
@@ -40,12 +46,12 @@ func EmptyAnswerError(ctx context.Context, msg entity.Message, artifacts bool, b
 	}
 	raw, _ := json.Marshal(logged)
 	if blocked != "" {
-		return apperror.New(400, "prompt blocked: "+blocked, wire.UpstreamError(raw))
+		return apperror.NewCoded(400, ErrCodeNoAnswer, "prompt blocked: "+blocked, wire.UpstreamError(raw))
 	}
 	if msg.FinishReason() == enum.FinishReasonContentFilter {
-		return apperror.New(400, "response blocked by content filter", wire.UpstreamError(raw))
+		return apperror.NewCoded(400, ErrCodeNoAnswer, "response blocked by content filter", wire.UpstreamError(raw))
 	}
-	return apperror.New(502, "upstream returned an empty answer", wire.UpstreamError(raw))
+	return apperror.NewCoded(502, ErrCodeNoAnswer, "upstream returned an empty answer", wire.UpstreamError(raw))
 }
 
 // Finish emits the tail every text wire shares once its answer is settled:

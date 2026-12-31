@@ -329,11 +329,9 @@ func TestElicitationConcurrentAnswersOneWins(t *testing.T) {
 	results := make(chan error, n)
 	var wg sync.WaitGroup
 	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results <- b.Answer("c1", "eli_1", valueobject.ElicitationAnswer{Action: "decline", ResolvedBy: "lead"})
-		}()
+		})
 	}
 	wg.Wait()
 	close(results)

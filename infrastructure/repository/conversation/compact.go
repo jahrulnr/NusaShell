@@ -35,7 +35,18 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 	if err != nil {
 		return err
 	}
-	active := filepath.Join(r.convDir(convID), activeFile)
+	dir := r.convDir(convID)
+	// Receipts commit before the surgery moves their lines: a crash after
+	// active.jsonl is replaced but before meta counts the segment must not
+	// forget that those occurrences were already delivered.
+	book, _, err := readCompletions(dir)
+	if err != nil {
+		return err
+	}
+	if err := r.reconcileReceipts(dir, &book); err != nil {
+		return err
+	}
+	active := filepath.Join(dir, activeFile)
 	lines, err := readLines(active)
 	if err != nil {
 		return err
@@ -99,7 +110,7 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 
 	// Seal the dropped prefix verbatim — messages and the patches that
 	// already bound to them — into the next numbered segment.
-	sealed := filepath.Join(r.convDir(convID), fmt.Sprintf("%d.jsonl", meta.SealedSegments))
+	sealed := filepath.Join(dir, fmt.Sprintf("%d.jsonl", meta.SealedSegments))
 	var buf bytes.Buffer
 	patchesFor := map[int][][]byte{}
 	var unbound [][]byte

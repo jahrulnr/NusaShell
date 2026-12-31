@@ -297,11 +297,11 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 	planFound := false
 	for i := len(prefix) - 1; i >= 0 && !planFound; i-- {
 		calls := prefix[i].ToolCalls()
-		for j := len(calls) - 1; j >= 0; j-- {
-			if calls[j].Name() != toolplan.ToolName {
+		for _, call := range slices.Backward(calls) {
+			if call.Name() != toolplan.ToolName {
 				continue
 			}
-			if steps, err := toolplan.ParseSteps(calls[j].Input()); err == nil {
+			if steps, err := toolplan.ParseSteps(call.Input()); err == nil {
 				plan, planFound = steps, true
 				break
 			}

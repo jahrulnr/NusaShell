@@ -64,6 +64,21 @@ owner chose after reviewing both designs:
   The one-attempt-per-interruption bound (`attempted`) and the two-at-once
   cap are unchanged.
 
+**Amended — 2026-12-31 (ticket #553):** the cause vocabulary gains
+`no-answer` — a provider call that settled with no deliverable answer, which
+the reply contract refused (`EmptyAnswerError`: an empty reply, reasoning
+that never produced one, a blocked answer). Nothing cut the stream, so it is
+not a transport failure and must not borrow the network's words; but the
+reply is still owed, and the owner chose to extend decision 6's eligible
+set rather than narrow it: `restart`, `died`, `no-answer`, and `transient`
+each earn the one automatic continuation. An output budget spent before the
+answer is a budget stop, not a refusal, so the continuation runs — bounded
+by the same per-chain budget and resets as before (the chain is preserved,
+not reset). The nudge says the model gave no answer where a transport cut
+says a network drop. An owner's Continue now still resumes it. The unit is
+the reply contract's machine code (`no_answer`), not the error text, so the
+cut's cause and the refused reply cannot drift apart.
+
 ## Context
 
 A turn can stop without finishing for four different reasons, and today all

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -50,6 +51,13 @@ const (
 	// agentPageProbeTries is how many probe-and-open attempts a candidate
 	// gets while it keeps listening before the watch gives up on it.
 	agentPageProbeTries = 4
+	// agentPageCandidates caps the distinct (URL, source) candidates one
+	// provenance class keeps per port — ordinary prints and MCP prints
+	// each get their own budget of agentPageCandidates, so an ordinary
+	// flood can never crowd out an MCP server's own URLs. The retry map
+	// stays within twice that many entries: the unprinted root's entry
+	// is retired the moment printed candidates exist.
+	agentPageCandidates = 32
 	// agentPageNote is the reminder body the agent reads; <url> is the
 	// page NusaShell opened.
 	agentPageNote = "NusaShell opened %s in this thread's browser tab. To look at or test that page, continue in that tab."
@@ -68,11 +76,12 @@ type AgentPageDeps struct {
 	Enabled  func() bool
 }
 
-// UseAgentPages wires the page watcher; a nil ports table or a disabled
+// UseAgentPages wires the page watcher; a nil ports table or a missing
 // switch leaves it off — Watch then answers nil and turns behave as
-// before.
+// before. The switch itself is read on each watch, so flipping
+// browser.showAgentPages applies without a restart.
 func (a *App) UseAgentPages(deps AgentPageDeps) {
-	if deps.Ports == nil || deps.Enabled == nil || !deps.Enabled() {
+	if deps.Ports == nil || deps.Enabled == nil {
 		return
 	}
 	a.pageDeps = &deps
@@ -116,23 +125,89 @@ type agentPagePrint struct {
 // (netstat on Windows and macOS) never stalls the turn.
 func (a *App) WatchAgentPages(ctx context.Context, convID, agentID string) dservice.AgentPageWatch {
 	d := a.pageDeps
-	if d == nil || d.Enabled == nil || !d.Enabled() {
+	if d == nil || !d.Enabled() {
 		return nil
 	}
 	own := map[int]bool{}
 	for _, p := range d.OwnPorts {
 		own[p] = true
 	}
+	workCtx, workCancel := context.WithCancel(context.Background())
 	w := &agentPageWatch{
 		app: a, deps: *d, convID: convID, agentID: agentID,
 		baseline: map[int]bool{}, ownPorts: own, started: a.now(), ownPID: os.Getpid(),
-		printed: map[int]agentPagePrint{}, inner: map[int]bool{}, holders: map[int]dservice.PortHolder{},
-		seen: map[int]int{}, probes: map[int]int{}, dead: map[int]bool{},
+		printed: map[int][]agentPagePrint{}, inner: map[int]bool{},
+		seen: map[dservice.ListeningPort]int{}, tries: map[int]map[agentPagePrint]int{}, dead: map[dservice.ListeningPort]bool{},
 		baselineReady: make(chan struct{}),
 		stop:          make(chan struct{}), done: make(chan struct{}),
+		retireCh: make(chan struct{}),
+		workCtx:  workCtx, workCancel: workCancel,
 	}
+	// Register before the watch runs: a previous watch of this
+	// conversation — still tailing, scanning, or finishing its
+	// post-done work — is signaled to retire before the new one takes
+	// its place. Other conversations keep their own.
+	a.pageMu.Lock()
+	if a.pageWatches == nil {
+		a.pageWatches = map[string]*agentPageWatch{}
+	}
+	if old := a.pageWatches[convID]; old != nil {
+		old.retire()
+	}
+	a.pageWatches[convID] = w
+	a.pageMu.Unlock()
 	go w.run()
 	return w
+}
+
+// retire ends the watch early: the run loop returns at its next pass,
+// workCtx cancels so a pending scan, probe, or tab operation hears it,
+// and the watch's post-done work (file judgment, late reminders) is
+// skipped. Neither waits on nor reverses an operation already completed.
+func (w *agentPageWatch) retire() {
+	w.retireOnce.Do(func() {
+		close(w.retireCh)
+		w.workCancel()
+	})
+}
+
+// retired reports whether a newer generation superseded this watch.
+func (w *agentPageWatch) retired() bool {
+	select {
+	case <-w.retireCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// BeginAgentPageTurn signals the conversation's registered page watcher
+// to retire, if any. The signal closes before this call returns, so the
+// caller knows the old watch has been told; what the watch does with it
+// — stop at its next scan pass, skip its turn-end work — happens on its
+// own goroutine, and a scan or open already in flight is not interrupted.
+// It runs whether or not the feature is on: a switched-off install has
+// no watchers to retire anyway.
+func (a *App) BeginAgentPageTurn(convID string) {
+	a.pageMu.Lock()
+	if w := a.pageWatches[convID]; w != nil {
+		w.retire()
+		delete(a.pageWatches, convID)
+	}
+	a.pageMu.Unlock()
+}
+
+// unregisterAgentPageWatch drops the watch's registration — called when
+// its Finish goroutine ends, so the entry lives through the post-done
+// work and a new turn arriving in that window can still signal it. Only
+// while the map still points at it: a watch a newer turn already
+// replaced cannot unregister its successor.
+func (a *App) unregisterAgentPageWatch(convID string, w *agentPageWatch) {
+	a.pageMu.Lock()
+	if a.pageWatches[convID] == w {
+		delete(a.pageWatches, convID)
+	}
+	a.pageMu.Unlock()
 }
 
 // NoteAgentRun marks an agent turn's start for the agent-held-port rule
@@ -222,6 +297,17 @@ func (a *App) markAgentFileDone(convID, abs string) {
 	a.openedFiles[convID][abs] = true
 }
 
+// ForgetAgentPages drops the thread's automatic-open dedup — the
+// once-per-(thread, port) and once-per-(thread, file) marks — when the
+// room itself is deleted. Close keeps them: closing the last tab must
+// not let a later watch reopen what the owner dismissed.
+func (a *App) ForgetAgentPages(convID string) {
+	a.pageMu.Lock()
+	delete(a.openedPages, convID)
+	delete(a.openedFiles, convID)
+	a.pageMu.Unlock()
+}
+
 // markAgentOpened records the foreground page NusaShell opened for the
 // thread, for Status's AgentOpened mark.
 func (a *App) markAgentOpened(convID, tabID, rawurl string) {
@@ -263,23 +349,24 @@ type agentPageWatch struct {
 	agentID string
 
 	// baseline is the port set listening when the watch started; ownPorts
-	// are this process's own listeners — neither may open.
+	// are this process's own listeners — neither may open. portsOff
+	// disables port scanning for the watch when the baseline read
+	// fails: with no baseline every listener would look new.
 	baseline map[int]bool
 	ownPorts map[int]bool
 	started  time.Time
 	ownPID   int
+	portsOff bool
 
 	mu        sync.Mutex
-	printed   map[int]agentPagePrint      // port → the URL the turn printed for it and who printed it
-	inner     map[int]bool                // ports named inside another URL — never probed
-	seen      map[int]int                 // unprinted sightings, reset when the port drops
-	probes    map[int]int                 // probe-and-open attempts per port
-	dead      map[int]bool                // gave up, or a debugger answered
-	holders   map[int]dservice.PortHolder // resolved once per port — the /proc walk is the expensive half
-	usable    bool                        // a printed URL probed successfully
+	printed   map[int][]agentPagePrint        // port → distinct (URL, source) candidates in arrival order
+	inner     map[int]bool                    // ports named inside another URL — never probed
+	seen      map[dservice.ListeningPort]int  // unprinted sightings per listener tuple, reset when it drops
+	tries     map[int]map[agentPagePrint]int  // probe-and-open attempts per candidate — a new pair gets its own budget
+	dead      map[dservice.ListeningPort]bool // a debugger answered — that listener tuple is never a page
+	usable    bool                            // a printed URL probed successfully
 	notes     []agentPageNoteEarned
-	openedFg  bool // this watch already opened a foreground page
-	opened    bool // this watch already opened any server page — a file open yields to it
+	opened    bool // this watch already opened any server page — a file open yields to it, later pages stay background
 	files     []string
 	filesDone bool // the end-of-turn file judgment already ran
 	began     bool // a tool call began — scans may run
@@ -288,6 +375,25 @@ type agentPageWatch struct {
 	stop          chan struct{}
 	stopOnce      sync.Once
 	done          chan struct{}
+
+	// retireCh is the newer generation's signal: a watch a later turn (or
+	// watch) superseded stops scanning at its next pass and, once it
+	// regains control, skips the file judgment and late notes — an
+	// operation already in flight still finishes. It is independent of
+	// Finish's bounded tail — a retired watch does not wait it out.
+	// Closing it also cancels workCtx, so a pending scan, probe, or tab
+	// operation hears the retirement through its context; a browser or
+	// Desktop call that already completed is not reversed.
+	retireCh   chan struct{}
+	retireOnce sync.Once
+
+	// workCtx is the watch's own cancellable work context — never the
+	// caller's turn context, which ends before the tail should. Every
+	// scan, probe, and watcher-initiated tab or document operation
+	// derives its timeout from it, so retirement cancels what is still
+	// pending.
+	workCtx    context.Context
+	workCancel context.CancelFunc
 }
 
 // Started marks that a tool call began: a long call can print nothing —
@@ -314,9 +420,7 @@ func (w *agentPageWatch) Report(text string) {
 	w.mu.Lock()
 	w.began = true
 	for _, p := range pages {
-		if _, ok := w.printed[p.Port]; !ok {
-			w.printed[p.Port] = agentPagePrint{url: p.URL}
-		}
+		w.addPrinted(p.Port, agentPagePrint{url: p.URL})
 	}
 	for _, p := range inner {
 		w.inner[p] = true
@@ -324,11 +428,44 @@ func (w *agentPageWatch) Report(text string) {
 	w.mu.Unlock()
 }
 
+// addPrinted records one (URL, source) candidate for the port, deduped
+// against the pairs already held — a re-report never refreshes anything.
+// Each provenance class — ordinary prints, and MCP prints carrying any
+// nonempty source — keeps its own agentPageCandidates budget, so a port
+// holds at most twice that many distinct pairs for the watch's whole
+// life: past a class's cap a new distinct pair of that class is
+// rejected outright, accepted candidates are never evicted, and a
+// rejected pair earns no retry state because it is never probed. The
+// first printed pair also retires the unprinted root's retry entry: a
+// printed port probes only its candidates, so the entry could never be
+// read again.
+// Caller holds w.mu.
+func (w *agentPageWatch) addPrinted(port int, pair agentPagePrint) {
+	list := w.printed[port]
+	if slices.Contains(list, pair) {
+		return
+	}
+	mcp := pair.src != ""
+	n := 0
+	for _, c := range list {
+		if (c.src != "") == mcp {
+			n++
+		}
+	}
+	if n >= agentPageCandidates {
+		return
+	}
+	if len(list) == 0 {
+		delete(w.tries[port], agentPagePrint{})
+	}
+	w.printed[port] = append(list, pair)
+}
+
 // ReportMCP feeds one external MCP server's tool result: its prints carry
 // the server's name, so a port that server's own marker holds may open —
 // even one already listening at baseline, like the server's own web UI.
-// An MCP print supersedes an ordinary one for the same port: it is the
-// server's own claim about its address.
+// The name stays bound to the exact URL it printed: an ordinary report
+// never acquires it, and the MCP pair keeps its own place in line.
 func (w *agentPageWatch) ReportMCP(server, text string) {
 	if text == "" || server == "" {
 		return
@@ -337,7 +474,7 @@ func (w *agentPageWatch) ReportMCP(server, text string) {
 	w.mu.Lock()
 	w.began = true
 	for _, p := range pages {
-		w.printed[p.Port] = agentPagePrint{url: p.URL, src: server}
+		w.addPrinted(p.Port, agentPagePrint{url: p.URL, src: server})
 	}
 	for _, p := range inner {
 		w.inner[p] = true
@@ -365,7 +502,7 @@ func (w *agentPageWatch) liveNotes(notes []agentPageNoteEarned) []string {
 	if len(notes) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), agentPageScanTimeout)
+	ctx, cancel := context.WithTimeout(w.workCtx, agentPageScanTimeout)
 	defer cancel()
 	listeners, err := w.deps.Ports.Listen(ctx)
 	if err != nil {
@@ -404,13 +541,28 @@ func (w *agentPageWatch) TakeNotes() []string {
 func (w *agentPageWatch) Finish(onLate func(body string)) {
 	w.stopOnce.Do(func() { close(w.stop) })
 	go func() {
+		// The registration outlives the run loop: it clears only when
+		// this post-done work ends, so a turn beginning in between can
+		// still signal the watch. A retired watch skips the work — the
+		// newer generation owns the file judgment and the late notes —
+		// and still unregisters on the way out. workCancel is released
+		// here too: pending operations derived from it are done either
+		// way, and nothing the watch started should outlive it.
+		defer w.workCancel()
+		defer w.app.unregisterAgentPageWatch(w.convID, w)
 		<-w.done
+		if w.retired() {
+			return
+		}
 		w.evalFiles()
 		w.mu.Lock()
 		late := w.notes
 		w.notes = nil
 		w.mu.Unlock()
 		for _, n := range w.liveNotes(late) {
+			if w.retired() {
+				return
+			}
 			onLate(n)
 		}
 	}()
@@ -439,7 +591,7 @@ func (w *agentPageWatch) evalFiles() {
 	if d == nil || d.files == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), agentPageScanTimeout)
+	ctx, cancel := context.WithTimeout(w.workCtx, agentPageScanTimeout)
 	defer cancel()
 	var found []string
 	seen := map[string]bool{}
@@ -464,6 +616,11 @@ func (w *agentPageWatch) evalFiles() {
 		}
 	}
 	if len(found) != 1 {
+		return
+	}
+	// Retirement may have landed while the candidates were being read:
+	// a superseded watch opens nothing.
+	if w.retired() {
 		return
 	}
 	w.openAgentFile(ctx, found[0])
@@ -497,6 +654,11 @@ func (w *agentPageWatch) openAgentFile(ctx context.Context, abs string) {
 	if !ok {
 		return
 	}
+	// Same rule as open: a tab the retired watch published is not its
+	// to mark or announce.
+	if w.retired() {
+		return
+	}
 	a.markAgentFileDone(w.convID, abs)
 	if _, native := a.nativeLive(); native {
 		a.recordNativeDocumentTab(c, tabID)
@@ -514,23 +676,28 @@ func (w *agentPageWatch) openAgentFile(ctx context.Context, abs string) {
 // run reads the baseline, then scans every agentPageScanEvery until
 // Finish arms the tail; the tail keeps scanning for agentPageTail so a
 // server that starts listening after its call returned is still caught.
+// The stop channel stays closed once Finish lands, so its case is
+// disabled after the first receive — left selectable it would win
+// every pass and spin the loop for the whole tail.
 func (w *agentPageWatch) run() {
 	defer close(w.done)
 	w.readBaseline()
 	close(w.baselineReady)
 	tick := time.NewTicker(agentPageScanEvery)
 	defer tick.Stop()
+	stopC := w.stop
 	var tailC <-chan time.Time
 	for {
 		select {
 		case <-tick.C:
 			w.scan()
-		case <-w.stop:
-			if tailC == nil {
-				t := time.NewTimer(agentPageTail)
-				defer t.Stop()
-				tailC = t.C
-			}
+		case <-w.retireCh:
+			return
+		case <-stopC:
+			stopC = nil
+			t := time.NewTimer(agentPageTail)
+			defer t.Stop()
+			tailC = t.C
 		case <-tailC:
 			return
 		}
@@ -538,12 +705,16 @@ func (w *agentPageWatch) run() {
 }
 
 // readBaseline fills the port set the watch started with — every port
-// already listening is someone else's server, never this turn's.
+// already listening is someone else's server, never this turn's. A
+// failed read disables port scanning for the watch: without a baseline
+// every listener would pass for the turn's own, and a preexisting
+// server could open. File candidates never needed the port table.
 func (w *agentPageWatch) readBaseline() {
-	ctx, cancel := context.WithTimeout(context.Background(), agentPageBaselineTimeout)
+	ctx, cancel := context.WithTimeout(w.workCtx, agentPageBaselineTimeout)
 	defer cancel()
 	listeners, err := w.deps.Ports.Listen(ctx)
 	if err != nil {
+		w.portsOff = true
 		return
 	}
 	for _, l := range listeners {
@@ -554,9 +725,17 @@ func (w *agentPageWatch) readBaseline() {
 // scan reads the port table once and considers every port new since the
 // baseline.
 func (w *agentPageWatch) scan() {
+	// A retired watch does no more work: the select may have picked a
+	// tick that was already due when the retirement landed.
+	if w.retired() {
+		return
+	}
 	select {
 	case <-w.baselineReady:
 	default:
+		return
+	}
+	if w.portsOff {
 		return
 	}
 	w.mu.Lock()
@@ -565,16 +744,16 @@ func (w *agentPageWatch) scan() {
 	if !began {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), agentPageScanTimeout)
+	ctx, cancel := context.WithTimeout(w.workCtx, agentPageScanTimeout)
 	defer cancel()
 	listeners, err := w.deps.Ports.Listen(ctx)
 	if err != nil {
 		return
 	}
-	present := map[int]bool{}
+	present := map[dservice.ListeningPort]bool{}
 	var fresh, mcpBaseline []dservice.ListeningPort
 	for _, l := range listeners {
-		present[l.Port] = true
+		present[l] = true
 		if w.ownPorts[l.Port] {
 			continue
 		}
@@ -584,22 +763,46 @@ func (w *agentPageWatch) scan() {
 			// The domain rule still decides; anything else baseline stays
 			// closed.
 			w.mu.Lock()
-			pr, printed := w.printed[l.Port]
+			hasMCP := false
+			for _, c := range w.printed[l.Port] {
+				if c.src != "" {
+					hasMCP = true
+					break
+				}
+			}
 			w.mu.Unlock()
-			if printed && pr.src != "" {
+			if hasMCP {
 				mcpBaseline = append(mcpBaseline, l)
 			}
 			continue
 		}
 		fresh = append(fresh, l)
 	}
-	candidates := append(fresh, mcpBaseline...)
-	// An unprinted port's sightings count consecutive scans: one that
-	// stops listening starts over.
+	// An unprinted listener's sightings count consecutive scans, keyed
+	// by its full (addr, port, socket) tuple — two addresses sharing a
+	// port count separately, an identical tuple counts once per scan,
+	// and one that stops listening or is replaced starts over.
+	seenTuple := map[dservice.ListeningPort]bool{}
+	candidates := slices.DeleteFunc(append(fresh, mcpBaseline...), func(l dservice.ListeningPort) bool {
+		if seenTuple[l] {
+			return true
+		}
+		seenTuple[l] = true
+		return false
+	})
 	w.mu.Lock()
 	for p := range w.seen {
 		if !present[p] {
 			delete(w.seen, p)
+		}
+	}
+	// A debugger mark dies with its listener tuple: once the socket
+	// disappears from a successful snapshot the mark is dropped, so a
+	// later listener — even the same address and port under a new
+	// socket — may be probed anew.
+	for l := range w.dead {
+		if !present[l] {
+			delete(w.dead, l)
 		}
 	}
 	w.mu.Unlock()
@@ -607,89 +810,144 @@ func (w *agentPageWatch) scan() {
 		return
 	}
 	// Holders is the expensive half — a /proc walk on Linux — so it is
-	// asked once per port, and never for a port already settled (inner,
-	// dead, or opened/recorded by an earlier watch of this thread). A
-	// port with no holder yet is asked again: its process may still be
-	// binding.
-	var ask []int
+	// asked once per scan for the candidates' sockets, and never for a
+	// port already settled (inner, dead, or opened/recorded by an
+	// earlier watch of this thread). A listener with no socket identity
+	// is never asked: it keeps the unreadable-holder fallback.
+	var ask []dservice.ListeningPort
 	w.mu.Lock()
 	for _, l := range candidates {
-		if w.inner[l.Port] || w.dead[l.Port] {
+		if l.SocketID == 0 || w.inner[l.Port] || w.dead[l] {
 			continue
 		}
-		if _, ok := w.holders[l.Port]; !ok {
-			ask = append(ask, l.Port)
-		}
+		ask = append(ask, l)
 	}
 	w.mu.Unlock()
 	// A port another watch of this thread already opened or recorded is
 	// settled — it never earns another holder lookup.
-	ask = slices.DeleteFunc(ask, func(p int) bool { return w.app.agentPageDone(w.convID, p) })
+	ask = slices.DeleteFunc(ask, func(l dservice.ListeningPort) bool { return w.app.agentPageDone(w.convID, l.Port) })
+	var holders map[uint64][]dservice.PortHolder
 	if len(ask) > 0 {
-		if holders, err := w.deps.Ports.Holders(ctx, ask); err == nil {
-			w.mu.Lock()
-			for p, h := range holders {
-				w.holders[p] = h
-			}
-			w.mu.Unlock()
+		if h, err := w.deps.Ports.Holders(ctx, ask); err == nil {
+			holders = h
 		}
 	}
 	for _, l := range candidates {
-		w.mu.Lock()
-		h := w.holders[l.Port]
-		w.mu.Unlock()
+		// First readable holder wins, else the first holder in the
+		// adapter's stable order — the multi-holder policy is separate.
+		var h dservice.PortHolder
+		if hs := holders[l.SocketID]; len(hs) > 0 {
+			h = hs[0]
+			for _, cand := range hs {
+				if cand.Readable {
+					h = cand
+					break
+				}
+			}
+		}
 		w.consider(l, h)
 	}
 }
 
 // consider judges one new listener: the domain rule first, the probe
-// second, the open last.
+// second, the open last. A printed port picks one candidate per scan:
+// the candidate with the fewest spent attempts goes first — every
+// eligible candidate earns an attempt before any earns a second — and
+// at equal attempts a URL naming more than the bare root (a path, a
+// query, a fragment) outranks it, ties keeping arrival order. So a
+// failing root cannot starve the keyed URL printed after it, yet a
+// keyed URL that already failed yields the next scan to a root still
+// on its first try. A candidate the rule refuses is skipped without
+// spending its budget: provenance is the pair's, not the port's.
 func (w *agentPageWatch) consider(l dservice.ListeningPort, h dservice.PortHolder) {
 	w.mu.Lock()
-	pr, isPrinted := w.printed[l.Port]
-	printed, source := pr.url, pr.src
+	cands := slices.Clone(w.printed[l.Port])
+	spent := make(map[agentPagePrint]int, len(w.tries[l.Port]))
+	maps.Copy(spent, w.tries[l.Port])
 	isInner := w.inner[l.Port]
-	dead := w.dead[l.Port]
+	dead := w.dead[l]
 	usable := w.usable
 	w.mu.Unlock()
 	if isInner || dead {
 		return
 	}
-	if !isPrinted {
+	agentRan := w.app.agentRanSince(w.agentID, w.convID, w.started)
+	may := func(printed bool, source string) bool {
+		return dservice.AgentPagePort{
+			Addr: l.Addr, Port: l.Port, PID: h.PID, Marker: h.Marker, Readable: h.Readable,
+			ConvID: w.convID, AgentID: w.agentID, Printed: printed, Source: source,
+			Baseline: w.baseline[l.Port],
+			AgentRan: agentRan, Inner: isInner, OwnPID: w.ownPID,
+		}.MayShow()
+	}
+	var pair agentPagePrint
+	printed := false
+	if len(cands) > 0 {
+		bestAtt, bestRank := agentPageProbeTries, 2
+		for _, c := range cands {
+			if w.baseline[l.Port] && c.src == "" {
+				continue
+			}
+			att := spent[c]
+			if att >= agentPageProbeTries || !may(true, c.src) || !agentPageAddrMatch(c.url, l.Addr) {
+				continue
+			}
+			rank := 1
+			if !agentPageBareRoot(c.url) {
+				rank = 0
+			}
+			if att < bestAtt || (att == bestAtt && rank < bestRank) {
+				pair, printed, bestAtt, bestRank = c, true, att, rank
+			}
+		}
+		if !printed {
+			return
+		}
+	} else {
+		if spent[agentPagePrint{}] >= agentPageProbeTries {
+			return
+		}
 		w.mu.Lock()
-		w.seen[l.Port]++
-		n := w.seen[l.Port]
+		w.seen[l]++
+		n := w.seen[l]
 		w.mu.Unlock()
 		if usable || n < agentPageUnprintedScans {
 			return
 		}
-	}
-	may := dservice.AgentPagePort{
-		Addr: l.Addr, Port: l.Port, PID: h.PID, Marker: h.Marker, Readable: h.Readable,
-		ConvID: w.convID, AgentID: w.agentID, Printed: isPrinted, Source: source,
-		Baseline: w.baseline[l.Port],
-		AgentRan: w.app.agentRanSince(w.agentID, w.convID, w.started),
-		Inner:    isInner, OwnPID: w.ownPID,
-	}.MayShow()
-	if !may {
-		return
+		if !may(false, "") {
+			return
+		}
 	}
 	if w.app.agentPageDone(w.convID, l.Port) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), agentPageScanTimeout)
-	target, ok := w.probe(ctx, l, printed, isPrinted)
+	ctx, cancel := context.WithTimeout(w.workCtx, agentPageScanTimeout)
+	target, landed, ok := w.probe(ctx, l, pair.url, printed)
 	cancel()
-	if !ok || !w.open(target) {
+	// A watch retired while its probe was in flight opens nothing and
+	// spends no retry budget: the newer generation owns the candidate.
+	// This is a best-effort check, not an atomic commit — a retirement
+	// landing after it still races the open itself.
+	if w.retired() {
+		return
+	}
+	if !ok || !w.open(target, landed) {
 		w.mu.Lock()
-		w.probes[l.Port]++
-		if w.probes[l.Port] >= agentPageProbeTries {
-			w.dead[l.Port] = true
+		// An unprinted-root probe that fails after printed candidates
+		// arrived must not write its entry: the candidates already
+		// filled the retry budget, and this would be a 65th the caps
+		// never admitted. Printed candidates always carry a URL, so
+		// only the zero pair is checked.
+		if pair != (agentPagePrint{}) || len(w.printed[l.Port]) == 0 {
+			if w.tries[l.Port] == nil {
+				w.tries[l.Port] = map[agentPagePrint]int{}
+			}
+			w.tries[l.Port][pair]++
 		}
 		w.mu.Unlock()
 		return
 	}
-	if isPrinted {
+	if printed {
 		w.mu.Lock()
 		w.usable = true
 		w.mu.Unlock()
@@ -700,31 +958,33 @@ func (w *agentPageWatch) consider(l dservice.ListeningPort, h dservice.PortHolde
 // only to the same loopback port, a 2xx status and an HTML content type
 // required. A debugger port — /json/version answering
 // webSocketDebuggerUrl — is marked dead and never opened. It answers
-// the target it probed: the browser re-walks any redirect itself, so a
-// key-for-cookie hop still happens where cookies live.
-func (w *agentPageWatch) probe(ctx context.Context, l dservice.ListeningPort, printed string, isPrinted bool) (string, bool) {
+// the target it probed — the browser re-walks any redirect itself, so a
+// key-for-cookie hop still happens where cookies live — plus the URL
+// the probe's own redirect chain landed on, which is what a foreground
+// open may be marked with.
+func (w *agentPageWatch) probe(ctx context.Context, l dservice.ListeningPort, printed string, isPrinted bool) (string, string, bool) {
 	addrs := agentPageProbeAddrs(l.Addr)
 	if len(addrs) == 0 {
-		return "", false
+		return "", "", false
 	}
 	client := agentPageHTTPClient()
 	for _, addr := range addrs {
 		base := "http://" + addr + ":" + strconv.Itoa(l.Port)
 		if w.agentPageDebugger(ctx, client, base) {
 			w.mu.Lock()
-			w.dead[l.Port] = true
+			w.dead[l] = true
 			w.mu.Unlock()
-			return "", false
+			return "", "", false
 		}
 		target := base + "/"
 		if isPrinted {
 			target = printed
 		}
-		if agentPageGet(ctx, client, target) {
-			return target, true
+		if ok, landed := agentPageGet(ctx, client, target); ok {
+			return target, landed, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // agentPageDebugger reports whether the listener answers /json/version
@@ -750,15 +1010,17 @@ func (w *agentPageWatch) agentPageDebugger(ctx context.Context, client *http.Cli
 // agentPageGet GETs target and reports whether the answer is a page: a
 // 2xx status with an HTML content type. Redirects are followed only back
 // onto the same loopback port; anything else — including the 3xx an
-// off-port redirect leaves behind — is not a page.
-func agentPageGet(ctx context.Context, client *http.Client, target string) bool {
+// off-port redirect leaves behind — is not a page. On success it also
+// answers the final request URL the redirect chain landed on; a failed
+// GET answers no usable URL.
+func agentPageGet(ctx context.Context, client *http.Client, target string) (bool, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	defer resp.Body.Close()
 	ct := resp.Header.Get("Content-Type")
@@ -767,7 +1029,14 @@ func agentPageGet(ctx context.Context, client *http.Client, target string) bool 
 	}
 	html := strings.EqualFold(strings.TrimSpace(ct), "text/html")
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, agentPageProbeBody))
-	return resp.StatusCode >= 200 && resp.StatusCode < 300 && html
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !html {
+		return false, ""
+	}
+	final := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		final = resp.Request.URL.String()
+	}
+	return true, final
 }
 
 // agentPageHTTPClient is the probe's client: no proxy, redirects only to
@@ -838,12 +1107,15 @@ func agentPageEffectivePort(u *url.URL) int {
 
 // open shows the probed page in the thread's tab: an existing tab on the
 // port is recorded and nothing opens; otherwise a new or blank tab loads
-// it, foreground unless the rules say background. It answers whether the
-// port is settled — opened, or already shown — so a failed open counts
-// against the probe tries instead of retrying every scan. The note is
-// earned only when a page really opened.
-func (w *agentPageWatch) open(final string) bool {
-	u, err := url.Parse(final)
+// it — always the probed target, never the redirect's landing — foreground
+// unless the rules say background. A foreground open is marked with the
+// URL the probe's own redirect chain landed on: the browser re-walks the
+// same redirects, so the active tab's address is what the mark compares.
+// It answers whether the port is settled — opened, or already shown — so
+// a failed open counts against the probe tries instead of retrying every
+// scan. The note is earned only when a page really opened.
+func (w *agentPageWatch) open(nav, landed string) bool {
+	u, err := url.Parse(nav)
 	if err != nil || u.Host == "" {
 		return false
 	}
@@ -857,37 +1129,42 @@ func (w *agentPageWatch) open(final string) bool {
 		w.app.markAgentPageDone(w.convID, port)
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), agentPageScanTimeout)
+	ctx, cancel := context.WithTimeout(w.workCtx, agentPageScanTimeout)
 	defer cancel()
 	activate := w.activate(ctx)
-	tabID, ok := w.openTab(ctx, final, activate)
+	tabID, ok := w.openTab(ctx, nav, activate)
 	if !ok {
+		return false
+	}
+	// The open may have published despite a retirement that landed
+	// inside it — cancellation cannot revoke that — but a retired watch
+	// marks, tracks, and earns nothing.
+	if w.retired() {
 		return false
 	}
 	w.app.markAgentPageDone(w.convID, port)
 	w.app.trackAgentPage(w.convID, tabID, port)
 	w.mu.Lock()
 	w.opened = true
-	if activate {
-		w.openedFg = true
-	}
 	w.mu.Unlock()
-	if activate {
-		w.app.markAgentOpened(w.convID, tabID, final)
+	if activate && landed != "" {
+		w.app.markAgentOpened(w.convID, tabID, landed)
 	}
 	w.mu.Lock()
-	w.notes = append(w.notes, agentPageNoteEarned{port: port, body: fmt.Sprintf(agentPageNote, final)})
+	w.notes = append(w.notes, agentPageNoteEarned{port: port, body: fmt.Sprintf(agentPageNote, nav)})
 	w.mu.Unlock()
 	return true
 }
 
-// activate decides foreground vs background: the owner driving the tab,
-// this watch already having opened one, or — on the desktop's native
-// tabs, where driving is unknown — the thread already holding a page all
-// mean background.
+// activate decides foreground vs background. Only the watch's first
+// page may come forward: once it has opened one — foreground or
+// background — every later open stays behind. The owner driving the
+// tab, a chromedp session whose current page sits on a dirty document,
+// or — on the desktop's native tabs, where driving is unknown — the
+// thread already holding a page all mean background too.
 func (w *agentPageWatch) activate(ctx context.Context) bool {
 	w.mu.Lock()
-	opened := w.openedFg
+	opened := w.opened
 	w.mu.Unlock()
 	if opened {
 		return false
@@ -905,7 +1182,7 @@ func (w *agentPageWatch) activate(ctx context.Context) bool {
 		return true
 	}
 	if s, ok := w.app.browser.Session(w.convID); ok {
-		if s.State().Lease.Controller != "" {
+		if s.State().Lease.Controller != "" || w.app.pageDirtyDoc(s.Page()) {
 			return false
 		}
 	}
@@ -943,18 +1220,31 @@ func (w *agentPageWatch) openChromeTab(ctx context.Context, final string, activa
 			}
 		}
 		if blankID != "" {
-			if err := w.app.browser.NavigateTab(ctx, w.convID, blankID, load); err == nil {
+			err := w.app.browser.NavigateTab(ctx, w.convID, blankID, load)
+			if err == nil {
 				return blankID, true
+			}
+			// A cancelled navigate must not fall through to AddTab: the
+			// watch is done, and a second operation could publish a tab
+			// nobody owns.
+			if ctx.Err() != nil {
+				return "", false
 			}
 		}
 	}
 	_, _ = w.app.browser.AddTab(ctx, w.convID, load, activate)
+	// With the work context cancelled the call's outcome is unknown —
+	// it may have published anyway — so no tab is inferred from the
+	// before/after diff: a new entry could be another actor's.
+	if ctx.Err() != nil || w.retired() {
+		return "", false
+	}
 	// The tab may exist even when the navigate failed — look for it
 	// before deciding nothing opened, so a retry cannot duplicate it.
 	after := w.app.browser.Tabs(w.convID)
-	for i := len(after) - 1; i >= 0; i-- {
-		if !before[after[i].ID] {
-			return after[i].ID, true
+	for _, a := range slices.Backward(after) {
+		if !before[a.ID] {
+			return a.ID, true
 		}
 	}
 	return "", false
@@ -1019,7 +1309,7 @@ func (w *agentPageWatch) openNativeTab(ctx context.Context, final string, activa
 // nothing.
 func (w *agentPageWatch) tabOnPort(port int) bool {
 	if nb, ok := w.app.nativeLive(); ok {
-		ctx, cancel := context.WithTimeout(context.Background(), agentPageScanTimeout)
+		ctx, cancel := context.WithTimeout(w.workCtx, agentPageScanTimeout)
 		tabs, _, err := w.app.nativeTabs(ctx, w.convID, nb)
 		cancel()
 		if err != nil {
@@ -1068,6 +1358,40 @@ func agentPageURLPort(raw string) int {
 		}
 	}
 	return agentPageEffectivePort(u)
+}
+
+// agentPageAddrMatch reports whether a printed URL's host literal agrees
+// with the listener's bound address: when both parse as specific IP
+// literals — IPv4-mapped forms unmapped — they must be the same address,
+// so a URL printed for another room's listener on a shared port is not
+// opened through this one. Anything else — localhost, a hostname, an
+// unspecified listener — keeps the port-level rule.
+func agentPageAddrMatch(rawurl, addr string) bool {
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		return true
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || ip.IsUnspecified() {
+		return true
+	}
+	lip, err := netip.ParseAddr(strings.Trim(addr, "[]"))
+	if err != nil || lip.IsUnspecified() {
+		return true
+	}
+	return ip.Unmap() == lip.Unmap()
+}
+
+// agentPageBareRoot reports whether a printed URL names only the
+// server's root — no path beyond "/", no query, no fragment. Every
+// server answers it, so a candidate carrying more — a keyed path, a
+// query, a fragment — is the more likely page and probes first.
+func agentPageBareRoot(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return (u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == ""
 }
 
 // agentPageSameURL compares two addresses for the AgentOpened mark:

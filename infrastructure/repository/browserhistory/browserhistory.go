@@ -52,7 +52,7 @@ func (r *Repository) Search(ctx context.Context, profile, query string, limit in
 		// JSON array so the match stays a bounded query, not a profile
 		// scan in Go.
 		var terms []string
-		for _, f := range strings.Fields(q) {
+		for f := range strings.FieldsSeq(q) {
 			terms = append(terms, escaper.Replace(f))
 		}
 		raw, _ := json.Marshal(terms)

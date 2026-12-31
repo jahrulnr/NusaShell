@@ -49,7 +49,7 @@ func (s *followStub) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.T
 	return nil
 }
 
-func (s *followStub) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+func (s *followStub) Steer(context.Context, string, valueobject.UserInput, *entity.Message, string, func()) bool {
 	return false
 }
 

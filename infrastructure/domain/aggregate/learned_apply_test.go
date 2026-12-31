@@ -151,7 +151,7 @@ func TestApplyPutBack(t *testing.T) {
 	// dropped line comes back and the drop reports the put-back.
 	p := NewLearnedProfile()
 	var dropID string
-	for i := 0; i < LearnedProfileMaxPerKind; i++ {
+	for i := range LearnedProfileMaxPerKind {
 		id := learnedSeed(t, p, enum.LearnedKindAbout, "fact "+string(rune('a'+i)))
 		if i == 0 {
 			dropID = id
@@ -184,7 +184,7 @@ func TestApplyPutBackProfileRefusal(t *testing.T) {
 	// a profile refusal counts for the put-back exactly like a caller's.
 	p := NewLearnedProfile()
 	var dropID string
-	for i := 0; i < LearnedProfileMaxPerKind; i++ {
+	for i := range LearnedProfileMaxPerKind {
 		id := learnedSeed(t, p, enum.LearnedKindAbout, "fact "+string(rune('a'+i)))
 		if i == 0 {
 			dropID = id
@@ -226,7 +226,7 @@ func TestApplyPutBackNeverAboveCap(t *testing.T) {
 	// Two drops, one refused add on a full kind: only one line goes back.
 	p := NewLearnedProfile()
 	var ids []string
-	for i := 0; i < LearnedProfileMaxPerKind; i++ {
+	for i := range LearnedProfileMaxPerKind {
 		ids = append(ids, learnedSeed(t, p, enum.LearnedKindAbout, "fact "+string(rune('a'+i))))
 	}
 	ops := []LearnedOp{
@@ -242,7 +242,7 @@ func TestApplyPutBackNeverAboveCap(t *testing.T) {
 
 func TestApplyUnparsableKindCountsForNoKind(t *testing.T) {
 	p := NewLearnedProfile()
-	for i := 0; i < LearnedProfileMaxPerKind; i++ {
+	for i := range LearnedProfileMaxPerKind {
 		learnedSeed(t, p, enum.LearnedKindAbout, "fact "+string(rune('a'+i)))
 	}
 	results := p.Apply([]LearnedOp{
@@ -273,7 +273,7 @@ func TestUsed(t *testing.T) {
 // though the pass refused an add.
 func TestApplyPutBackIsPerKind(t *testing.T) {
 	p := NewLearnedProfile()
-	for i := 0; i < LearnedProfileMaxPerKind; i++ {
+	for i := range LearnedProfileMaxPerKind {
 		learnedSeed(t, p, enum.LearnedKindAbout, "about "+string(rune('a'+i)))
 	}
 	styleID := learnedSeed(t, p, enum.LearnedKindStyle, "a style line")
@@ -301,7 +301,7 @@ func TestApplyPutBackIsPerKind(t *testing.T) {
 func TestApplyPutBackEachKindOwesItsOwn(t *testing.T) {
 	p := NewLearnedProfile()
 	var aboutID, styleID string
-	for i := 0; i < LearnedProfileMaxPerKind; i++ {
+	for i := range LearnedProfileMaxPerKind {
 		id := learnedSeed(t, p, enum.LearnedKindAbout, "about "+string(rune('a'+i)))
 		if i == 0 {
 			aboutID = id

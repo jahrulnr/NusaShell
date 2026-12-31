@@ -14,15 +14,15 @@ import (
 func TestModelReadOnlyFieldsAreKnown(t *testing.T) {
 	readOnly := func(read, write reflect.Type) []string {
 		writable := map[string]bool{}
-		for i := 0; i < write.NumField(); i++ {
-			name := strings.Split(write.Field(i).Tag.Get("json"), ",")[0]
+		for field := range write.Fields() {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			if name != "" && name != "-" {
 				writable[name] = true
 			}
 		}
 		var out []string
-		for i := 0; i < read.NumField(); i++ {
-			name := strings.Split(read.Field(i).Tag.Get("json"), ",")[0]
+		for field := range read.Fields() {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			if name != "" && name != "-" && !writable[name] {
 				out = append(out, name)
 			}
@@ -31,11 +31,11 @@ func TestModelReadOnlyFieldsAreKnown(t *testing.T) {
 		return out
 	}
 	const stripHint = "a read-only model field must also be dropped by stripModel in web/components/settings.js, or every provider save fails"
-	if got, want := readOnly(reflect.TypeOf(modelDTO{}), reflect.TypeOf(modelInputBody{})),
+	if got, want := readOnly(reflect.TypeFor[modelDTO](), reflect.TypeFor[modelInputBody]()),
 		[]string{"away", "free", "listed", "variant"}; !slices.Equal(got, want) {
 		t.Fatalf("modelDTO fields the write schema refuses = %v, want %v — %s", got, want, stripHint)
 	}
-	if got, want := readOnly(reflect.TypeOf(pricingDTO{}), reflect.TypeOf(pricingInputBody{})),
+	if got, want := readOnly(reflect.TypeFor[pricingDTO](), reflect.TypeFor[pricingInputBody]()),
 		[]string{"requestUsd"}; !slices.Equal(got, want) {
 		t.Fatalf("pricingDTO fields the write schema refuses = %v, want %v — %s", got, want, stripHint)
 	}

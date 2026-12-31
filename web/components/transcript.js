@@ -1194,6 +1194,7 @@ const INTERRUPTION_TITLES = {
   restart: 'Interrupted by a restart',
   died: 'Interrupted — the server died',
   transient: 'Interrupted by a network drop',
+  'no-answer': 'Interrupted — the model gave no answer',
   user: 'You stopped this turn',
   'caller-gone': 'The turn was cut off',
 };
@@ -1224,7 +1225,7 @@ export function InterruptedCard({ room }) {
       toast(errorText(e));
     }
   };
-  const cut = i.cause === 'restart' || i.cause === 'died' || i.cause === 'transient';
+  const cut = i.cause === 'restart' || i.cause === 'died' || i.cause === 'transient' || i.cause === 'no-answer';
   let note = '';
   if (room.info?.continuing) note = 'Continuing automatically…';
   else if (provider && cut && !i.attempted) note = `${AUTO_CONTINUE_LIMIT} Sending a message or Continue now cancels a pending attempt.`;

@@ -570,10 +570,7 @@ func PreferOOMKill(pid int) error {
 	if err != nil {
 		return err
 	}
-	score := own + oomScoreBoost
-	if score > 1000 {
-		score = 1000
-	}
+	score := min(own+oomScoreBoost, 1000)
 	return os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", pid), []byte(strconv.Itoa(score)), 0)
 }
 

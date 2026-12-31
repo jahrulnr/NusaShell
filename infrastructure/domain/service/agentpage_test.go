@@ -126,6 +126,54 @@ func TestExtractAgentPages(t *testing.T) {
 			wantURLs:  []string{"http://127.0.0.1:8080/"},
 			wantPorts: []int{8080},
 		},
+		{
+			name:      "same port different hosts both kept",
+			text:      "alpha http://127.0.0.1:8080/a and beta http://127.0.0.2:8080/a-longer",
+			wantURLs:  []string{"http://127.0.0.1:8080/a", "http://127.0.0.2:8080/a-longer"},
+			wantPorts: []int{8080, 8080},
+		},
+		{
+			name:      "same port different hosts reverse order",
+			text:      "beta http://127.0.0.2:8080/a-longer and alpha http://127.0.0.1:8080/a",
+			wantURLs:  []string{"http://127.0.0.2:8080/a-longer", "http://127.0.0.1:8080/a"},
+			wantPorts: []int{8080, 8080},
+		},
+		{
+			name:      "same host port two paths both kept",
+			text:      "http://127.0.0.1:8080/a then http://127.0.0.1:8080/b",
+			wantURLs:  []string{"http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b"},
+			wantPorts: []int{8080, 8080},
+		},
+		{
+			name:      "exact duplicate url once",
+			text:      "http://127.0.0.1:8080/a and again http://127.0.0.1:8080/a",
+			wantURLs:  []string{"http://127.0.0.1:8080/a"},
+			wantPorts: []int{8080},
+		},
+		{
+			name:      "explicit url suppresses same-origin bare form",
+			text:      "at http://127.0.0.1:8080/x — Serving HTTP on 127.0.0.1 port 8080",
+			wantURLs:  []string{"http://127.0.0.1:8080/x"},
+			wantPorts: []int{8080},
+		},
+		{
+			name:      "bare form for other host on same port kept",
+			text:      "at http://127.0.0.1:8080/x — Serving HTTP on 127.0.0.2 port 8080",
+			wantURLs:  []string{"http://127.0.0.1:8080/x", "http://127.0.0.2:8080/"},
+			wantPorts: []int{8080, 8080},
+		},
+		{
+			name:      "wildcard explicit dedupes with loopback explicit",
+			text:      "http://0.0.0.0:8080/ and http://127.0.0.1:8080/",
+			wantURLs:  []string{"http://127.0.0.1:8080/"},
+			wantPorts: []int{8080},
+		},
+		{
+			name:      "wildcard bare suppressed by loopback explicit",
+			text:      "at http://127.0.0.1:8080/ — Serving HTTP on 0.0.0.0 port 8080",
+			wantURLs:  []string{"http://127.0.0.1:8080/"},
+			wantPorts: []int{8080},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

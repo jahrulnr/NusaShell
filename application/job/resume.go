@@ -81,6 +81,9 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		j.Deps.rescueSteers(j.ConvID(), j.mailbox(), j.Opts.Origin, j.exec != nil && j.exec.followUpRelay())
 	}()
 	ctx := j.Cancellable(execCtx, j.Ctx)
+	// An explicit resume is the owner taking the turn back; the automatic
+	// continuation carries TurnOriginContinue and is a machine start.
+	ctx = withOwnerCarrier(ctx, !j.Opts.Origin.Kind.Machine())
 	d := j.Deps
 	convID := j.ConvID()
 	applied := false
@@ -110,7 +113,7 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 			clearConsumedPending(ctx, d, convID, consumedAt, applied)
 		}
 	}()
-	err = func() error {
+	err = func() (retErr error) {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "resume canceled", err)
 		}
@@ -134,13 +137,21 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if len(conv.Messages()) == 0 {
 			return apperror.New(400, "nothing to resume", nil)
 		}
+		// A resume that dies before its turn starts owes the room the
+		// same failure outcome an accepted send does — the completion
+		// wake gate reads it. An outcome the retried turn itself settled
+		// disarms it.
+		before := outcomeOf(conv)
+		defer func() {
+			d.settlePreflightOutcome(ctx, conv, retErr, !before.same(conv))
+		}()
 		// A resumed turn settles for the lead only when the work it carries
 		// on is a handoff's: the last real input line decides, and harness
 		// nudges and the room's own wakes never count. Marked before the run
 		// so a turn that fails or is stopped still settles.
 		handed := false
-		for i := len(conv.Messages()) - 1; i >= 0; i-- {
-			m := conv.Messages()[i]
+		for _, m := range slices.Backward(conv.Messages()) {
+
 			if m.Role() != enum.RoleUser || m.Steer() || !m.UserType().AnswersPrompt() {
 				continue
 			}

@@ -287,6 +287,202 @@ func TestCompletionStopsWakingAtTheCap(t *testing.T) {
 	waitIdle(t, app, "c_cap")
 }
 
+// cappedRoom sends the owner turn a room needs, then parks the wake budget
+// at the cap — the state a room is in when its third consecutive machine
+// turn just ran.
+func cappedRoom(t *testing.T, room string) *ConversationApp {
+	t.Helper()
+	app, _ := fixture(t, okHandler)
+	if _, err := app.Send(t.Context(), room, "gw1", "m1", "hi", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.machineTurns[room] = maxMachineTurns
+	app.mu.Unlock()
+	return app
+}
+
+// assertWakeWaiting sleeps out the batch window and checks that the room
+// spent no turn: no record in history, nothing queued, the finish still
+// pending where the next natural turn will read it.
+func assertWakeWaiting(t *testing.T, app *ConversationApp, room string) {
+	t.Helper()
+	time.Sleep(300 * time.Millisecond) // the batch window is 100 ms
+	if n := recordsInHistory(t, app, room); n != 0 {
+		t.Fatalf("a capped room ran %d wake turns, want 0", n)
+	}
+	if depth := app.QueueDepth(room); depth != 0 {
+		t.Fatalf("a capped room queued %d turns, want 0", depth)
+	}
+	if got := app.PendingCompletions(room); len(got) != 1 {
+		t.Fatalf("the waiting record was lost: %+v", got)
+	}
+}
+
+// At the machine-turn cap a fusion side's finish still spends a wake: the
+// lead parked that room's work, so its report is the lead's own answer to
+// read. The sidekick's and the critic's records both qualify.
+func TestFusionCompletionWakesPastTheCap(t *testing.T) {
+	for _, source := range []string{"sidekick", "critic"} {
+		t.Run(source, func(t *testing.T) {
+			room := "c_cap_" + source
+			app := cappedRoom(t, room)
+			app.OnCompletion(room, dservice.Completion{
+				Source: source, ID: "c_side", Occurrence: "turn:t_1",
+				Status: "completed", Detail: "conversationId c_side, reportSeq 9",
+			})
+			waitFor(t, "the capped room's "+source+" wake", func() bool {
+				return recordsInHistory(t, app, room) == 1 && len(app.PendingCompletions(room)) == 0
+			})
+			if reminder := completionReminder(t, app, room); !strings.Contains(reminder, source+" c_side: completed") {
+				t.Fatalf("the wake did not carry the %s record: %q", source, reminder)
+			}
+		})
+	}
+}
+
+// The cap still holds every finish that is not a fresh fusion side's: a
+// session exit, a quiet side record, and a side record whose wake already
+// failed all keep waiting for a turn with a message from outside.
+func TestCappedRoomHoldsNonFusionAndStaleFinishes(t *testing.T) {
+	t.Run("session exit", func(t *testing.T) {
+		room := "c_cap_sess"
+		app := cappedRoom(t, room)
+		app.OnCompletion(room, dservice.Completion{Source: "session", ID: "7", Status: "exited", Detail: "exit 0"})
+		assertWakeWaiting(t, app, room)
+	})
+	t.Run("quiet sidekick", func(t *testing.T) {
+		room := "c_cap_quiet"
+		app := cappedRoom(t, room)
+		app.OnCompletion(room, dservice.Completion{
+			Source: "sidekick", ID: "c_side", Occurrence: "turn:t_1",
+			Status: "stopped", Quiet: true,
+		})
+		// A quiet record arms no timer; the idle retry must refuse it too.
+		app.wakeFor(room)
+		assertWakeWaiting(t, app, room)
+	})
+	t.Run("failed wake", func(t *testing.T) {
+		room := "c_cap_failed"
+		app := cappedRoom(t, room)
+		c := dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t_1", Status: "completed"}
+		app.OnCompletion(room, c)
+		// The wake this record already spent failed: the batch stays unread
+		// and cannot spend another turn by itself — at the cap or under it.
+		app.WakeDone(room, []dservice.Completion{c})
+		app.wakeFor(room)
+		assertWakeWaiting(t, app, room)
+	})
+}
+
+// A mixed batch at the cap wakes only because it holds a fresh fusion
+// finish, and the one wake reads every record the sidecar kept — the
+// session's exit rides beside the sidekick's report. A quiet side record
+// does not qualify the batch.
+func TestCappedMixedBatchNeedsAnEligibleFusionFinish(t *testing.T) {
+	session := dservice.Completion{Source: "session", ID: "7", Status: "exited", Detail: "exit 0"}
+	side := dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t_1", Status: "completed"}
+	quietSide := dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t_1", Status: "stopped", Quiet: true}
+
+	t.Run("fresh side finish", func(t *testing.T) {
+		room := "c_cap_mix"
+		app := cappedRoom(t, room)
+		// Park both records without arming the batch timer, the way records
+		// that waited under a busy room do.
+		if _, err := app.depsSnapshot().Convs.SaveCompletions(t.Context(), room, []dservice.Completion{session, side}); err != nil {
+			t.Fatal(err)
+		}
+		app.wakeFor(room)
+		waitFor(t, "the mixed batch's one wake", func() bool {
+			return recordsInHistory(t, app, room) == 1 && len(app.PendingCompletions(room)) == 0
+		})
+		conv, err := app.deps.Convs.Load(t.Context(), room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record string
+		for _, m := range conv.Messages() {
+			if m.Role() == enum.RoleUser && m.UserType() == enum.LLMUserTypeSystem &&
+				strings.Contains(m.Content(), "Background completions") {
+				record = m.Content()
+			}
+		}
+		for _, want := range []string{"session 7: exited", "sidekick c_side: completed"} {
+			if !strings.Contains(record, want) {
+				t.Fatalf("the one wake's record lacks %q: %q", want, record)
+			}
+		}
+	})
+
+	t.Run("only a quiet side finish", func(t *testing.T) {
+		room := "c_cap_mixq"
+		app := cappedRoom(t, room)
+		if _, err := app.depsSnapshot().Convs.SaveCompletions(t.Context(), room, []dservice.Completion{session, quietSide}); err != nil {
+			t.Fatal(err)
+		}
+		app.wakeFor(room)
+		// Two records wait — neither is an eligible fusion finish — so the
+		// room spends nothing. The quiet record alone would not have armed
+		// a timer either; the wake retry is what must refuse the batch.
+		time.Sleep(300 * time.Millisecond)
+		if n := recordsInHistory(t, app, room); n != 0 {
+			t.Fatalf("a capped room ran %d wake turns, want 0", n)
+		}
+		if got := app.PendingCompletions(room); len(got) != 2 {
+			t.Fatalf("the waiting records were lost: %+v", got)
+		}
+	})
+}
+
+// A repeated report of the same fusion finish is the same record: at the
+// cap it neither re-parks nor spends a second wake.
+func TestDuplicateFusionCompletionSpendsNoExtraWakeAtTheCap(t *testing.T) {
+	room := "c_cap_dup"
+	app := cappedRoom(t, room)
+	c := dservice.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t_1", Status: "completed"}
+	app.OnCompletion(room, c)
+	app.OnCompletion(room, c)
+	waitFor(t, "the one wake for the duplicated finish", func() bool {
+		return recordsInHistory(t, app, room) == 1 && len(app.PendingCompletions(room)) == 0
+	})
+	// And once the wake read it, a replay is still the same record — the
+	// sidecar remembers the key, so nothing parks or wakes again.
+	app.OnCompletion(room, c)
+	time.Sleep(300 * time.Millisecond)
+	if n := recordsInHistory(t, app, room); n != 1 {
+		t.Fatalf("a replayed finish woke the room again: %d records", n)
+	}
+}
+
+// Four distinct side finishes with no owner turn between them: each spends
+// its own wake past the cap — the #549 shape, where the fourth report used
+// to wait for the owner's next message. The budget still counts every
+// machine turn; it just no longer holds a fusion side's finish.
+func TestFusionCompletionsKeepWakingWithoutAnOwnerTurn(t *testing.T) {
+	room := "c_cap_four"
+	app := cappedRoom(t, room)
+	steps := []struct{ source, id, occ string }{
+		{"sidekick", "c_side", "turn:t_1"},
+		{"critic", "c_crit", "turn:t_c1"},
+		{"sidekick", "c_side", "turn:t_2"},
+		{"critic", "c_crit", "turn:t_c2"},
+	}
+	for i, s := range steps {
+		app.OnCompletion(room, dservice.Completion{
+			Source: s.source, ID: s.id, Occurrence: s.occ, Status: "completed",
+		})
+		waitFor(t, "the wake for "+s.occ, func() bool {
+			return recordsInHistory(t, app, room) == i+1 && len(app.PendingCompletions(room)) == 0
+		})
+	}
+	app.mu.Lock()
+	budget := app.machineTurns[room]
+	app.mu.Unlock()
+	if want := maxMachineTurns + len(steps); budget != want {
+		t.Fatalf("the wake budget counted %d turns, want %d", budget, want)
+	}
+}
+
 // A deleted room takes its records and dedup keys with it.
 func TestDeletedRoomDropsItsCompletions(t *testing.T) {
 	app, _ := fixture(t, okHandler)
@@ -384,12 +580,22 @@ func TestFailedCompletionWakeWaitsForNewWork(t *testing.T) {
 			}
 			rt.mu.Unlock()
 			if trigger == "owner" {
-				if _, err := app.Send(ctx, room, "", "", "continue", nil, appjob.SendOptions{}, nil); err != nil {
+				if _, err := app.Send(ctx, room, "", "", "continue", nil, appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}}, nil); err != nil {
 					t.Fatal(err)
 				}
 			} else {
+				// A fresh finish does not bypass the failure hold: the room's
+				// last outcome is still the failed wake, so nothing wakes until
+				// the owner acts — which then reads the whole pending batch.
 				c.Occurrence = "turn:t_2"
 				app.OnCompletion(room, c)
+				time.Sleep(2 * completionBatch)
+				if attempts := failed.Load(); attempts != 1 {
+					t.Fatalf("wake attempts while the room is held = %d, want 1", attempts)
+				}
+				if _, err := app.Send(ctx, room, "", "", "continue", nil, appjob.SendOptions{Origin: valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}}, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			waitFor(t, "the next turn acknowledging the completion", func() bool {
 				return len(app.PendingCompletions(room)) == 0
@@ -398,14 +604,17 @@ func TestFailedCompletionWakeWaitsForNewWork(t *testing.T) {
 	}
 }
 
-// A finish reported while a turn runs rides that turn's next hydration step: no
-// job is queued behind the running turn, and the record the model reads is the
-// same shape every other system record takes.
+// A finish reported while a turn runs is not spent on the turn's remaining
+// steps: it stays durable through them and the wake after the turn reads it,
+// so a call that can still fail never consumes it. No job is queued behind
+// the running turn, and the record the model reads is the same shape every
+// other system record takes.
 func TestCompletionWhileATurnRunsRidesItsHydration(t *testing.T) {
 	var app *ConversationApp
-	var step atomic.Int32
+	var step, pendingAtSecond atomic.Int32
 	handler := func(w http.ResponseWriter, r *http.Request) {
-		if step.Add(1) == 1 {
+		switch step.Add(1) {
+		case 1:
 			// The exit is reported in the middle of the turn: after the first
 			// hydration step, before the second.
 			app.OnCompletion("c_ride", dservice.Completion{Source: "session", ID: "77", Status: "exited", Detail: "exit 0"})
@@ -420,9 +629,13 @@ func TestCompletionWhileATurnRunsRidesItsHydration(t *testing.T) {
 			}); err != nil {
 				http.Error(w, "fixture", http.StatusInternalServerError)
 			}
-			return
+		case 2:
+			// The turn's last provider call: what the boundary left pending.
+			pendingAtSecond.Store(int32(len(app.PendingCompletions("c_ride"))))
+			okHandler(w, r)
+		default:
+			okHandler(w, r)
 		}
-		okHandler(w, r)
 	}
 	app, _ = fixture(t, handler)
 	if _, err := app.Send(t.Context(), "c_ride", "gw1", "m1", "go", nil, appjob.SendOptions{}, nil); err != nil {
@@ -431,15 +644,16 @@ func TestCompletionWhileATurnRunsRidesItsHydration(t *testing.T) {
 	if depth := app.QueueDepth("c_ride"); depth != 0 {
 		t.Fatalf("a busy room queued %d jobs behind its turn, want none", depth)
 	}
-	if n := recordsInHistory(t, app, "c_ride"); n != 0 {
-		t.Fatalf("the record spent %d wake turns, want none", n)
+	if got := pendingAtSecond.Load(); got != 1 {
+		t.Fatalf("completion pending at the turn's last provider call = %d, want 1 — a mid-turn finish stays durable", got)
 	}
-	if pending := app.PendingCompletions("c_ride"); len(pending) != 0 {
-		t.Fatalf("the running turn did not read the record: %+v", pending)
-	}
+	// The turn ended clean: the wake spends the record once.
+	waitFor(t, "the post-turn wake reading the record", func() bool {
+		return recordsInHistory(t, app, "c_ride") == 1 && len(app.PendingCompletions("c_ride")) == 0
+	})
 	reminder := completionReminder(t, app, "c_ride")
 	if reminder == "" {
-		t.Fatal("the running turn's hydration carried no completion reminder")
+		t.Fatal("no turn's hydration carried a completion reminder")
 	}
 	if !strings.Contains(reminder, "exit 0") || !strings.Contains(reminder, "session 77: exited") {
 		t.Fatalf("reminder shape: %s", reminder)

@@ -111,8 +111,7 @@ func checkStart(path string) (string, bool) {
 	if err == nil {
 		return "", true
 	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
+	if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 		// It never ran: the kernel or exec refused it. A missing ELF
 		// interpreter is the glibc archive on a musl host; exec format
 		// error is a binary built for another machine.
@@ -187,11 +186,11 @@ func libcName(interp string) string {
 // libnss3.so: cannot open shared object file: …".
 func loaderMissingName(out string) (string, bool) {
 	const marker = "error while loading shared libraries: "
-	at := strings.Index(out, marker)
-	if at < 0 {
+	_, after, ok := strings.Cut(out, marker)
+	if !ok {
 		return "", false
 	}
-	rest := out[at+len(marker):]
+	rest := after
 	name, _, _ := strings.Cut(rest, ":")
 	name = strings.TrimSpace(name)
 	if name == "" || strings.ContainsAny(name, " \t\n") {
@@ -237,8 +236,8 @@ func capabilityNames(sonames []string) []string {
 // lastLine is the last non-empty line of s, as one plain line.
 func lastLine(s string) string {
 	lines := strings.Split(s, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if line := oneLine(lines[i]); line != "" {
+	for _, line := range slices.Backward(lines) {
+		if line := oneLine(line); line != "" {
 			return line
 		}
 	}

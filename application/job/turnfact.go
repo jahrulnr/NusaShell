@@ -165,6 +165,16 @@ func (f *turnFact) handoffTurn(turnID string, prompted bool) {
 	f.fact.HandoffTurnID = turnID
 }
 
+// unmarkHandoff clears the mark when the job ends without running the
+// turn — a withdrawn acceptance settles nothing for the lead, and the
+// report read deferred past this point finds the mark already gone.
+func (f *turnFact) unmarkHandoff() {
+	if f == nil {
+		return
+	}
+	f.fact.HandoffTurnID = ""
+}
+
 // handoffReport names where the marked turn's report landed: the last
 // assistant line with closing text the handoff's window holds — the same
 // rule the lead's wait reads, so a failed or stopped turn's partial reply

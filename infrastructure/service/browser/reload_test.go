@@ -103,7 +103,7 @@ func TestSessionReloadWaitHardAndFailure(t *testing.T) {
 	// instead of hanging — every time: the commit's verdict, not the
 	// replaced document's load.
 	srv.Close()
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
 		err = s.Reload(rctx, dservice.BrowserReload{Wait: true})
 		rcancel()

@@ -104,7 +104,7 @@ func (l Local) pruned(ctx context.Context, repo string, cache map[string]map[str
 		return nil, &dservice.GitUnavailable{Reason: dservice.GitFailed, Detail: "too many ignored paths to prune " + repo}
 	}
 	set := map[string]bool{}
-	for _, entry := range strings.Split(string(data), "\x00") {
+	for entry := range strings.SplitSeq(string(data), "\x00") {
 		if strings.HasSuffix(entry, "/") {
 			set[entry] = true
 		}

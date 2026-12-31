@@ -245,8 +245,7 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // jsonErrorText names what is wrong with the JSON text without echoing it.
 func jsonErrorText(err error) string {
-	var syntax *json.SyntaxError
-	if errors.As(err, &syntax) {
+	if syntax, ok := errors.AsType[*json.SyntaxError](err); ok {
 		return syntax.Error()
 	}
 	return err.Error()

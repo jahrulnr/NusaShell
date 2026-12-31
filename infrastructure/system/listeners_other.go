@@ -20,6 +20,6 @@ func (portListeners) Listen(context.Context) ([]dservice.ListeningPort, error) {
 	return nil, errPortListenersUnsupported
 }
 
-func (portListeners) Holders(context.Context, []int) (map[int]dservice.PortHolder, error) {
+func (portListeners) Holders(context.Context, []dservice.ListeningPort) (map[uint64][]dservice.PortHolder, error) {
 	return nil, errPortListenersUnsupported
 }

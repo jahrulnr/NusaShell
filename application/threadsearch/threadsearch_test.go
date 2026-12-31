@@ -319,10 +319,8 @@ func (f *fakeEmbed) embedded(text string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, batch := range f.texts {
-		for _, tx := range batch {
-			if tx == text {
-				return true
-			}
+		if slices.Contains(batch, text) {
+			return true
 		}
 	}
 	return false

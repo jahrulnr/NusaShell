@@ -291,11 +291,26 @@ func (app *ConversationApp) LastArrival(convID string) valueobject.InputArrival 
 	return app.arrivals[convID]
 }
 
+// LastQueuedArrival is the newest input the room's queue took while this
+// process runs — never a steer, so a steer into a turn cannot overwrite it.
+// A parked wait compares it against the baseline it captured at entry.
+func (app *ConversationApp) LastQueuedArrival(convID string) valueobject.InputArrival {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.queued[convID]
+}
+
 func (app *ConversationApp) noteArrival(convID string, in valueobject.UserInput, via string) {
 	app.mu.Lock()
 	arrival := valueobject.NewInputArrival(in, via)
 	arrival.Seq = app.arrivals[convID].Seq + 1
 	app.arrivals[convID] = arrival
+	if via == "queued" {
+		// The queue keeps its own sequence: steers accepted between queued
+		// inputs must not inflate the count a wait reports for them.
+		arrival.Seq = app.queued[convID].Seq + 1
+		app.queued[convID] = arrival
+	}
 	app.mu.Unlock()
 }
 

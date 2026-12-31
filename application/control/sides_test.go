@@ -54,7 +54,7 @@ func setupSidesFusionQueue(t *testing.T, queue Queue, steers Steers) (*App, *fak
 	rooms.infos[0].FusionID = f.ID()
 	rooms.infos[0].ProjectID = "p1"
 	rooms.mu.Unlock()
-	sides := roomSidekicks{rooms: rooms, arrivals: &arrivalCount{n: map[string]valueobject.InputArrival{}}}
+	sides := roomSidekicks{rooms: rooms, arrivals: &arrivalCount{n: map[string]valueobject.InputArrival{}, q: map[string]valueobject.InputArrival{}}, boxes: &steerBoxes{}}
 	sides.busy = func(id string) bool { return turns.Busy(id) || app.queue.QueueDepth(id) > 0 }
 	app.UseFusions(fakeFusions{f: f}, sides)
 	return app, rooms, turns, sides, f
@@ -203,7 +203,7 @@ func TestSideParallelFirstHandoffs(t *testing.T) {
 			app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
 			errs := make([]error, 2)
 			var wg sync.WaitGroup
-			for i := 0; i < 2; i++ {
+			for i := range 2 {
 				wg.Add(1)
 				go func(i int) {
 					defer wg.Done()

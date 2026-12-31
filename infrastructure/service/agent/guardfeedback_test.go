@@ -27,7 +27,7 @@ func TestPromptBlocksGuardFeedback(t *testing.T) {
 		Feedback(enum.GuardInput)
 	deny.MessageID = msg.ID()
 
-	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}, GuardFeedback: &deny}, quietSession())
+	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}, GuardFeedback: &deny}, acknowledgedSession())
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %+v", blocks)
 	}
@@ -43,7 +43,7 @@ func TestPromptBlocksGuardFeedback(t *testing.T) {
 	}
 
 	// No denial, no block: the ordinary prompt is unchanged.
-	plain := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, quietSession())
+	plain := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, acknowledgedSession())
 	if len(plain) != 1 || plain[0].Text != "ls -lah" {
 		t.Fatalf("plain blocks = %+v", plain)
 	}

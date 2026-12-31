@@ -117,7 +117,7 @@ func readSpawns(t *testing.T, path string) []spawnRecord {
 		return nil
 	}
 	var out []spawnRecord
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		if line == "" {
 			continue
 		}

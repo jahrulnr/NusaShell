@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,8 +22,8 @@ var execPassedLine = regexp.MustCompile(`^\((?:no output, )?exit 0, \d+\.\d+s\)$
 // exit 0. It reads the last non-empty line only.
 func ExecPassed(output string) bool {
 	lines := strings.Split(output, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if line := strings.TrimSpace(lines[i]); line != "" {
+	for _, line := range slices.Backward(lines) {
+		if line := strings.TrimSpace(line); line != "" {
 			return execPassedLine.MatchString(line)
 		}
 	}

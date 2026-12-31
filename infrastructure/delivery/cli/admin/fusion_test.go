@@ -329,12 +329,12 @@ func TestFusionCriticFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("list: code=%d stderr=%q", code, errs)
 	}
-	header := strings.SplitN(out, "\n", 2)[0]
+	header, _, _ := strings.Cut(out, "\n")
 	if !strings.Contains(header, "CRITIC") {
 		t.Fatalf("list header = %q, want a CRITIC column", header)
 	}
 	var row string
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if strings.Contains(line, plain.ID) {
 			row = line
 		}

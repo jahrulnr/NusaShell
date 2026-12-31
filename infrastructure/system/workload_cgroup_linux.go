@@ -455,10 +455,7 @@ func (w WorkloadCgroup) usableCPUs(base string) float64 {
 // kernel's 1ms minimum. A fractional CPU budget is kept — 1.5 CPUs leave
 // half of one, 75000.
 func (w WorkloadCgroup) cpuMaxLine(base string) string {
-	quota := int64(math.Round(w.usableCPUs(base) / 2 * 100000))
-	if quota < 1000 {
-		quota = 1000
-	}
+	quota := max(int64(math.Round(w.usableCPUs(base)/2*100000)), 1000)
 	return strconv.FormatInt(quota, 10) + " 100000"
 }
 
@@ -762,8 +759,7 @@ func (e cgroupUnusable) Unwrap() error { return e.err }
 // (no /bin/sh, say) or EBUSY is not the host's cgroup setup talking — it
 // must reach the owner as an unnamed failure with its real text.
 func cgroupUnusableCause(err error) bool {
-	var u cgroupUnusable
-	if errors.As(err, &u) {
+	if _, ok := errors.AsType[cgroupUnusable](err); ok {
 		return true
 	}
 	for _, want := range []error{syscall.EACCES, syscall.EPERM, syscall.EROFS} {

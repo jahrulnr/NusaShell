@@ -28,17 +28,17 @@ var roleCoverage = map[string]string{
 }
 
 func TestEveryModelRoleHasARefusalPath(t *testing.T) {
-	typ := reflect.TypeOf(config.ModelsConfig{})
-	for i := 0; i < typ.NumField(); i++ {
-		name := typ.Field(i).Name
+	typ := reflect.TypeFor[config.ModelsConfig]()
+	for field := range typ.Fields() {
+		name := field.Name
 		if _, ok := roleCoverage[name]; !ok {
 			t.Errorf("models.%s has no local-models-only refusal path; add it to roleCoverage", name)
 		}
 	}
 	for name := range roleCoverage {
 		found := false
-		for i := 0; i < typ.NumField(); i++ {
-			if typ.Field(i).Name == name {
+		for field := range typ.Fields() {
+			if field.Name == name {
 				found = true
 			}
 		}

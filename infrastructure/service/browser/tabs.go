@@ -75,9 +75,9 @@ func activeLocked(set *tabSet) *Session {
 			return v
 		}
 	}
-	for i := len(set.tabs) - 1; i >= 0; i-- {
-		if !set.tabs[i].ended() {
-			return set.tabs[i]
+	for _, v := range slices.Backward(set.tabs) {
+		if !v.ended() {
+			return v
 		}
 	}
 	return nil

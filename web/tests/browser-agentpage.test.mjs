@@ -2,7 +2,7 @@
 // thread's pane forward once per page NusaShell opened — on a wide screen
 // directly, on a narrow one through a notice whose Open action is the
 // owner's own forward, since the pane would cover the chat there.
-import { mockApi } from './env.mjs';
+import { mockApi, calls } from './env.mjs';
 import { doc, installDOM } from './dom.mjs';
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -119,4 +119,84 @@ test('a state without agentOpened never forwards', async () => {
   await setup();
   browserState.applyStatus({ open: true, native: false, page: { url: 'http://127.0.0.1:8123/' }, tabs: [{ id: 't2', url: 'http://127.0.0.1:8123/', active: true }], agentOpened: false });
   assert.deepEqual(panes, [], 'an ordinary open session stays put');
+});
+
+// The status loader's generic session-open must leave an agent-opened
+// page to apply's own forward — the pane on a wide screen, the notice on
+// a narrow one — or the pane covers the chat the owner is reading. These
+// drive the real async loader: a busy room's mount load and the
+// turn-end reload both answer fromTurn.
+const busySetup = async (body, wide) => {
+  globalThis.matchMedia = () => ({ matches: wide });
+  panes = [];
+  state.rooms = {};
+  state.toasts = [];
+  dismissToast();
+  mockApi({ 'GET /api/conversations/c1/browser': body });
+  const r = room('c1');
+  r.live = { turn: 't1' };
+  mount(html`<${Probe} room=${r} />`);
+  return r;
+};
+
+const until = async (cond, what) => {
+  for (let i = 0; i < 200 && !cond(); i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(cond(), what);
+};
+
+const browserPolls = () => calls.filter((c) => c.method === 'GET' && c.url.includes('/api/conversations/c1/browser')).length;
+const agentNotice = () => state.toasts.filter((t) => t.message === 'NusaShell opened a page in the Browser tab.');
+
+test('the loader keeps the pane closed on a narrow screen for an agent-opened page', async () => {
+  const r = await busySetup(agentState('http://127.0.0.1:8123/'), false);
+  await until(() => browserState.open === true, 'the status answer never applied');
+  assert.deepEqual(panes, [], 'the generic session-open must not fire for agentOpened');
+  assert.equal(agentNotice().length, 1, 'the narrow-screen notice shows once');
+  // The turn ends: the loader runs again fromTurn — the same marked page
+  // must not toast a second time.
+  r.live = null;
+  emit();
+  await until(() => browserPolls() >= 2, 'the turn-end reload never polled');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(browserPolls(), 2, 'exactly the mount load and the turn-end reload');
+  assert.equal(agentNotice().length, 1, 'repeated polling does not duplicate the notice');
+  assert.deepEqual(panes, [], 'the pane stays closed throughout');
+});
+
+test('the loader forwards once on a wide screen for an agent-opened page', async () => {
+  await busySetup(agentState('http://127.0.0.1:8123/'), true);
+  await until(() => browserState.open === true, 'the status answer never applied');
+  assert.deepEqual(panes, ['browser'], 'the agent-open handler forwards the pane exactly once');
+});
+
+test('the loader keeps the generic open for a non-agent session on a wide screen', async () => {
+  await busySetup({ open: true, native: false, page: { url: 'http://127.0.0.1:8123/' }, tabs: [{ id: 't2', url: 'http://127.0.0.1:8123/', active: true }], agentOpened: false }, true);
+  await until(() => browserState.open === true, 'the status answer never applied');
+  assert.deepEqual(panes, ['browser'], 'a turn-started session still opens the pane');
+  assert.equal(agentNotice().length, 0, 'a wide screen gets the pane, not the notice');
+});
+
+test('the loader notices instead of covering the chat for a non-agent session on a narrow screen', async () => {
+  const r = await busySetup({ open: true, native: false, page: { url: 'http://127.0.0.1:8123/' }, tabs: [{ id: 't2', url: 'http://127.0.0.1:8123/', active: true }], agentOpened: false }, false);
+  await until(() => browserState.open === true, 'the status answer never applied');
+  assert.deepEqual(panes, [], 'the pane stays closed under lg');
+  assert.equal(agentNotice().length, 1, 'the narrow-screen notice shows once');
+  const notice = agentNotice()[0];
+  assert.equal(notice.action?.label, 'Open');
+  notice.action.run();
+  assert.deepEqual(panes, ['browser'], 'Open is the owner’s own forward');
+  // The turn ends: the loader runs again fromTurn — the seen session must
+  // not toast a second time.
+  r.live = null;
+  emit();
+  await until(() => browserPolls() >= 2, 'the turn-end reload never polled');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(agentNotice().length, 1, 'repeated polling does not repeat the notice');
+});
+
+test('the loader reads agentOpened through the wrapped state answer', async () => {
+  await busySetup({ data: agentState('http://127.0.0.1:8123/') }, false);
+  await until(() => browserState.open === true, 'the status answer never applied');
+  assert.deepEqual(panes, [], 'a wrapped agentOpened answer gets the notice, not the pane');
+  assert.equal(agentNotice().length, 1, 'the narrow-screen notice shows once');
 });

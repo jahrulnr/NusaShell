@@ -256,16 +256,17 @@ func candidates(ctx context.Context, conn Connection, dir string, names []string
 		}
 		list.WriteString("./" + name + "\x00")
 	}
-	flags := "-lF"
+	var flags strings.Builder
+	flags.WriteString("-lF")
 	if req.FoldCase {
-		flags += "i"
+		flags.WriteString("i")
 	}
 	for _, text := range req.Literals {
-		flags += " -e " + quote(text)
+		flags.WriteString(" -e " + quote(text))
 	}
 	// grep's own status 1 — nothing found — makes xargs answer 123; only a
 	// grep that cannot run at all (126 and up) is an error.
-	out, err := conn.Output(ctx, "cd "+quote(dir)+" || exit 125\nLC_ALL=C xargs -0 grep "+flags+" -- /dev/null 2>/dev/null\ncase $? in 0|1|2|123) exit 0;; *) exit 1;; esac", strings.NewReader(list.String()))
+	out, err := conn.Output(ctx, "cd "+quote(dir)+" || exit 125\nLC_ALL=C xargs -0 grep "+flags.String()+" -- /dev/null 2>/dev/null\ncase $? in 0|1|2|123) exit 0;; *) exit 1;; esac", strings.NewReader(list.String()))
 	if err != nil {
 		return nil, err
 	}

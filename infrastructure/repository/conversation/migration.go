@@ -79,6 +79,11 @@ func FileMigrationSteps() []filemigration.Step {
 			Name:    "watch_room_label",
 			Apply:   migrateWatchRoomLabel,
 		},
+		{
+			Version: 12,
+			Name:    "completion_hold_from_failure",
+			Apply:   migrateCompletionHoldFromFailure,
+		},
 	}
 }
 
@@ -1798,6 +1803,87 @@ func migrateWatchRoomLabel(ctx context.Context, storageDir, backupDir string) er
 			return err
 		}
 		slog.Info("file migration watch_room_label", "conversation", e.Name(), "from", label, "to", next)
+	}
+	return nil
+}
+
+// migrateCompletionHoldFromFailure gives a released failed room its
+// completion hold: a record whose stored terminal is failed behind a public
+// 4xx/5xx failure held nothing in the version that wrote it, and without the
+// field the upgraded wake path would spend the finishes that failure had
+// parked. A room whose failure was later overwritten by a completed turn has
+// no failure left to derive from and is left as it is; a record already
+// carrying completionHold is skipped, so a rerun changes nothing.
+func migrateCompletionHoldFromFailure(ctx context.Context, storageDir, backupDir string) error {
+	r := &ConversationRepository{path: filepath.Join(storageDir, "conversations")}
+	entries, err := os.ReadDir(r.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		path := filepath.Join(r.path, e.Name(), metaFile)
+		raw, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		pairs, err := metaObjectPairs(raw)
+		if err != nil {
+			return fmt.Errorf("conversation %s: meta.json: %w", e.Name(), err)
+		}
+		terminal, status := "", 0
+		held := false
+		for _, p := range pairs {
+			switch p.key {
+			case "terminal":
+				terminal = steerRawString(p.val)
+			case "failure":
+				var failure struct {
+					Status int `json:"status"`
+				}
+				_ = json.Unmarshal(p.val, &failure)
+				status = failure.Status
+			case "completionHold":
+				held = true
+			}
+		}
+		if held || terminal != "failed" || status < 400 || status > 599 {
+			continue
+		}
+		pairs = append(pairs, metaKV{key: "completionHold", val: json.RawMessage("true")})
+		var b strings.Builder
+		b.WriteByte('{')
+		for i, p := range pairs {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			key, err := json.Marshal(p.key)
+			if err != nil {
+				return err
+			}
+			b.Write(key)
+			b.WriteByte(':')
+			b.Write(p.val)
+		}
+		b.WriteByte('}')
+		if err := backupMigrationFile(backupDir, e.Name(), path); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(path, []byte(b.String()), 0o600); err != nil {
+			return err
+		}
+		slog.Info("file migration completion_hold_from_failure", "conversation", e.Name())
 	}
 	return nil
 }

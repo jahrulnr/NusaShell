@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -470,10 +471,8 @@ func statedKind(e catalogEntry) (enum.ModelType, bool) {
 	eps := make([]string, 0, len(e.Endpoints.value)+len(e.SupportedEndpoints.value))
 	eps = append(eps, e.Endpoints.value...)
 	eps = append(eps, e.SupportedEndpoints.value...)
-	for _, ep := range eps {
-		if chatEndpoint(ep) {
-			return "", true
-		}
+	if slices.ContainsFunc(eps, chatEndpoint) {
+		return "", true
 	}
 	for _, ep := range eps {
 		if kind, ok := endpointKind(ep); ok {
@@ -567,12 +566,7 @@ func mediaOnly(endpoints []string) bool {
 	if len(endpoints) == 0 {
 		return false
 	}
-	for _, ep := range endpoints {
-		if chatEndpoint(ep) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(endpoints, chatEndpoint)
 }
 
 // modelList is one list a provider keeps its models in.
@@ -922,8 +916,8 @@ func catalogRateSlot(name string, perMillion bool) (slot int, mult float64, toke
 // and per_million_tokens as an embedding input rate. Every other prefix
 // is an other charge, not a token slot.
 func catalogDeclaredSlot(name string) (slot int, mult float64, tokenScale bool, ok bool) {
-	if strings.HasSuffix(name, "_per_1M_tokens") {
-		switch strings.TrimSuffix(name, "_per_1M_tokens") {
+	if before, ok0 := strings.CutSuffix(name, "_per_1M_tokens"); ok0 {
+		switch before {
 		case "input":
 			return slotInput, 1, false, true
 		case "output":
@@ -1362,9 +1356,7 @@ func (c *Catalog) ListModels(ctx context.Context, provider *aggregate.Provider, 
 				if err != nil {
 					return nil, apperror.New(400, "invalid provider endpoint", err)
 				}
-				for k, vs := range extra {
-					query[k] = vs
-				}
+				maps.Copy(query, extra)
 			}
 			switch family {
 			case enum.APIAnthropic:

@@ -1,5 +1,7 @@
 package entity
 
+import "slices"
+
 import "github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 
 // HandoffWindow is how many of a thread's newest messages are read to find a
@@ -11,8 +13,8 @@ const HandoffWindow = 100
 // (reminders, nudges, checkpoints) are user-role lines too, but nobody's
 // input. It is 0 when the messages hold no input.
 func HandoffStart(msgs []Message) int {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
+	for i, m := range slices.Backward(msgs) {
+
 		if m.Role() == enum.RoleUser && !m.UserType().SystemPayload() {
 			return i + 1
 		}

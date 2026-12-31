@@ -47,7 +47,7 @@ func TestSaveKeepsNewest200(t *testing.T) {
 	}
 	ctx := context.Background()
 	docs := make([]drepo.BrowserDocument, 0, 250)
-	for i := 0; i < 250; i++ {
+	for i := range 250 {
 		docs = append(docs, drepo.BrowserDocument{Key: fmt.Sprintf("k%03d", i), ConversationID: "c1", Path: fmt.Sprintf("/f%d", i)})
 	}
 	if err := store.Save(ctx, docs); err != nil {

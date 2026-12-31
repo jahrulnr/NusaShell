@@ -276,15 +276,23 @@ func checkSidekickWaitReadEndToEnd(t *testing.T, publisherFirst bool) {
 // the completion sink's gate — closed, records park; open, they wait — so a
 // check chooses which side of the wait's acknowledgement publishes first.
 type brokenOffRig struct {
-	app       *App
-	convApp   *appconversation.ConversationApp
-	convs     *repoconversation.ConversationRepository
-	hub       *wsconversation.Hub
-	entered   chan struct{}
-	release   chan struct{}
-	calls     *atomic.Int32
-	sideCalls *atomic.Int32
-	publish   chan struct{}
+	app         *App
+	convApp     *appconversation.ConversationApp
+	convs       *repoconversation.ConversationRepository
+	hub         *wsconversation.Hub
+	entered     chan struct{}
+	release     chan struct{}
+	releaseOnce sync.Once
+	calls       *atomic.Int32
+	sideCalls   *atomic.Int32
+	publish     chan struct{}
+}
+
+// free opens the lead provider's gate exactly once: settleLead uses it,
+// and a failing check still lets the parked handler answer so the
+// server's Close does not wait on it forever.
+func (r *brokenOffRig) free() {
+	r.releaseOnce.Do(func() { close(r.release) })
 }
 
 func newBrokenOffRig(t *testing.T) *brokenOffRig {
@@ -406,10 +414,12 @@ func newBrokenOffRig(t *testing.T) *brokenOffRig {
 		app.SideSettled(convID, origin, err, fact)
 	})
 
-	return &brokenOffRig{
+	rig := &brokenOffRig{
 		app: app, convApp: convApp, convs: convs, hub: hub,
 		entered: entered, release: release, calls: &calls, sideCalls: &sideCalls, publish: publish,
 	}
+	t.Cleanup(rig.free)
+	return rig
 }
 
 // startLeadTurn runs the lead's send beside the test; its first provider
@@ -488,7 +498,7 @@ func (r *brokenOffRig) runBrokenOffSidekick(t *testing.T) (before, reportSeq int
 // go idle.
 func (r *brokenOffRig) settleLead(t *testing.T, sent chan error) {
 	t.Helper()
-	close(r.release)
+	r.free()
 	if err := <-sent; err != nil {
 		t.Fatalf("the lead's turn: %v", err)
 	}
@@ -626,9 +636,11 @@ func TestSidekickBrokenOffRunUnread(t *testing.T) {
 	if c.Source != "sidekick" || c.ID != "c_side" || c.Status != "failed" {
 		t.Fatalf("the parked completion: %+v", c)
 	}
-	want := fmt.Sprintf("conversationId c_side, reportSeq %d", reportSeq)
-	if c.Detail != want {
-		t.Fatalf("completion detail = %q, want %q", c.Detail, want)
+	// The detail keeps the report pointer and adds the public reason the
+	// turn failed — the lead reads the record cold.
+	prefix := fmt.Sprintf("conversationId c_side, reportSeq %d", reportSeq)
+	if !strings.HasPrefix(c.Detail, prefix+", ") || strings.TrimSpace(c.Detail[len(prefix)+2:]) == "" {
+		t.Fatalf("completion detail = %q, want %q then the failure reason", c.Detail, prefix)
 	}
 	if !strings.HasPrefix(c.Occurrence, "turn:") || c.Occurrence == "turn:" {
 		t.Fatalf("completion occurrence = %q, want the turn's", c.Occurrence)

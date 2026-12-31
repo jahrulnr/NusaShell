@@ -130,7 +130,7 @@ func TestRunTurnCacheExpiryCountsFromCallStart(t *testing.T) {
 	d.CacheWarm = func(_ string, warm WarmCache) { gotExpiry = warm.ExpiresAt }
 	before := time.Now()
 	err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
-		&slowCacheSvc{cacheSvc: cacheSvc{cacheRead: 100, cacheWrite: 50}, delay: 60 * time.Millisecond},
+		&slowCacheSvc{cacheRead: 100, cacheWrite: 50, delay: 60 * time.Millisecond},
 		nil, nil, valueobject.TurnOrigin{})
 	if err != nil {
 		t.Fatal(err)

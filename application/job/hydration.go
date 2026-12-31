@@ -24,14 +24,21 @@ var stepAnnouncedKeys = map[string]bool{"origin": true}
 // Delta-declaring record's own notice, the full text otherwise — then
 // vanished sections report their removal in head order, the turn's origin
 // lands when it differs from the last announced one, and pending completions
-// close the bundle.
+// close the bundle when the caller hands this boundary a non-empty set.
 // All of it persists as ONE harness message:
 // the model reads the boundary's whole context delta at once. Announced
 // baselines advance only for what was written, so a section the pass could
 // not evaluate keeps its baseline; announced keys this binary no longer
 // recognizes — the retired name+input record keys — drop silently. A
 // boundary with nothing to say writes nothing.
-func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, origin valueobject.TurnOrigin) error {
+//
+// Completions are events the turn chooses when to read, not standing state:
+// the caller passes the exact records this boundary may spend — the first
+// boundary passes only what the turn-start snapshot still finds pending, a
+// boundary that folds an accepted owner steer passes everything pending,
+// and every other boundary passes none — so the store is never read here
+// and an occurrence the boundary did not render is never acknowledged.
+func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, origin valueobject.TurnOrigin, completions []dservice.Completion) error {
 	// Retired record keys — name+"\x00"+input — are dropped without a
 	// word: the model was never told a section by that name, so there is
 	// nothing to announce as removed.
@@ -98,13 +105,10 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 	// Completions are events, not state: they never join the announced
 	// map, each is delivered once by its key, and the clear runs only
 	// after the record persisted — a failed write leaves them pending
-	// for the next boundary.
-	var completions []dservice.Completion
-	if d.Completions != nil {
-		completions = d.Completions.PendingCompletions(convID)
-		if len(completions) > 0 {
-			blocks = append(blocks, entity.RecordReminder(CompletionRecord, RenderCompletions(completions)))
-		}
+	// for the next boundary. The caller's set is the whole spend: what it
+	// did not hand over stays durable.
+	if len(completions) > 0 {
+		blocks = append(blocks, entity.RecordReminder(CompletionRecord, RenderCompletions(completions)))
 	}
 
 	if len(blocks) > 0 {
@@ -120,11 +124,14 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 			return err
 		}
 		user.SetUserType(enum.LLMUserTypeHarness)
+		if len(completions) > 0 {
+			user.SetCompletionReceipts(completionReceipts(completions))
+		}
 		conv.Append(user)
 		if _, err := d.Convs.AppendMessage(ctx, convID, user); err != nil {
 			return err
 		}
-		if len(completions) > 0 {
+		if len(completions) > 0 && d.Completions != nil {
 			d.Completions.AcknowledgeCompletions(convID, completions)
 		}
 	}

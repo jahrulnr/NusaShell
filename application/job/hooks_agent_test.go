@@ -64,7 +64,7 @@ func (s *hookAgentRT) Follow(ctx context.Context, f dservice.AgentFollow, on eve
 	return nil
 }
 
-func (s *hookAgentRT) Steer(_ context.Context, _ string, in valueobject.UserInput, _ *entity.Message, delivered func()) bool {
+func (s *hookAgentRT) Steer(_ context.Context, _ string, in valueobject.UserInput, _ *entity.Message, _ string, delivered func()) bool {
 	s.mu.Lock()
 	s.steers = append(s.steers, in)
 	ok := true

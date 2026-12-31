@@ -28,8 +28,8 @@ func mediaProbeSets(window []entity.Message, model entity.Model) [][]enum.Modali
 		seen[mod] = true
 		order = append(order, mod)
 	}
-	for i := len(window) - 1; i >= 0; i-- {
-		m := window[i]
+	for _, m := range slices.Backward(window) {
+
 		for _, a := range m.Attachments() {
 			add(a.Modality())
 		}

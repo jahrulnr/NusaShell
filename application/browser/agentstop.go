@@ -8,6 +8,7 @@ package appbrowser
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
@@ -80,9 +81,7 @@ func (t *agentPageTracker) stoppedSnapshot(convID string) map[string]bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := make(map[string]bool, len(t.down[convID]))
-	for tabID, stopped := range t.down[convID] {
-		out[tabID] = stopped
-	}
+	maps.Copy(out, t.down[convID])
 	return out
 }
 
@@ -118,9 +117,7 @@ func (t *agentPageTracker) tick(ctx context.Context) {
 	tracked := make(map[string]map[string]int, len(t.tabs))
 	for convID, tabs := range t.tabs {
 		cp := make(map[string]int, len(tabs))
-		for tabID, port := range tabs {
-			cp[tabID] = port
-		}
+		maps.Copy(cp, tabs)
 		tracked[convID] = cp
 	}
 	t.mu.Unlock()

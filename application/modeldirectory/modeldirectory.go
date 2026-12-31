@@ -74,10 +74,7 @@ func (s *Service) Run(ctx context.Context) {
 		}
 	} else {
 		// Fresh at start: due when the snapshot turns maxSnapshotAge old.
-		wait = maxSnapshotAge - s.now().Sub(snap.FetchedAt)
-		if wait > refreshInterval {
-			wait = refreshInterval
-		}
+		wait = min(maxSnapshotAge-s.now().Sub(snap.FetchedAt), refreshInterval)
 	}
 	t := time.NewTimer(wait)
 	defer t.Stop()

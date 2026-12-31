@@ -364,10 +364,10 @@ func TestEveryModelRoleRefusesAwayProviderInLocalOnlyProject(t *testing.T) {
 
 	// A field without a func fails: every ModelsConfig role must appear,
 	// and every func must name a real field.
-	fields := reflect.TypeOf(config.ModelsConfig{})
+	fields := reflect.TypeFor[config.ModelsConfig]()
 	var names []string
-	for i := 0; i < fields.NumField(); i++ {
-		names = append(names, fields.Field(i).Name)
+	for field := range fields.Fields() {
+		names = append(names, field.Name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
@@ -377,8 +377,8 @@ func TestEveryModelRoleRefusesAwayProviderInLocalOnlyProject(t *testing.T) {
 	}
 	for name := range roleCases {
 		found := false
-		for i := 0; i < fields.NumField(); i++ {
-			if fields.Field(i).Name == name {
+		for field := range fields.Fields() {
+			if field.Name == name {
 				found = true
 			}
 		}

@@ -3,6 +3,7 @@ package repobrowserhistory
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -103,12 +104,7 @@ func TestHistoryTerms(t *testing.T) {
 		return out
 	}
 	has := func(list []string, want string) bool {
-		for _, u := range list {
-			if u == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(list, want)
 	}
 
 	// "guide model" matches the title-only page and the mixed page; the

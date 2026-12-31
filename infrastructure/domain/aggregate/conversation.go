@@ -101,6 +101,12 @@ type Conversation struct {
 	// chain breaks: a completed or failed outcome, or a cut the owner or
 	// a leaving caller caused.
 	continueChain int
+	// completionHold holds the room's unread completions for the owner: a
+	// turn that failed with a public 4xx/5xx status sets it, and only a
+	// completed owner's own turn clears it — a machine turn's success leaves
+	// it standing. Independent of the outcome triple: a channel turn that
+	// completes writes its own terminal word and keeps the hold.
+	completionHold bool
 	// autoContinue is the room's pick for resuming an interrupted turn;
 	// "" inherits the server default.
 	autoContinue enum.AutoContinue
@@ -694,7 +700,8 @@ func (c *Conversation) Terminal() string { return c.terminal }
 // word it does not know is kept so the list can say the terminal is
 // unreadable instead of inventing a completed turn. Anything but a failed
 // outcome clears the stored failure, and anything but an interrupted one
-// clears the stored interruption.
+// clears the stored interruption. It never touches the completion hold;
+// Complete is the transition that releases it.
 func (c *Conversation) SetTerminal(v string) {
 	c.terminal = v
 	if v != "failed" {
@@ -714,6 +721,9 @@ func (c *Conversation) Fail(f valueobject.TurnFailure) {
 	c.failure = &f
 	c.interruption = nil
 	c.continueChain = 0
+	if f.Status >= 400 && f.Status <= 599 {
+		c.completionHold = true
+	}
 }
 
 // Interrupt records the turn's interrupted outcome and what cut it. The
@@ -726,6 +736,25 @@ func (c *Conversation) Interrupt(v valueobject.TurnInterruption) {
 		c.continueChain = 0
 	}
 }
+
+// Complete records a completed turn. The owner's own turn releases the
+// completion hold — the owner's words are the carrier the held finishes
+// waited for — while a machine turn's success leaves the hold standing so
+// the owner still sees what failed before it.
+func (c *Conversation) Complete(owner bool) {
+	c.SetTerminal("completed")
+	if owner {
+		c.completionHold = false
+	}
+}
+
+// CompletionHeld reports whether the room holds its pending completions for
+// the owner — see Complete and Fail for the transitions.
+func (c *Conversation) CompletionHeld() bool { return c.completionHold }
+
+// RestoreCompletionHold restores the stored hold on hydration. It is a record
+// replay, not a transition: the stored value is written as is.
+func (c *Conversation) RestoreCompletionHold(held bool) { c.completionHold = held }
 
 // Failure is the stored outcome behind a failed terminal. ok is false when
 // the last outcome was not a failure or none was stored.
@@ -834,7 +863,7 @@ func (c *Conversation) ContinueEligibility(globalOn bool) ContinueVerdict {
 	if i.Attempted {
 		return no(ContinueReasonAttempted)
 	}
-	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseDied && i.Cause != enum.InterruptCauseTransient {
+	if i.Cause != enum.InterruptCauseRestart && i.Cause != enum.InterruptCauseDied && i.Cause != enum.InterruptCauseTransient && i.Cause != enum.InterruptCauseNoAnswer {
 		return no(ContinueReasonCause)
 	}
 	if c.continueChain >= ContinueChainLimit {

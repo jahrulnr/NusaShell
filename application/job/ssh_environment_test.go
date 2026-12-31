@@ -82,8 +82,8 @@ func TestHeadNamesTheMachinesShell(t *testing.T) {
 	} {
 		learned := ""
 		driver := &connectingDriver{
-			EnvironmentBundle: EnvironmentBundle{DefaultRoot: "~", MachineName: "box", System: func() string { return learned }},
-			connect:           func() { learned = system },
+			DefaultRoot: "~", MachineName: "box", System: func() string { return learned },
+			connect: func() { learned = system },
 		}
 		conv := sshRoom(t, "ssh_1")
 		sections, _, err := Deps{}.headSections(Deps{}.headCanonCtx(t.Context(), conv, driver), conv, driver)

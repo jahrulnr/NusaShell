@@ -157,7 +157,7 @@ func (s *bindSpy) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.Turn
 	return nil
 }
 
-func (s *bindSpy) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+func (s *bindSpy) Steer(context.Context, string, valueobject.UserInput, *entity.Message, string, func()) bool {
 	return false
 }
 

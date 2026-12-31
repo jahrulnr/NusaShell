@@ -18,6 +18,34 @@ func (app *ConversationApp) SideRoom(ctx context.Context, leadID string, role en
 	return app.depsSnapshot().Convs.SideRoom(ctx, leadID, role)
 }
 
+// fusionMailbox is the running job's exact-turn input mailbox — the
+// boundary a fusion wait attributes accepted steers to.
+type fusionMailbox interface {
+	FusionSteering() *appjob.SteeringInput
+}
+
+// FusionSteering is the input mailbox of the turn the room's worker runs
+// right now — the same mailbox a steer naming that turn (or falling back
+// to the running job) delivers into. Nil when nothing steerable runs: a
+// fusion wait then keeps the room-level arrival record instead.
+func (app *ConversationApp) FusionSteering(convID string) *appjob.SteeringInput {
+	app.mu.Lock()
+	w := app.workers[convID]
+	app.mu.Unlock()
+	if w == nil {
+		return nil
+	}
+	running := w.Running()
+	if running == nil {
+		return nil
+	}
+	mailbox, ok := running.(fusionMailbox)
+	if !ok {
+		return nil
+	}
+	return mailbox.FusionSteering()
+}
+
 // LiveActivity answers the bounded live tool-call progress of the room's active turn.
 func (app *ConversationApp) LiveActivity(convID string) []appjob.LiveToolCall {
 	activity := app.depsSnapshot().LiveActivity

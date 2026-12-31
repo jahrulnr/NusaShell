@@ -24,6 +24,6 @@ func (portListeners) Listen(ctx context.Context) ([]dservice.ListeningPort, erro
 
 // Holders answers nothing on macOS: netstat names no process, so every
 // port reports an unreadable holder and only printed ports may open.
-func (portListeners) Holders(context.Context, []int) (map[int]dservice.PortHolder, error) {
-	return map[int]dservice.PortHolder{}, nil
+func (portListeners) Holders(context.Context, []dservice.ListeningPort) (map[uint64][]dservice.PortHolder, error) {
+	return map[uint64][]dservice.PortHolder{}, nil
 }

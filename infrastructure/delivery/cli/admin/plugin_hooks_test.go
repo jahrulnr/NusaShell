@@ -108,7 +108,7 @@ func TestPluginHooksAllowBlockAndShow(t *testing.T) {
 	// The hooks components line is gone: the state line is the only one that
 	// starts with "  hooks:".
 	var hookLines []string
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if strings.HasPrefix(line, "  hooks:") {
 			hookLines = append(hookLines, line)
 		}

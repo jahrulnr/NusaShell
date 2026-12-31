@@ -277,7 +277,7 @@ func TestHandoffCheckpointRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	var docs [][]byte
-	for _, line := range strings.Split(strings.TrimSpace(string(lines)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(lines)), "\n") {
 		var doc map[string]any
 		if err := json.Unmarshal([]byte(line), &doc); err != nil {
 			t.Fatal(err)

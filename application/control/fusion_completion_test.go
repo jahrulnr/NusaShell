@@ -579,7 +579,7 @@ func TestSidekickWaitReadKeepsADifferentReportsRecord(t *testing.T) {
 	reads := &readCapture{}
 	app.UseSideCompletions(rec.sink, reads.read)
 	// Five exchanges put the closing reply at sequence 9.
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		rooms.add("c_side", enum.RoleUser, "brief")
 		rooms.add("c_side", enum.RoleAssistant, "report")
 	}

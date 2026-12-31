@@ -2,6 +2,7 @@ package appconversation
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -11,6 +12,8 @@ import (
 
 // maxMachineTurns bounds consecutive machine-origin turns: reaching it stops the
 // wake, never the record — the completion still lands on the next natural turn.
+// A fusion side's finish is the one exception: it is the lead's own delegated
+// work reporting back, so it still spends a wake past the cap.
 const maxMachineTurns = 3
 
 // completionBatch is the coalescing window finishes share per room: finishes
@@ -87,9 +90,47 @@ func (app *ConversationApp) OnAgentRun(convID string) {
 	}
 }
 
-// wakeFor queues one wake turn when the room is idle and under the cap. A busy or
-// queued room keeps the record pending without a job of its own: the running turn
-// renders it on its next hydration step.
+// CompletionSweep is the boot recovery for parked finishes: a completion
+// the sidecar kept when the process stopped never got its batch timer —
+// in-memory state does not survive — so without this pass the room would
+// wait for a natural turn that may never come. Every room holding an
+// unread non-quiet side finish (a sidekick's or critic's report to its
+// lead) is offered the ordinary wake path: the same armed-timer dedup, busy
+// and queued room checks, failure hold, quiet record and machine-turn cap
+// a live arrival meets decide what actually spends a turn. Quiet-only and
+// non-side records are left exactly where a live arrival left them — for
+// the room's next turn. A list or read failure is returned to the caller:
+// serving over rooms whose parked finishes were never evaluated would
+// silently drop them.
+func (app *ConversationApp) CompletionSweep(ctx context.Context) error {
+	deps := app.depsSnapshot()
+	infos, err := deps.Convs.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, info := range infos {
+		pending, err := deps.Convs.PendingCompletions(ctx, info.ID)
+		if err != nil {
+			return fmt.Errorf("conversation %s: pending completions: %w", info.ID, err)
+		}
+		qualifies := false
+		for _, c := range pending {
+			if c.Side() && !c.Quiet {
+				qualifies = true
+				break
+			}
+		}
+		if qualifies {
+			app.armCompletionWake(info.ID)
+		}
+	}
+	return nil
+}
+
+// wakeFor queues one wake turn when the room is idle and a pending finish
+// may spend one — the cap holds every source but a fusion side's. A busy or
+// queued room keeps the record pending without a job of its own: the running
+// turn renders it on its next hydration step.
 func (app *ConversationApp) wakeFor(convID string) { app.wake(convID, nil) }
 
 // wakeIfPending retries the wake at the moment a turn released the room: the record
@@ -102,12 +143,12 @@ func (app *ConversationApp) wakeIfPending(convID string, idle *worker.Worker) {
 
 func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 	app.mu.Lock()
-	machine := app.machineTurns[convID]
 	queued := app.wakeQueued[convID]
 	app.mu.Unlock()
-	// The cap is read before the record: at the cap the wake stops, the record
-	// stays where it is.
-	if queued || machine >= maxMachineTurns {
+	// A wake already in flight owns the room's next read. The cap is decided
+	// with the record below, not here: a fusion side's pending finish may
+	// still spend a wake past it, and only the pending list can say.
+	if queued {
 		return
 	}
 	// The worker is the truth: a running job (a turn, a fold, a delete) or a queue
@@ -133,27 +174,47 @@ func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 	if len(pending) == 0 {
 		return
 	}
+	// A room holding its completions for the owner owes them no automatic
+	// turn: the records wait for the owner's own turn — a message, an edit,
+	// a resume, or a steer the turn folds — which delivers them as the usual
+	// system reminder and releases the hold on success. The hold is stored on
+	// the room, so it reads the same after a restart, and a room whose record
+	// cannot be read grants no permission either.
+	deps := app.depsSnapshot()
+	info, err := deps.Convs.Info(context.Background(), convID)
+	if err != nil {
+		if deps.Log != nil {
+			deps.Log.Warn("completion wake skipped: room outcome unreadable", "conversation", convID, "error", err)
+		}
+		return
+	}
+	if info.CompletionWakeHeld() {
+		return
+	}
 	app.mu.Lock()
-	// The claim is the decision: the cap and the in-flight mark are read once more
-	// under the lock that takes them, so a completion arriving from another
-	// goroutine and the room going idle cannot both spend a turn on one record. A
-	// second claim used to charge the budget for a wake that read nothing, which
-	// starved the record behind it.
-	if app.wakeQueued[convID] || app.machineTurns[convID] >= maxMachineTurns {
+	// The claim is the decision: the in-flight mark and the budget are read
+	// once more under the lock that takes them, so a completion arriving
+	// from another goroutine and the room going idle cannot both spend a
+	// turn on one record. A second claim used to charge the budget for a
+	// wake that read nothing, which starved the record behind it.
+	if app.wakeQueued[convID] {
 		app.mu.Unlock()
 		return
 	}
 	// A failed wake kept its batch unread. The idle hook can wake on a
 	// finish that arrived during it, but the failed batch alone must wait.
-	// So must a quiet record.
-	fresh := false
+	// So must a quiet record. The cap holds every source but a fusion
+	// side's: at the cap only a fresh side finish spends the wake, and it
+	// reads the whole batch it parked beside.
+	fresh, side := false, false
 	for _, c := range pending {
-		if !c.Quiet && !app.wakeFailed[convID][c.Key()] {
-			fresh = true
-			break
+		if c.Quiet || app.wakeFailed[convID][c.Key()] {
+			continue
 		}
+		fresh = true
+		side = side || c.Side()
 	}
-	if !fresh {
+	if !fresh || (app.machineTurns[convID] >= maxMachineTurns && !side) {
 		app.mu.Unlock()
 		return
 	}

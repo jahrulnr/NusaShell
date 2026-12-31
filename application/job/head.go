@@ -22,13 +22,14 @@ import (
 // into one harness reminder per step boundary, and the announced texts —
 // never the head string — are the baseline those reminders diff against.
 const (
-	headModel     = "model" // working notes for the turn's model lineage
-	headPersona   = "persona"
-	headSides     = "sides"
-	headProject   = "project"
-	headSkills    = "skills" // the section name is also the catalog tool's
-	headLearned   = "learned_skills"
-	headWorkspace = "workspace"
+	headModel       = "model" // working notes for the turn's model lineage
+	headBrowserWork = "browser_work"
+	headPersona     = "persona"
+	headSides       = "sides"
+	headProject     = "project"
+	headSkills      = "skills" // the section name is also the catalog tool's
+	headLearned     = "learned_skills"
+	headWorkspace   = "workspace"
 )
 
 // contextSectionPinned fixes where the standing context records the owner
@@ -121,7 +122,8 @@ func (d Deps) HeadPrompt(ctx context.Context, conv *aggregate.Conversation, driv
 // headSections renders the room's standing sections in head order under
 // the context it is given — the canonical unscoped view for committed
 // state, the turn's own view for what this audience's prompt may carry:
-// model notes, persona, fusion sides, project, skills, workspace, the pinned context records, every
+// model notes, the browser-work guidance, persona, fusion sides, project,
+// skills, workspace, the pinned context records, every
 // other admitted tool-context record by name, then the two computed
 // inventories. failed names a section this call could not evaluate (only
 // the skills catalog can fail soft): its announced baseline must survive,
@@ -138,6 +140,7 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	if notes := prompt.ModelPrompt(enum.ModelLineageOf(dservice.ModelID(ctx))); notes != "" {
 		sections = append(sections, headSection{headModel, notes, nil})
 	}
+	sections = append(sections, headSection{headBrowserWork, prompt.SystemPrompt("browser-work"), nil})
 	if persona != "" {
 		sections = append(sections, headSection{headPersona, persona, nil})
 	}
@@ -347,29 +350,31 @@ func sectionRank(name string) int {
 	switch name {
 	case headModel:
 		return 0
-	case headPersona:
+	case headBrowserWork:
 		return 1
-	case headSides:
+	case headPersona:
 		return 2
-	case headProject:
+	case headSides:
 		return 3
-	case headSkills:
+	case headProject:
 		return 4
-	case headLearned:
+	case headSkills:
 		return 5
-	case headWorkspace:
+	case headLearned:
 		return 6
+	case headWorkspace:
+		return 7
 	case mcpInventoryTool:
-		return 11
-	case builtinInventoryTool:
 		return 12
+	case builtinInventoryTool:
+		return 13
 	}
 	for i, pinned := range contextSectionPinned {
 		if name == pinned {
-			return 7 + i
+			return 8 + i
 		}
 	}
-	return 10
+	return 11
 }
 
 // joinHead renders the system prompt the aggregate carries: the base

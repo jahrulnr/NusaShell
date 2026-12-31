@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -19,6 +20,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
 )
 
 // Transient upstream failures earn one provider call plus this many
@@ -291,6 +293,23 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	turnStart := time.Now()
 	var modelMS int64
 	outputTokens := 0
+	// The first provider boundary may spend only finishes that were already
+	// pending when the turn went running: one landing in the window before
+	// the first call stays durable for the wake a successful end triggers or
+	// the owner's next input, so a call that can still fail never consumes it.
+	// The turn is the owner's own carrier when its initiation is the owner's
+	// act (ownerCarrierFrom) — a machine start never is, and neither is a
+	// confined turn, whose replay hides every reminder: it would release a
+	// hold without ever showing the owner the records. Held completions
+	// belong to the owner: a turn that is not the owner's own reads none of
+	// them, and only an owner carrier's success releases the hold.
+	ownerTurn := ownerCarrierFrom(ctx) && !confined
+	completionSnapshot := map[string]bool{}
+	if d.Completions != nil && (!conv.CompletionHeld() || ownerTurn) {
+		for _, c := range d.Completions.PendingCompletions(convID) {
+			completionSnapshot[c.Key()] = true
+		}
+	}
 	if err := d.startOutcome(ctx, conv); err != nil {
 		return err
 	}
@@ -354,6 +373,14 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			return err
 		}
 	}
+	// Pending completions are spent at the first provider boundary — only
+	// the occurrences the turn-start snapshot saw still pending, unless an
+	// accepted owner steer folds there and carries everything pending —
+	// and at any later boundary that folds one. Nowhere else: a finish
+	// that lands mid-turn stays durable through the steps that follow, so
+	// a call that can still fail never consumes it.
+	firstBoundary := true
+	ownerCarried := ownerTurn
 	for step := 0; step < ccfg.MaxTurnStep; step++ {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "turn canceled", err)
@@ -419,6 +446,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// marks each receipt by the committed bool — even when the append
 		// also returned an error — while claimed-but-uncommitted entries
 		// stay claimed so a terminal snapshot reports them unconsumed.
+		// ownerSteerFolded marks this boundary as one that took the owner's
+		// own words: only then may it also spend pending completions.
+		ownerSteerFolded := false
 		if steers != nil {
 			var steerClaim string
 			if d.Inputs != nil {
@@ -466,6 +496,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					// one line, and a restart can only postpone this call.
 					if !hasMessage(conv, input.record.ID()) {
 						conv.Append(*input.record)
+						if input.record.OwnerChat() {
+							ownerSteerFolded = true
+							if !confined {
+								ownerCarried = true
+							}
+						}
 					}
 					if input.receipt != nil {
 						input.receipt.markPersisted()
@@ -499,6 +535,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				// so, and a client never has to infer it from the input id.
 				user.SetSteer(true)
 				conv.Append(user)
+				if input.input.OwnerChat(origin.Kind) {
+					ownerSteerFolded = true
+					if !confined {
+						ownerCarried = true
+					}
+				}
 				committed, err := d.Convs.AppendMessage(ctx, convID, user)
 				if input.receipt != nil && committed {
 					input.receipt.markPersisted()
@@ -541,9 +583,23 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// saw; its fresh per-turn prompt already carries the sections its
 		// grant allows plus the origin.
 		if !dservice.ConfinedWorkspace(ctx) {
-			if err := d.syncContext(ctx, convID, conv, driver, origin); err != nil {
+			var completions []dservice.Completion
+			if d.Completions != nil && (firstBoundary || ownerSteerFolded) {
+				pending := d.Completions.PendingCompletions(convID)
+				if ownerSteerFolded {
+					completions = pending
+				} else {
+					for _, c := range pending {
+						if completionSnapshot[c.Key()] {
+							completions = append(completions, c)
+						}
+					}
+				}
+			}
+			if err := d.syncContext(ctx, convID, conv, driver, origin, completions); err != nil {
 				return err
 			}
+			firstBoundary = false
 		}
 		author := valueobject.Author{ModelID: model.ID()}
 		if prov != nil {
@@ -987,7 +1043,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// The model had already finished; the owner stopped the hooks,
 			// not the reply. It commits as the turn's answer.
 			persistCtx = context.WithoutCancel(ctx)
-			conv.SetTerminal("completed")
+			conv.Complete(ownerCarried)
 		} else if canceled || ctx.Err() != nil {
 			cause := interruptCause(ctx, err)
 			if err := stampInterrupted(ctx, conv.Last()); err != nil {
@@ -1010,7 +1066,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// finished yet.
 			conv.SetTerminal("running")
 		} else {
-			conv.SetTerminal("completed")
+			conv.Complete(ownerCarried)
 		}
 		// The step's reply — its last assistant append — adopts the
 		// journal's reserved id through the recorder, so the canonical
@@ -1154,11 +1210,68 @@ func (d Deps) settleOutcome(ctx context.Context, convID string, conv *aggregate.
 	d.holdInputsForOutcome(ctx, convID, conv)
 }
 
+// roomOutcome is the settled outcome triple captured at one moment —
+// settlePreflightOutcome compares it across a job to tell a turn that
+// recorded its own verdict from a preflight refusal that recorded none.
+type roomOutcome struct {
+	terminal     string
+	failure      valueobject.TurnFailure
+	hasFailure   bool
+	interruption valueobject.TurnInterruption
+	hasInterrupt bool
+}
+
+func outcomeOf(conv *aggregate.Conversation) roomOutcome {
+	o := roomOutcome{terminal: conv.Terminal()}
+	o.failure, o.hasFailure = conv.Failure()
+	o.interruption, o.hasInterrupt = conv.Interruption()
+	return o
+}
+
+// same reports whether the room still carries exactly the captured
+// outcome — a turn that ran rewrites the triple, so an unchanged read
+// means no turn settled during the job.
+func (o roomOutcome) same(conv *aggregate.Conversation) bool {
+	f, fok := conv.Failure()
+	i, iok := conv.Interruption()
+	return o.terminal == conv.Terminal() && o.hasFailure == fok && (!fok || o.failure == f) &&
+		o.hasInterrupt == iok && (!iok || o.interruption == i)
+}
+
+// settlePreflightOutcome records the failure outcome an accepted turn
+// owes the room when it dies before any turn started — a runtime,
+// environment, or provider refusal carrying a public 4xx/5xx. The
+// completion wake gate reads the durable outcome, so an unrecorded
+// refusal would let a wake spend a turn nobody asked for. skip covers a
+// turn that already settled its own outcome and a prompt the owner's
+// hooks deliberately refused; cancellations and non-public errors record
+// nothing. A refused contact sender is not the room's failure at all —
+// the send's acceptance defer recalls that sender's record — and no
+// preflight failure bulk-holds the room's other waiting inputs: the
+// failed head is the send defer's to settle.
+func (d Deps) settlePreflightOutcome(ctx context.Context, conv *aggregate.Conversation, err error, skip bool) {
+	if err == nil || skip || conv == nil {
+		return
+	}
+	if interruptedTurn(err) || ctx.Err() != nil {
+		return
+	}
+	if apperror.As(err).Code() == appcontact.CodeSenderRefused {
+		return
+	}
+	if status := apperror.As(err).StatusCode(); status < 400 || status > 599 {
+		return
+	}
+	failConversation(conv, err)
+	_ = d.Convs.SaveOutcome(context.WithoutCancel(ctx), conv)
+}
+
 // holdInputsForOutcome holds the room generation's waiting inputs when the
 // turn's settled outcome is failed or interrupted by the owner — never on
-// restart, transient, or caller-gone interruptions, which ADR-0005's
-// continuation owns. A storage failure only logs: the turn's own outcome
-// is already honest, and the next idle's hold evaluation still applies.
+// restart, transient, no-answer, or caller-gone interruptions, which
+// ADR-0005's continuation owns. A storage failure only logs: the turn's
+// own outcome is already honest, and the next idle's hold evaluation still
+// applies.
 func (d Deps) holdInputsForOutcome(ctx context.Context, convID string, conv *aggregate.Conversation) {
 	if d.Inputs == nil || d.Convs == nil {
 		return
@@ -1805,9 +1918,11 @@ func (d Deps) resolveProvider(ctx context.Context, convID string, conv *aggregat
 // interruptCause classifies why a turn was cut, for the room's stored
 // interruption record and the partial reply's marker. The context's cause
 // names a deliberate stop — a restart, the owner's Stop — while a live
-// context that still failed means the stream itself broke. Every seal site
-// that records "interrupted" goes through here so the persisted cause and
-// the message marker can never disagree.
+// context that still failed means the stream itself broke, unless the
+// failure is the reply contract refusing a settled reply with no
+// deliverable answer: that is no-answer, not a broken stream. Every seal
+// site that records "interrupted" goes through here so the persisted
+// cause and the message marker can never disagree.
 func interruptCause(ctx context.Context, err error) enum.InterruptCause {
 	cause := context.Cause(ctx)
 	if cause == nil {
@@ -1826,8 +1941,13 @@ func interruptCause(ctx context.Context, err error) enum.InterruptCause {
 		// and it must never read as worth an automatic resume.
 		return enum.InterruptCauseCallerGone
 	case err != nil:
-		// The context lived but the call failed — a transport or upstream
-		// error cut the stream.
+		// The context lived but the call failed. A reply the contract
+		// refused for carrying no deliverable answer settled — nothing
+		// broke — so it is not the transport failure transient names;
+		// every other error is a stream that failed.
+		if apperror.As(err).Code() == coretext.ErrCodeNoAnswer {
+			return enum.InterruptCauseNoAnswer
+		}
 		return enum.InterruptCauseTransient
 	default:
 		return enum.InterruptCauseCallerGone

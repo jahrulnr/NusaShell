@@ -154,7 +154,7 @@ func TestPluginAccountsPagingAndScale(t *testing.T) {
 	id := saveAccountPlugin(t, r, "mail")
 
 	const total = 5000
-	for i := 0; i < total; i++ {
+	for i := range total {
 		alias := fmt.Sprintf("acct_%04d", i)
 		account := valueobject.PluginAccount{ID: alias, Config: valueobject.PluginConfigValues{
 			"address": fmt.Sprintf("user%d@example.com", i),

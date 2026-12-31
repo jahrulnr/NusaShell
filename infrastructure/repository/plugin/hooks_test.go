@@ -193,9 +193,7 @@ func TestDigestCacheNoticesSameSizeEditAndConcurrentReads(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			got, err := r.Digest(context.Background(), dir)
 			if err != nil {
 				t.Errorf("concurrent digest: %v", err)
@@ -204,7 +202,7 @@ func TestDigestCacheNoticesSameSizeEditAndConcurrentReads(t *testing.T) {
 			if got != edited {
 				t.Errorf("concurrent digest = %s, want %s", got, edited)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

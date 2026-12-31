@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -112,8 +113,7 @@ func (r *Runner) Run(ctx context.Context, req dservice.HookRunRequest) dservice.
 			// exited 0.
 			res.ExitCode = 0
 		case waitErr != nil:
-			var exitErr *exec.ExitError
-			if errors.As(waitErr, &exitErr) {
+			if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
 				if code := exitErr.ExitCode(); code >= 0 {
 					res.ExitCode = code
 				} else {
@@ -144,9 +144,7 @@ func (r *Runner) LastRuns() map[dservice.HookRunKey]dservice.HookRunRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make(map[dservice.HookRunKey]dservice.HookRunRecord, len(r.last))
-	for k, v := range r.last {
-		out[k] = v
-	}
+	maps.Copy(out, r.last)
 	return out
 }
 

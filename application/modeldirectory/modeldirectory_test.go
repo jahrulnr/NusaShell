@@ -154,12 +154,12 @@ func TestResolveCancelledContextAndLoadRetry(t *testing.T) {
 
 // flakyFetcher fails its first Fetch, then answers db.
 type flakyFetcher struct {
-	calls int32
+	calls atomic.Int32
 	db    valueobject.ModelDatabase
 }
 
 func (f *flakyFetcher) Fetch(context.Context) (valueobject.ModelDatabase, error) {
-	if atomic.AddInt32(&f.calls, 1) == 1 {
+	if f.calls.Add(1) == 1 {
 		return valueobject.ModelDatabase{}, errors.New("down")
 	}
 	return f.db, nil

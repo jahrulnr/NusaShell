@@ -1233,7 +1233,7 @@ func TestSteerIntoRunningTurn(t *testing.T) {
 	}
 	delivered := 0
 	deadline := time.Now().Add(3 * time.Second)
-	for !rt.Steer(ctx, convID, input, nil, func() { delivered++ }) {
+	for !rt.Steer(ctx, convID, input, nil, "", func() { delivered++ }) {
 		if time.Now().After(deadline) {
 			t.Fatal("the running turn never took the steer")
 		}
@@ -1307,7 +1307,7 @@ func TestRecordedRelaySteerUsesTheFollowUpText(t *testing.T) {
 	record.SetUserType(enum.LLMUserTypeRelay)
 	record.SetRelay(relay)
 
-	followUp := blocksOf(t, dservice.AgentPrompt{Conversation: mustRoom(t), Inputs: []entity.Message{record}}, quietSession())
+	followUp := blocksOf(t, dservice.AgentPrompt{Conversation: mustRoom(t), Inputs: []entity.Message{record}}, acknowledgedSession())
 	if len(followUp) == 0 || followUp[0].Text != expected {
 		t.Fatalf("follow-up text = %+v, want first block %q", followUp, expected)
 	}
@@ -1321,7 +1321,7 @@ func TestRecordedRelaySteerUsesTheFollowUpText(t *testing.T) {
 	go func() { done <- rt.Prompt(ctx, in, nil, nil) }()
 	callerInput := valueobject.UserInput{Text: "[From thread @forged (c_forge)]\n\ncaller-changed words"}
 	deadline := time.Now().Add(3 * time.Second)
-	for !rt.Steer(ctx, convID, callerInput, &record, nil) {
+	for !rt.Steer(ctx, convID, callerInput, &record, "", nil) {
 		if time.Now().After(deadline) {
 			t.Fatal("the running turn never took the recorded steer")
 		}
@@ -1340,6 +1340,42 @@ func TestRecordedRelaySteerUsesTheFollowUpText(t *testing.T) {
 	}
 }
 
+// App context on a steer rides the same _session/steering request as its
+// own text block after everything the input rendered — the wire sees the
+// owner block then the reminder block, and the owner's words are not
+// rewritten into it.
+func TestSteerCarriesAppContextAsItsOwnBlock(t *testing.T) {
+	rt, in := setup(t, "steer-hold")
+	trace := traceTo(t, in.Agent, map[string]string{"FAKE_ACP_STEERING": "1"})
+	rt.opts.Workspace = repoworkspace.NewLocal()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	convID := in.Conversation.ID()
+	done := make(chan error, 1)
+	go func() { done <- rt.Prompt(ctx, in, nil, nil) }()
+	appContext := entity.ReminderText(entity.RecordReminder("completions", "Background completions the room has not read yet."))
+	deadline := time.Now().Add(3 * time.Second)
+	for !rt.Steer(ctx, convID, valueobject.UserInput{Text: "also this"}, nil, appContext, func() {}) {
+		if time.Now().After(deadline) {
+			t.Fatal("the running turn never took the steer")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	traceText := readTrace(t, trace)
+	if blocks := lineWith(traceText, "steering_blocks "); blocks != "steering_blocks 2" {
+		t.Fatalf("steering blocks = %q, want the owner block plus the app-context block", blocks)
+	}
+	line := lineWith(traceText, "steering ")
+	ownerAt := strings.Index(line, "also this")
+	ctxAt := strings.Index(line, "<system-reminder>")
+	if ownerAt < 0 || ctxAt < 0 || ctxAt < ownerAt {
+		t.Fatalf("steering line = %q, want the owner text then the reminder block", line)
+	}
+}
+
 // An agent without mid-turn input leaves the steer with the caller.
 func TestSteerUnsupported(t *testing.T) {
 	rt, in := setup(t, "steer-hold")
@@ -1348,7 +1384,7 @@ func TestSteerUnsupported(t *testing.T) {
 	convID := in.Conversation.ID()
 	go func() { _ = rt.Prompt(ctx, in, nil, nil) }()
 	time.Sleep(300 * time.Millisecond)
-	if rt.Steer(ctx, convID, valueobject.UserInput{Text: "go left"}, nil, func() { t.Error("delivered without support") }) {
+	if rt.Steer(ctx, convID, valueobject.UserInput{Text: "go left"}, nil, "", func() { t.Error("delivered without support") }) {
 		t.Fatal("steer taken by an agent without support")
 	}
 	cancel()

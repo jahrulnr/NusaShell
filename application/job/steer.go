@@ -101,6 +101,23 @@ type steeringEntry struct {
 	// follow-up claim never judges one message twice (ADR-0023 §8). requeue
 	// carries it along.
 	judged bool
+	// fusion is the arrival record this entry wrote when it was accepted;
+	// the mailbox's recall paths mark it so a withdrawn input is never
+	// reported to a fusion wait.
+	fusion *fusionArrival
+}
+
+// fusionArrival is one accepted input's arrival facts plus what a later
+// recall can still reach: the receipt a SubmitBefore input carries (nil on
+// the receipt-free push path) and the withdrawn mark the mailbox's own
+// recall paths set when the input leaves pending undelivered. A fusion
+// wait reports the newest arrival that can still be delivered — a recalled
+// steer, or one a hook or claim rejection marked recalled, is never
+// reported, and an earlier still-valid one can be instead.
+type fusionArrival struct {
+	arrival   valueobject.InputArrival
+	receipt   *SteeringReceipt
+	withdrawn bool
 }
 
 // SteeringInput is the exact-turn mid-turn input mailbox shared by the
@@ -125,6 +142,15 @@ type SteeringInput struct {
 	// signal wakes a turn that can deliver input as it arrives (an
 	// agent that takes steering mid-turn).
 	signal chan struct{}
+	// The fusion arrivals: fusionSeq counts the inputs this turn
+	// accepted, fusionArrivals keeps each one's arrival facts for the
+	// wait's newest-still-valid read, and fusionCursor is the highest
+	// sequence a fusion wait already released on. Per mailbox, so a steer
+	// accepted into a queued turn belongs to that turn and never releases
+	// a sibling's wait. The records die with the mailbox at turn end.
+	fusionSeq      uint64
+	fusionArrivals []*fusionArrival
+	fusionCursor   uint64
 }
 
 // bindGate sets the check a channel-sourced input must pass before this
@@ -207,7 +233,19 @@ func (s *SteeringInput) SubmitBefore(input valueobject.UserInput, limit int, rec
 		s.mu.Unlock()
 		return nil, ErrMailboxFull
 	}
-	s.pending = append(s.pending, steeringEntry{input: input, receipt: r, record: record})
+	// The accepted input is this turn's arrival: the fusion wait reads it
+	// back through FusionArrival, so the record is written in the same
+	// critical section that buffers the input — a refused submission
+	// above never produces one.
+	s.fusionSeq++
+	arrival := valueobject.NewInputArrival(input, "steer")
+	arrival.Seq = s.fusionSeq
+	if arrival.InputID == "" && record != nil {
+		arrival.InputID = record.ID()
+	}
+	rec := &fusionArrival{arrival: arrival, receipt: r}
+	s.fusionArrivals = append(s.fusionArrivals, rec)
+	s.pending = append(s.pending, steeringEntry{input: input, receipt: r, record: record, fusion: rec})
 	s.mu.Unlock()
 	s.notify()
 	return r, nil
@@ -235,10 +273,72 @@ func (s *SteeringInput) push(text string) bool {
 		s.mu.Unlock()
 		return false
 	}
-	s.pending = append(s.pending, steeringEntry{input: valueobject.UserInput{Text: text}})
+	input := valueobject.UserInput{Text: text}
+	// A pushed steer is an arrival too — receipt-free like its entry, but
+	// the fusion wait still learns the turn took owner input.
+	s.fusionSeq++
+	arrival := valueobject.NewInputArrival(input, "steer")
+	arrival.Seq = s.fusionSeq
+	rec := &fusionArrival{arrival: arrival}
+	s.fusionArrivals = append(s.fusionArrivals, rec)
+	s.pending = append(s.pending, steeringEntry{input: input, fusion: rec})
 	s.mu.Unlock()
 	s.notify()
 	return true
+}
+
+// FusionCursor is the highest arrival sequence an earlier fusion wait
+// released on — zero until one does. A wait captures it before it parks
+// so every wait alive when an input lands can release on it, while a
+// wait started later begins past what was already reported.
+func (s *SteeringInput) FusionCursor() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fusionCursor
+}
+
+// FusionArrival is the newest steer this turn accepted that can still be
+// delivered, only when its sequence is newer than after — the zero
+// arrival otherwise. A recalled input, or one a hook or claim rejection
+// marked recalled, is skipped: an earlier still-valid steer is reported
+// in its place, and when none is left the wait stays parked. Reading it
+// changes nothing: a wait acknowledges the sequence only after its
+// release is built, so a failed or abandoned report leaves the input
+// for the next wait to find.
+func (s *SteeringInput) FusionArrival(after uint64) valueobject.InputArrival {
+	if s == nil {
+		return valueobject.InputArrival{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range slices.Backward(s.fusionArrivals) {
+
+		if rec.arrival.Seq <= after {
+			break
+		}
+		if rec.withdrawn || (rec.receipt != nil && rec.receipt.State() == SteeringRecalled) {
+			continue
+		}
+		return rec.arrival
+	}
+	return valueobject.InputArrival{}
+}
+
+// AcknowledgeFusionArrival records seq as released by a wait. It only
+// moves forward: a wait whose report failed or whose caller left before
+// acknowledging leaves the input for the next wait to find.
+func (s *SteeringInput) AcknowledgeFusionArrival(seq uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seq > s.fusionCursor {
+		s.fusionCursor = seq
+	}
 }
 
 // arrived fires when input is buffered; one signal may cover several.
@@ -292,6 +392,9 @@ func (s *SteeringInput) RecallID(inputID string) bool {
 		}
 		s.pending = append(s.pending[:i], s.pending[i+1:]...)
 		e.receipt.markRecalled()
+		if e.fusion != nil {
+			e.fusion.withdrawn = true
+		}
 		return true
 	}
 	return false
@@ -313,6 +416,9 @@ func (s *SteeringInput) Recall(r *SteeringReceipt) bool {
 		if e.receipt == r {
 			s.pending = append(s.pending[:i], s.pending[i+1:]...)
 			e.receipt.markRecalled()
+			if e.fusion != nil {
+				e.fusion.withdrawn = true
+			}
 			return true
 		}
 	}
@@ -333,6 +439,9 @@ func (s *SteeringInput) popLast() (string, bool) {
 	s.pending = s.pending[:len(s.pending)-1]
 	if last.receipt != nil {
 		last.receipt.markRecalled()
+	}
+	if last.fusion != nil {
+		last.fusion.withdrawn = true
 	}
 	return last.input.Text, true
 }

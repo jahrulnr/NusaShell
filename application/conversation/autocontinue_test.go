@@ -195,6 +195,28 @@ func TestContinueSweepContinuesWithNudge(t *testing.T) {
 	}
 }
 
+// A reply that settled with no answer still owes a continuation — the
+// budget was spent before the answer, not refused — and the nudge says so
+// instead of borrowing the network's words.
+func TestContinueNoAnswerNudgeNamesTheMissingAnswer(t *testing.T) {
+	var hits atomic.Int32
+	app, _ := fixture(t, countingHandler(&hits))
+	seedInterruptedRoom(t, app, "c_noanswer", enum.InterruptCauseNoAnswer, time.Now().Add(-time.Minute), "reply")
+
+	app.ContinueSweep(t.Context())
+	waitFor(t, "the continuation turn", func() bool { return hits.Load() == 1 })
+
+	nudges := harnessNudges(t, app, "c_noanswer")
+	if len(nudges) != 1 || !strings.Contains(nudges[0], "after the model gave no answer") || !strings.HasPrefix(nudges[0], "[Continued by NusaShell") {
+		t.Fatalf("nudge = %v", nudges)
+	}
+	for _, nudge := range nudges {
+		if strings.Contains(nudge, "network drop") {
+			t.Fatalf("no-answer nudge blames the network: %q", nudge)
+		}
+	}
+}
+
 // A death-cut reply nudges with the same word the tool stamps carry — died,
 // not a guess at crash or power loss.
 func TestContinueDiedNudgeNamesTheDeath(t *testing.T) {

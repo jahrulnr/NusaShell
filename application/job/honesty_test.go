@@ -60,7 +60,7 @@ func (a *honestAgent) Prompt(_ context.Context, p dservice.AgentPrompt, onEvent 
 	return a.fn(p.Conversation.ID(), n, onEvent)
 }
 
-func (a *honestAgent) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+func (a *honestAgent) Steer(context.Context, string, valueobject.UserInput, *entity.Message, string, func()) bool {
 	return false
 }
 

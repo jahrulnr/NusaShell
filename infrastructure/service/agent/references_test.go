@@ -24,6 +24,15 @@ func quietSession() *session {
 	return &session{proc: &proc{client: &acp.Client{}}, folders: []string{"/work"}}
 }
 
+// acknowledgedSession is quietSession past its first answered prompt: the
+// browser-work guidance is already read, so promptBlocks adds nothing for
+// it and a test sees only the blocks it means to assert.
+func acknowledgedSession() *session {
+	s := quietSession()
+	s.browserWorkSeen = true
+	return s
+}
+
 func blocksOf(t *testing.T, in dservice.AgentPrompt, s *session) []acp.ContentBlock {
 	t.Helper()
 	// A real workspace store, the way the composition wires it: a link's pin is
@@ -43,7 +52,7 @@ func TestPromptBlocksReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv, _ := aggregate.NewConversation("")
-	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, quietSession())
+	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, acknowledgedSession())
 	if len(blocks) != 3 {
 		t.Fatalf("blocks = %+v", blocks)
 	}
@@ -75,7 +84,7 @@ func TestPromptBlocksTurnOrigin(t *testing.T) {
 		Conversation: conv,
 		Inputs:       []entity.Message{msg},
 		Origin:       valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"},
-	}, quietSession())
+	}, acknowledgedSession())
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %+v", blocks)
 	}
@@ -91,7 +100,7 @@ func TestPromptBlocksAnnotations(t *testing.T) {
 	msg, _ := entity.NewMessage(enum.RoleUser, "fix it")
 	msg.SetAnnotations([]valueobject.Annotation{{Marker: 1, Comment: "too small", Descriptor: valueobject.AnnotationDescriptor{Kind: enum.AnnotationElement, TagName: "button"}}})
 	conv, _ := aggregate.NewConversation("")
-	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, quietSession())
+	blocks := blocksOf(t, dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}}, acknowledgedSession())
 	if len(blocks) != 2 || blocks[0].Text != "fix it" || !strings.Contains(blocks[1].Text, "[1] <button> (no screenshot)\n    Comment: too small") {
 		t.Fatalf("blocks = %+v", blocks)
 	}
@@ -121,7 +130,7 @@ func TestAttachmentLinkVerifiesThePinFirst(t *testing.T) {
 	// vouches for it, and it is read through the host door.
 	room := t.TempDir()
 	prompt := dservice.AgentPrompt{Conversation: conv, Inputs: []entity.Message{msg}, Workspace: room}
-	blocks := blocksOf(t, prompt, quietSession())
+	blocks := blocksOf(t, prompt, acknowledgedSession())
 	// The prompt text comes first; the attachment follows as its link.
 	if len(blocks) != 2 || blocks[1].Type != "resource_link" || blocks[1].URI != "file://"+path {
 		t.Fatalf("intact pinned file blocks = %+v, want the link", blocks)

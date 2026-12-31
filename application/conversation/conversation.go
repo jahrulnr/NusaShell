@@ -107,7 +107,10 @@ type ConversationApp struct {
 	roomAdmissions map[string]int
 	// arrivals holds the latest input each room accepted in this process: a
 	// steer its turn took or a message its queue took. See LastArrival.
+	// queued holds the latest queued input alone, so a later steer cannot
+	// overwrite what a parked wait still needs to see. See LastQueuedArrival.
 	arrivals map[string]valueobject.InputArrival
+	queued   map[string]valueobject.InputArrival
 	// consumed remembers the parked pick a running turn took, by acceptedAt: the
 	// projection stops offering it while that turn is in play, and EndTurn
 	// releases it. A pick parked after the consumption has another acceptedAt
@@ -224,6 +227,7 @@ func New(
 		importing:       map[string]bool{},
 		roomAdmissions:  map[string]int{},
 		arrivals:        map[string]valueobject.InputArrival{},
+		queued:          map[string]valueobject.InputArrival{},
 		machineTurns:    map[string]int{},
 		stopGrace:       10 * time.Second,
 	}

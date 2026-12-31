@@ -1,12 +1,17 @@
 package valueobject
 
-import "time"
+import (
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+)
 
 // Completion is one asynchronous finish a room has not read yet — an exit a
 // producer reported outside any turn. It is data: a status line and a bounded
 // detail, never words an owner wrote.
 type Completion struct {
-	// Source names the producer kind: "session" for a terminal session.
+	// Source names the producer kind: "session" for a terminal session, or
+	// the side room's role ("sidekick", "critic") for a fusion finish.
 	Source string `json:"source"`
 	// ID is the producer's handle inside that source — a session id.
 	ID string `json:"id"`
@@ -26,6 +31,13 @@ type Completion struct {
 	Quiet bool `json:"quiet,omitempty"`
 }
 
+// Side reports whether a fusion side room produced the finish: Source
+// carries the room's role for those ("sidekick", "critic"), so the role
+// itself answers. A session's Source names no role and is never a side.
+func (c Completion) Side() bool {
+	return enum.RoomRole(c.Source).WorksForLead()
+}
+
 // Key is the value that identifies one finish: a producer reporting the same
 // exit twice is one record, not two.
 func (c Completion) Key() string {
@@ -33,4 +45,19 @@ func (c Completion) Key() string {
 		return c.Source + "\x00" + c.ID
 	}
 	return c.Source + "\x00" + c.ID + "\x00" + c.Occurrence
+}
+
+// CompletionReceipt is the durable evidence that one completion occurrence
+// was committed to a room's history inside a reminder line. It carries
+// identity only — the rendered reminder text is never parsed back.
+type CompletionReceipt struct {
+	Source     string `json:"source"`
+	ID         string `json:"id"`
+	Occurrence string `json:"occurrence,omitempty"`
+}
+
+// Key is the completion identity this receipt commits, in the same form
+// Completion.Key produces.
+func (r CompletionReceipt) Key() string {
+	return Completion{Source: r.Source, ID: r.ID, Occurrence: r.Occurrence}.Key()
 }

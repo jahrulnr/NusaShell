@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,6 +28,10 @@ func NewPortListeners() dservice.PortListeners { return portListeners{} }
 
 // procNetTCP is the procfs socket-table file for one address family.
 var procNetTCP = []string{"/proc/net/tcp", "/proc/net/tcp6"}
+
+// procRoot is the procfs root the holder walk reads; a variable so
+// tests can point it at a synthetic tree.
+var procRoot = "/proc"
 
 // Listen lists the TCP ports accepting connections now.
 func (portListeners) Listen(ctx context.Context) ([]dservice.ListeningPort, error) {
@@ -76,7 +81,11 @@ func listenProcNet(path string) ([]dservice.ListeningPort, error) {
 		if err != nil || port == 0 {
 			continue
 		}
-		out = append(out, dservice.ListeningPort{Port: int(port), Addr: addr.String()})
+		var socketID uint64
+		if inode, err := strconv.ParseUint(fields[9], 10, 64); err == nil {
+			socketID = inode
+		}
+		out = append(out, dservice.ListeningPort{Port: int(port), Addr: addr.String(), SocketID: socketID})
 	}
 	return out, sc.Err()
 }
@@ -88,7 +97,7 @@ func parseProcIP(hexAddr, path string) (netip.Addr, error) {
 			return netip.Addr{}, fmt.Errorf("bad tcp6 address %q", hexAddr)
 		}
 		var b [16]byte
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			word, err := strconv.ParseUint(hexAddr[i*8:i*8+8], 16, 32)
 			if err != nil {
 				return netip.Addr{}, err
@@ -115,36 +124,45 @@ func parseProcIP(hexAddr, path string) (netip.Addr, error) {
 // socketInodeRe matches the "socket:[inode]" target of a /proc fd link.
 const socketInodePrefix = "socket:["
 
-// Holders answers the holder of each given port by walking /proc/*/fd
-// once: inode → port comes from the socket table, pid → inode from the
-// descriptor links. Only pids whose environment carries the marker or
-// can be read at all are resolved; a port nobody readable holds stays
-// absent from the map.
-func (portListeners) Holders(ctx context.Context, ports []int) (map[int]dservice.PortHolder, error) {
-	out := map[int]dservice.PortHolder{}
-	if len(ports) == 0 {
+// Holders answers the holder of each requested socket inode, keyed by
+// the ListeningPort.SocketID the Listen snapshot assigned: every
+// distinct PID holding that inode, in ascending PID order. An inode is
+// first revalidated against the live socket tables — a socket replaced
+// or re-bound since the snapshot is omitted rather than attributed
+// stale. Listeners with SocketID zero are never keys.
+func (portListeners) Holders(ctx context.Context, listeners []dservice.ListeningPort) (map[uint64][]dservice.PortHolder, error) {
+	out := map[uint64][]dservice.PortHolder{}
+	want := map[uint64]dservice.ListeningPort{}
+	for _, l := range listeners {
+		if l.SocketID != 0 {
+			want[l.SocketID] = l
+		}
+	}
+	if len(want) == 0 {
 		return out, nil
 	}
-	want := map[int]bool{}
-	for _, p := range ports {
-		want[p] = true
-	}
-	// inode → port, from both socket tables.
-	inodePort := map[uint64]int{}
+	// Re-read the socket tables: the inode must still listen on the
+	// address and port its snapshot row reported.
+	valid := map[uint64]bool{}
 	for _, path := range procNetTCP {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := socketInodes(path, want, inodePort); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := socketInodeStillValid(path, want, valid); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 	}
-	if len(inodePort) == 0 {
+	for id := range want {
+		if !valid[id] {
+			delete(want, id)
+		}
+	}
+	if len(want) == 0 {
 		return out, nil
 	}
-	// pid → inodes it holds, one pass over /proc.
-	holders := map[int][]uint64{}
-	entries, err := os.ReadDir("/proc")
+	// inode → pids holding it, one pass over /proc.
+	holders := map[uint64]map[int]bool{}
+	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +174,12 @@ func (portListeners) Holders(ctx context.Context, ports []int) (map[int]dservice
 		if err != nil {
 			continue
 		}
-		fds, err := os.ReadDir(filepath.Join("/proc", e.Name(), "fd"))
+		fds, err := os.ReadDir(filepath.Join(procRoot, e.Name(), "fd"))
 		if err != nil {
 			continue // another user's process or already gone
 		}
 		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join("/proc", e.Name(), "fd", fd.Name()))
+			target, err := os.Readlink(filepath.Join(procRoot, e.Name(), "fd", fd.Name()))
 			if err != nil || !strings.HasPrefix(target, socketInodePrefix) {
 				continue
 			}
@@ -169,38 +187,45 @@ func (portListeners) Holders(ctx context.Context, ports []int) (map[int]dservice
 			if err != nil {
 				continue
 			}
-			if _, ok := inodePort[inode]; ok {
-				holders[pid] = append(holders[pid], inode)
+			if _, ok := want[inode]; ok {
+				set := holders[inode]
+				if set == nil {
+					set = map[int]bool{}
+					holders[inode] = set
+				}
+				set[pid] = true
 			}
 		}
 	}
 	// pid → marker, read once per holder pid.
+	pidSet := map[int]bool{}
+	for _, set := range holders {
+		for pid := range set {
+			pidSet[pid] = true
+		}
+	}
 	markerOf := map[int]dservice.PortHolder{}
-	for pid := range holders {
+	for pid := range pidSet {
 		markerOf[pid] = readPortHolder(pid)
 	}
-	for pid, inodes := range holders {
-		h := markerOf[pid]
-		for _, inode := range inodes {
-			port := inodePort[inode]
-			cur, seen := out[port]
-			if !seen {
-				out[port] = dservice.PortHolder{PID: pid, Marker: h.Marker, Readable: h.Readable}
-				continue
-			}
-			// Several holders (SO_REUSEPORT): a readable marker beats an
-			// unreadable one; the first readable wins otherwise.
-			if h.Readable && !cur.Readable {
-				out[port] = dservice.PortHolder{PID: pid, Marker: h.Marker, Readable: true}
-			}
+	for inode, pids := range holders {
+		sorted := make([]int, 0, len(pids))
+		for pid := range pids {
+			sorted = append(sorted, pid)
 		}
+		slices.Sort(sorted)
+		hs := make([]dservice.PortHolder, 0, len(sorted))
+		for _, pid := range sorted {
+			hs = append(hs, markerOf[pid])
+		}
+		out[inode] = hs
 	}
 	return out, nil
 }
 
-// socketInodes records inode → port for every wanted port in one socket
-// table. A port can own several inodes (SO_REUSEPORT).
-func socketInodes(path string, want map[int]bool, inodePort map[uint64]int) error {
+// socketInodeStillValid marks each wanted inode whose live socket-table
+// row still listens on the address and port the snapshot reported.
+func socketInodeStillValid(path string, want map[uint64]dservice.ListeningPort, valid map[uint64]bool) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -213,20 +238,30 @@ func socketInodes(path string, want map[int]bool, inodePort map[uint64]int) erro
 		if len(fields) < 10 || fields[3] != "0A" {
 			continue
 		}
+		inode, err := strconv.ParseUint(fields[9], 10, 64)
+		if err != nil || inode == 0 {
+			continue
+		}
+		l, ok := want[inode]
+		if !ok {
+			continue
+		}
 		local := fields[1]
 		sep := strings.LastIndexByte(local, ':')
 		if sep < 0 {
 			continue
 		}
+		addr, err := parseProcIP(local[:sep], path)
+		if err != nil {
+			continue
+		}
 		port, err := strconv.ParseUint(local[sep+1:], 16, 16)
-		if err != nil || !want[int(port)] {
+		if err != nil {
 			continue
 		}
-		inode, err := strconv.ParseUint(fields[9], 10, 64)
-		if err != nil || inode == 0 {
-			continue
+		if addr.String() == l.Addr && int(port) == l.Port {
+			valid[inode] = true
 		}
-		inodePort[inode] = int(port)
 	}
 	return sc.Err()
 }
@@ -235,11 +270,11 @@ func socketInodes(path string, want map[int]bool, inodePort map[uint64]int) erro
 // environment of another user's process is unreadable — that is the
 // docker-proxy case the domain rule answers with "printed only".
 func readPortHolder(pid int) dservice.PortHolder {
-	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+	raw, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "environ"))
 	if err != nil {
 		return dservice.PortHolder{PID: pid}
 	}
-	for _, kv := range strings.Split(string(raw), "\x00") {
+	for kv := range strings.SplitSeq(string(raw), "\x00") {
 		if v, ok := strings.CutPrefix(kv, dservice.AgentPageWorkEnv+"="); ok {
 			return dservice.PortHolder{PID: pid, Marker: v, Readable: true}
 		}

@@ -323,10 +323,7 @@ func TestPreferOOMKillScoreAdj(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse own oom_score_adj %q: %v", raw, err)
 	}
-	want := own + 100
-	if want > 1000 {
-		want = 1000
-	}
+	want := min(own+100, 1000)
 	sup, _, _ := newRealScopeSupervisor(t, 300<<20, "")
 	lease, err := sup.Lease(dservice.WorkloadEndsWhole)
 	if err != nil {

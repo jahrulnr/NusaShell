@@ -197,7 +197,7 @@ func TestFiftyLeasesLiveAtOnce(t *testing.T) {
 	b := &fakeBackend{}
 	s := newTestSupervisor(t, b, 100, dservice.WorkloadHard)
 	leases := make([]*Lease, 0, 50)
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		l, err := s.Lease(dservice.WorkloadEndsWhole)
 		if err != nil {
 			t.Fatalf("lease %d: %v", i, err)

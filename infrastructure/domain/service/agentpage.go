@@ -77,16 +77,19 @@ func ExtractAgentPages(text string) (pages []AgentPage, innerPorts []int) {
 			inner = append(inner, port)
 		}
 	}
-	// byPort keeps one page per port in first-seen order; a real URL beats
-	// the bare "HTTP on … port N" form for the same port, and the longer
-	// address wins between two of a kind.
-	type entry struct {
-		page AgentPage
-		bare bool
+	// pages keeps every distinct normalized explicit URL in
+	// first-appearance order — different hosts or paths on one port are
+	// different pages. Bare "HTTP on … port N" forms are appended after
+	// the explicit URLs, only when no explicit URL shares their scheme,
+	// hostname, and effective port.
+	seenPage := map[string]bool{}
+	type origin struct {
+		scheme string
+		host   string
+		port   int
 	}
-	byPort := map[int]entry{}
-	var order []int
-	add := func(raw string, bare bool) {
+	explicit := map[origin]bool{}
+	add := func(raw string) {
 		raw = trimAgentPageURL(raw)
 		u, err := url.Parse(raw)
 		if err != nil || u.Host == "" {
@@ -117,18 +120,12 @@ func ExtractAgentPages(text string) (pages []AgentPage, innerPorts []int) {
 		if err != nil || n <= 0 || n > 65535 {
 			return
 		}
-		cur, ok := byPort[n]
-		switch {
-		case !ok:
-			order = append(order, n)
-		case cur.bare && !bare:
-			// A real URL replaces the bare "HTTP on" form.
-		case cur.bare == bare && len(raw) > len(cur.page.URL):
-			// Same kind: the longer address keeps its path.
-		default:
+		if seenPage[raw] {
 			return
 		}
-		byPort[n] = entry{page: AgentPage{URL: raw, Port: n}, bare: bare}
+		seenPage[raw] = true
+		pages = append(pages, AgentPage{URL: raw, Port: n})
+		explicit[origin{scheme: u.Scheme, host: agentPageOriginHost(u.Hostname()), port: n}] = true
 	}
 	// Every top-level address: a loopback one is a page, and every one's
 	// parameters are searched for addresses it carries — those are inner.
@@ -146,7 +143,7 @@ func ExtractAgentPages(text string) (pages []AgentPage, innerPorts []int) {
 			}
 			continue
 		}
-		add(raw, false)
+		add(raw)
 		u, err := url.Parse(trimAgentPageURL(raw))
 		if err != nil {
 			continue
@@ -179,6 +176,10 @@ func ExtractAgentPages(text string) (pages []AgentPage, innerPorts []int) {
 			noteInner(p)
 		}
 	}
+	// Bare forms come after every explicit URL: one is added only when
+	// no explicit page shares its scheme, hostname, and effective port —
+	// a bare line for another address on the same port still counts.
+	bareSeen := map[string]bool{}
 	for _, m := range agentPageOnRe.FindAllStringSubmatch(text, -1) {
 		host, portRaw := m[1], m[2]
 		port, err := strconv.Atoi(portRaw)
@@ -192,12 +193,27 @@ func ExtractAgentPages(text string) (pages []AgentPage, innerPorts []int) {
 		case strings.HasPrefix(open, "["):
 			open = "127.0.0.1"
 		}
-		add("http://"+open+":"+portRaw+"/", true)
-	}
-	for _, n := range order {
-		pages = append(pages, byPort[n].page)
+		raw := "http://" + open + ":" + portRaw + "/"
+		if bareSeen[raw] {
+			continue
+		}
+		bareSeen[raw] = true
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if explicit[origin{scheme: u.Scheme, host: agentPageOriginHost(u.Hostname()), port: port}] {
+			continue
+		}
+		pages = append(pages, AgentPage{URL: raw, Port: port})
 	}
 	return pages, inner
+}
+
+// agentPageOriginHost normalizes a hostname for the explicit-versus-bare
+// origin comparison: case and a trailing root dot carry no meaning.
+func agentPageOriginHost(host string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 }
 
 // agentPagePortOf answers the port a loopback address names, 0 when it
@@ -325,7 +341,9 @@ func (p AgentPagePort) MayShow() bool {
 	case AgentPageMarkerConv + p.ConvID:
 		return p.ConvID != ""
 	case AgentPageMarkerAgent + p.AgentID:
-		return p.AgentID != "" && (p.Printed || !p.AgentRan)
+		// An empty agent id is how a provider room's binding is built, and
+		// must never be treated as an agent-held page.
+		return len(p.AgentID) > 0 && (p.Printed || !p.AgentRan)
 	}
 	return !p.Readable && p.Printed
 }
@@ -352,6 +370,8 @@ type ListeningPort struct {
 	Port int
 	// Addr is the bound address — "127.0.0.1", "0.0.0.0", "[::1]".
 	Addr string
+	// SocketID is the Linux procfs socket inode, or zero when the platform or row has no usable identity. It is meaningful only for the snapshot that returned it.
+	SocketID uint64
 }
 
 // PortHolder is who holds a listening port.
@@ -368,14 +388,18 @@ type PortHolder struct {
 
 // PortListeners is the host's listening-port table. The page watcher
 // reads it; it never parses /proc or runs netstat itself. Holders is
-// asked only for ports new since the watcher's baseline — the holder
-// lookup is the expensive half.
+// the expensive half — asked once per scan for the candidate sockets,
+// never for a settled port.
 type PortListeners interface {
 	// Listen lists the TCP ports accepting connections now.
 	Listen(ctx context.Context) ([]ListeningPort, error)
-	// Holders answers the holder of each given port; a port with no
-	// findable holder is absent from the map.
-	Holders(ctx context.Context, ports []int) (map[int]PortHolder, error)
+	// Holders answers the holders of each requested listener's socket,
+	// keyed by ListeningPort.SocketID: every distinct PID holding that
+	// socket, in ascending PID order. A listener with SocketID zero is
+	// never a key, and a socket that no longer matches its snapshot row
+	// is omitted. A socket with no findable holder is absent from the
+	// map.
+	Holders(ctx context.Context, listeners []ListeningPort) (map[uint64][]PortHolder, error)
 }
 
 // AgentPageWatch is one turn's page watch: the application feeds it the
@@ -435,6 +459,12 @@ type AgentPages interface {
 	// WatchAgentPages starts a watch for the turn; nil when the feature
 	// is off or the room does not qualify.
 	WatchAgentPages(ctx context.Context, convID, agentID string) AgentPageWatch
+	// BeginAgentPageTurn retires the conversation's registered page
+	// watcher, if any: a new turn supersedes whatever the last one left
+	// scanning. It never waits on the watch's scans, probes, or browser
+	// work, and it runs for every turn origin — a turn that will not
+	// watch still ends the previous watch's tail.
+	BeginAgentPageTurn(convID string)
 	// NoteAgentRun marks an agent turn's start and returns the function
 	// that ends it.
 	NoteAgentRun(agentID, convID string) func()

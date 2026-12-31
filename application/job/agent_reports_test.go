@@ -50,7 +50,7 @@ func (s *promptStub) Prompt(_ context.Context, p dservice.AgentPrompt, onEvent e
 	return s.fn(p, n, onEvent)
 }
 
-func (s *promptStub) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+func (s *promptStub) Steer(context.Context, string, valueobject.UserInput, *entity.Message, string, func()) bool {
 	return false
 }
 

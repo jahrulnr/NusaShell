@@ -89,6 +89,11 @@ type metaRecord struct {
 	// outcome state like the triple itself: it survives an interruption
 	// record replacing the last, so it cannot sit inside the record.
 	ContinueChain int `json:"continueChain,omitempty"`
+	// CompletionHold holds the room's pending completions for the owner: a
+	// turn that failed with a public 4xx/5xx status set it, and the owner's
+	// own completed turn clears it. Optional additive state; absent means no
+	// hold.
+	CompletionHold bool `json:"completionHold,omitempty"`
 	// AutoContinue is the room's resume pick; absent = inherit the server
 	// default, so on/off are the only words ever stored.
 	AutoContinue string `json:"autoContinue,omitempty"`
@@ -231,6 +236,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		m.Interruption = &turnInterruptionRecord{Cause: i.Cause.String(), At: i.At, Attempted: i.Attempted}
 	}
 	m.ContinueChain = conv.ContinueChain()
+	m.CompletionHold = conv.CompletionHeld()
 	if v := conv.AutoContinue(); v != enum.AutoContinueInherit {
 		m.AutoContinue = v.String()
 	}
@@ -347,6 +353,11 @@ type messageRecord struct {
 	// never the owner's own chat. An unrecognized stored value also
 	// loads as "" rather than failing the record.
 	Origin string `json:"origin,omitempty"`
+	// CompletionReceipts are the completion occurrences this line's
+	// reminder committed — storage metadata the pending reconciliation
+	// reads, never content. Absent on every other message and on records
+	// written before the field existed.
+	CompletionReceipts []valueobject.CompletionReceipt `json:"completionReceipts,omitempty"`
 	// Steer marks a line a running turn folded from its steering mailbox.
 	// Absent on every other message, and on records written before the field
 	// existed — those render as ordinary messages, which is what the server
@@ -526,6 +537,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		CreatedAt:        m.CreatedAt(),
 		OptionalContent:  m.OptionalContent(),
 	}
+	r.CompletionReceipts = m.CompletionReceipts()
 	if a := m.Author(); !a.IsZero() {
 		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 	}
@@ -644,6 +656,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		m.SetOrigin(k)
 	}
 	m.SetSteer(r.Steer)
+	m.SetCompletionReceipts(r.CompletionReceipts)
 	if a := r.Author; a != nil {
 		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})
 	}

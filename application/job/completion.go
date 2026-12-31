@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -14,6 +15,75 @@ import (
 // one harness reminder at the step boundary. A record the model reads as
 // data, never prose it takes for an instruction.
 const CompletionRecord = "completions"
+
+// steerCompletionSnapshot is one accepted steer's completion carry: the
+// reminder text the wire already showed the agent, and the exact records
+// it named. The job goroutine persists it as a harness line and
+// acknowledges those records only after the turn saves.
+type steerCompletionSnapshot struct {
+	text        string
+	completions []dservice.Completion
+}
+
+// completionClaims is one turn's ledger of which pending completion
+// records already have a carrier: the prompt's own render reserves its
+// list, and an accepted mid-turn steer reserves the snapshot it carried,
+// so one finish never rides two carriers of the same turn. The steering
+// goroutine and the job goroutine both touch it — the mutex is the whole
+// synchronization, and no aggregate is involved.
+type completionClaims struct {
+	mu       sync.Mutex
+	reserved map[string]struct{}
+	accepted []steerCompletionSnapshot
+}
+
+func newCompletionClaims() *completionClaims {
+	return &completionClaims{reserved: map[string]struct{}{}}
+}
+
+// reserve marks records the live prompt rendered, so a later steer
+// snapshot cannot carry the same finish a second time.
+func (c *completionClaims) reserve(list []dservice.Completion) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, cp := range list {
+		c.reserved[cp.Key()] = struct{}{}
+	}
+}
+
+// fresh is the pending list minus every record a carrier already took.
+func (c *completionClaims) fresh(pending []dservice.Completion) []dservice.Completion {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []dservice.Completion
+	for _, cp := range pending {
+		if _, ok := c.reserved[cp.Key()]; !ok {
+			out = append(out, cp)
+		}
+	}
+	return out
+}
+
+// accept runs inside the steer's delivered callback — the only moment a
+// snapshot is known to have reached the agent — reserving its records
+// while queueing the snapshot for the job goroutine to persist.
+func (c *completionClaims) accept(snap steerCompletionSnapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, cp := range snap.completions {
+		c.reserved[cp.Key()] = struct{}{}
+	}
+	c.accepted = append(c.accepted, snap)
+}
+
+// drain hands the accepted snapshots to the job goroutine exactly once.
+func (c *completionClaims) drain() []steerCompletionSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := c.accepted
+	c.accepted = nil
+	return out
+}
 
 // Completions is the store a wake reads and clears: the async finishes a room has
 // not read yet. The record is durable there; the wake only spends a turn on it.
@@ -36,8 +106,10 @@ type Wake struct {
 }
 
 // Execute renders the pending completions into one system-typed message and runs
-// a normal send turn on it. The records are cleared only after that turn saved:
-// a failed turn leaves them for the next one.
+// a normal send turn on it. The turn's own reminder lines carry the delivery
+// receipts, so a finish is spent only where its detail actually reached
+// history — this snapshot is never itself an acknowledgment, and a turn that
+// rendered nothing leaves every record pending for the next one.
 func (j *Wake) Execute(execCtx context.Context) (err error) {
 	defer j.finish(&err)
 	if j.Deps.Completions == nil {
@@ -52,6 +124,21 @@ func (j *Wake) Execute(execCtx context.Context) (err error) {
 		}
 	}()
 	if len(pending) == 0 {
+		return nil
+	}
+	// The room may have failed while this wake waited on the worker — an
+	// owner turn posted first can end failed ahead of it. The stored hold is
+	// read again now that the worker is held, before a system line or a
+	// model call is spent; held records stay pending for the owner, and a
+	// record that cannot be read grants no permission.
+	info, err := j.Deps.Convs.Info(context.WithoutCancel(execCtx), j.ConvID())
+	if err != nil {
+		if j.Deps.Log != nil {
+			j.Deps.Log.Warn("completion wake skipped: room outcome unreadable", "conversation", j.ConvID(), "error", err)
+		}
+		return nil
+	}
+	if info.CompletionWakeHeld() {
 		return nil
 	}
 	inner := &Send{
@@ -70,14 +157,22 @@ func (j *Wake) Execute(execCtx context.Context) (err error) {
 	}
 	inner.Result = make(chan error, 1)
 	inner.Bind(j.ConvID(), nil)
-	err = inner.Execute(execCtx)
-	if err == nil {
-		j.Deps.Completions.AcknowledgeCompletions(j.ConvID(), pending)
-	}
-	return err
+	return inner.Execute(execCtx)
 }
 
 func (j *Wake) Interrupt() { j.Base.Interrupt() }
+
+// completionReceipts maps each rendered completion to the receipt its
+// reminder line commits — occurrence identity only, in render order, so the
+// store can tell a delivered finish from one still waiting even when the
+// acknowledgement never landed.
+func completionReceipts(list []dservice.Completion) []valueobject.CompletionReceipt {
+	out := make([]valueobject.CompletionReceipt, 0, len(list))
+	for _, c := range list {
+		out = append(out, valueobject.CompletionReceipt{Source: c.Source, ID: c.ID, Occurrence: c.Occurrence})
+	}
+	return out
+}
 
 // CompletionMessage is the wake turn's line in history: a heading, then one line
 // per finish in arrival order. It says what finished and never what to do about

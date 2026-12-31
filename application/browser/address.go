@@ -51,8 +51,8 @@ func addressTarget(raw string) (string, error) {
 	}
 	if i := strings.LastIndex(authority, "@"); i >= 0 {
 		userinfo := authority[:i]
-		if c := strings.Index(userinfo, ":"); c >= 0 {
-			if !strings.ContainsFunc(userinfo[:c], unicode.IsSpace) {
+		if before, _, ok := strings.Cut(userinfo, ":"); ok {
+			if !strings.ContainsFunc(before, unicode.IsSpace) {
 				return "", apperror.New(400, "url must be an http or https address", nil)
 			}
 		} else {
@@ -117,7 +117,7 @@ func addressTarget(raw string) (string, error) {
 	if err != nil || len(ascii) > 253 {
 		return googleSearch(raw), nil
 	}
-	for _, label := range strings.Split(ascii, ".") {
+	for label := range strings.SplitSeq(ascii, ".") {
 		if label == "" || len(label) > 63 {
 			return googleSearch(raw), nil
 		}

@@ -68,10 +68,8 @@ func (a *App) DocumentFile(ctx context.Context, label string) (DocumentOps, erro
 		return nil, documentEnded()
 	}
 	return &DocumentFile{
-		Document: Document{
-			ConversationID: c.convID, Path: c.path,
-			Machine: c.machine, Kind: c.kind,
-		},
+		ConversationID: c.convID, Path: c.path,
+		Machine: c.machine, Kind: c.kind,
 		d: d, cap: c,
 	}, nil
 }

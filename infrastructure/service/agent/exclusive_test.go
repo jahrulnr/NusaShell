@@ -530,15 +530,13 @@ func TestExclusiveCallsForOneExecutableSerialize(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		return nil
 	}
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		var wg sync.WaitGroup
 		errs := make(chan error, 2)
 		for range 2 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				errs <- rt.Exclusive(ctx, exe, fn)
-			}()
+			})
 		}
 		wg.Wait()
 		close(errs)
@@ -561,7 +559,7 @@ func TestExclusiveRaceWithLaunches(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	exe := exePath(t, buildFake(t))
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		var wg sync.WaitGroup
 		errs := make(chan error, 2)
 		wg.Add(2)

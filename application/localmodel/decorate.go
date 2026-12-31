@@ -26,7 +26,7 @@ func admit(ctx context.Context, g *Gate, prov *aggregate.Provider, model entity.
 // it has them.
 func TextModel(inner dservice.TextModelService, g *Gate) dservice.TextModelService {
 	if _, ok := inner.(dservice.CompactionSanitizer); ok {
-		return textModelSanitizer{textModel: textModel{inner: inner, gate: g}}
+		return textModelSanitizer{inner: inner, gate: g}
 	}
 	return textModel{inner: inner, gate: g}
 }
@@ -238,9 +238,9 @@ func (a agentRuntime) Prompt(ctx context.Context, p dservice.AgentPrompt, onEven
 	return a.AgentRuntime.Prompt(ctx, p, onEvent, approve)
 }
 
-func (a agentRuntime) Steer(ctx context.Context, conversationID string, input valueobject.UserInput, record *entity.Message, delivered func()) bool {
+func (a agentRuntime) Steer(ctx context.Context, conversationID string, input valueobject.UserInput, record *entity.Message, appContext string, delivered func()) bool {
 	if err := a.gate.AdmitAgent(ctx); err != nil {
 		return false // the input stays with the caller, which sends it as a turn — refused there
 	}
-	return a.AgentRuntime.Steer(ctx, conversationID, input, record, delivered)
+	return a.AgentRuntime.Steer(ctx, conversationID, input, record, appContext, delivered)
 }

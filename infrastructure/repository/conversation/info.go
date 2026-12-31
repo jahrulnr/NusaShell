@@ -85,6 +85,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		Terminal:            meta.Terminal,
 		Failure:             failure,
 		Interruption:        interruption,
+		CompletionHold:      meta.CompletionHold,
 		AutoContinue:        autoContinue,
 		CreatedAt:           meta.CreatedAt,
 		UpdatedAt:           meta.UpdatedAt,

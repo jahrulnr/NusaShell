@@ -2,6 +2,7 @@ package appplugin
 
 import (
 	"context"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -416,9 +417,7 @@ func (a *App) mergeLaunchEnv(launch map[string]string) []string {
 			merged[name] = value
 		}
 	}
-	for name, value := range launch {
-		merged[name] = value
-	}
+	maps.Copy(merged, launch)
 	names := make([]string, 0, len(merged))
 	for name := range merged {
 		names = append(names, name)
@@ -448,9 +447,7 @@ func maskSecrets(output string, values valueobject.PluginConfigValues, manifest 
 // inputs and renders see the same values the launch will.
 func effectiveConfig(manifest valueobject.PluginManifest, values valueobject.PluginConfigValues) valueobject.PluginConfigValues {
 	out := valueobject.PluginConfigValues{}
-	for key, value := range values {
-		out[key] = value
-	}
+	maps.Copy(out, values)
 	for _, entry := range manifest.Components.UserConfig {
 		if _, ok := out[entry.Key]; !ok && entry.Default != "" {
 			out[entry.Key] = entry.Default

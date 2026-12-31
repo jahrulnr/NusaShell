@@ -55,8 +55,7 @@ func (s *server) status(c *gin.Context) {
 // owner must complete; nothing was scheduled or downloaded.
 func (s *server) install(c *gin.Context) {
 	if err := s.svc.Install(c.Request.Context()); err != nil {
-		var req *dservice.ComputerInstallRequirement
-		if errors.As(err, &req) {
+		if req, ok := errors.AsType[*dservice.ComputerInstallRequirement](err); ok {
 			transport.RespondError(c, apperror.NewCodedExtra(http.StatusPreconditionFailed,
 				"computer_install_requirements",
 				"Complete this requirement on the machine running NusaShell, then check again.",

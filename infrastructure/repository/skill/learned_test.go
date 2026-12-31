@@ -72,7 +72,7 @@ func TestLearnedRootListsSkillsWithHeavySupportFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "big.bin"), make([]byte, 3<<20), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		name := "ref" + strings.Repeat("x", 3) + string(rune('a'+i/26)) + string(rune('a'+i%26)) + ".txt"
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("note"), 0o644); err != nil {
 			t.Fatal(err)

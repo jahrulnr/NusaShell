@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -55,9 +56,7 @@ func (f *fakeHookRunner) LastRuns() map[dservice.HookRunKey]dservice.HookRunReco
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make(map[dservice.HookRunKey]dservice.HookRunRecord, len(f.last))
-	for k, v := range f.last {
-		out[k] = v
-	}
+	maps.Copy(out, f.last)
 	return out
 }
 

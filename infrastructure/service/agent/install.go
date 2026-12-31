@@ -74,7 +74,7 @@ func (d Detector) RunInstall(ctx context.Context, command string, onOutput func(
 func installOutput(b []byte) string {
 	clean := ansiEscape.ReplaceAllString(string(b), "")
 	var lines []string
-	for _, line := range strings.Split(clean, "\n") {
+	for line := range strings.SplitSeq(clean, "\n") {
 		// A progress bar repaints with \r; the owner saw only the last
 		// paint. Trailing \r and blanks paint nothing, so they go first —
 		// then the text after the last \r is the last paint.

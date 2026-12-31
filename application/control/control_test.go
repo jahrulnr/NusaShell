@@ -217,6 +217,19 @@ func (f *fakeRooms) add(id string, role enum.Role, text string) {
 	f.mu.Unlock()
 }
 
+// addHandoff is add with the fusion handoff record the send's options
+// carry — the production turn persists it on the accepted line, and the
+// side opening's admission check reads exactly that.
+func (f *fakeRooms) addHandoff(id string, role enum.Role, text string, h *valueobject.Handoff) {
+	m, _ := entity.NewMessage(role, text)
+	if h != nil {
+		m.SetHandoff(*h)
+	}
+	f.mu.Lock()
+	f.msgs[id] = append(f.msgs[id], m)
+	f.mu.Unlock()
+}
+
 type run struct {
 	conv, provider, model, agent, project, text string
 	origin                                      valueobject.TurnOrigin
@@ -284,7 +297,7 @@ func (f *fakeTurns) Run(_ context.Context, convID, provider, model, text string,
 			Effort:     opts.Effort.String(), Marks: opts.Marks})
 	}
 	f.rooms.mu.Unlock()
-	f.rooms.add(convID, enum.RoleUser, text)
+	f.rooms.addHandoff(convID, enum.RoleUser, text, opts.Handoff)
 	f.rooms.add(convID, enum.RoleAssistant, "done: "+text)
 	f.rooms.mu.Lock()
 	if msgs := f.rooms.msgs[convID]; len(msgs) > 0 {

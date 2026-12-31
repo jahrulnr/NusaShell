@@ -76,6 +76,11 @@ type Message struct {
 	// automation, conversation, board, or event. "" = unknown, and an
 	// unknown origin is never counted as the owner's own chat.
 	origin enum.TurnOriginKind
+	// completionReceipts are the completion occurrences this line's
+	// reminder committed to history — storage metadata the repository's
+	// pending reconciliation reads, never replayed to a model or shown as
+	// text. Distinct from receipt, the chat delivery record.
+	completionReceipts []valueobject.CompletionReceipt
 }
 
 // MessagePart records the provider-independent order of assistant text,
@@ -396,6 +401,19 @@ func (m *Message) SetAnnotations(anns []valueobject.Annotation) { m.annotations 
 
 func (m Message) Annotations() []valueobject.Annotation { return m.annotations }
 
+// SetCompletionReceipts records the completion occurrences this line's
+// reminder committed to history. The slice is cloned: the caller's and the
+// message's copies never share storage.
+func (m *Message) SetCompletionReceipts(receipts []valueobject.CompletionReceipt) {
+	m.completionReceipts = slices.Clone(receipts)
+}
+
+// CompletionReceipts answers the occurrences this line committed, detached
+// from the message's own slice.
+func (m Message) CompletionReceipts() []valueobject.CompletionReceipt {
+	return slices.Clone(m.completionReceipts)
+}
+
 func (m Message) UserType() enum.LLMUserType     { return m.userType }
 func (m Message) Relay() valueobject.Relay       { return m.relay }
 func (m Message) Event() valueobject.SystemEvent { return m.event }
@@ -597,24 +615,18 @@ func (m *Message) SetOrigin(k enum.TurnOriginKind) {
 }
 
 // OwnerChat reports whether this line is the owner's own chat — the words
-// memory reads as "the owner speaking". It is an allow-list: a user-role
-// owner-input line counts only when its origin says the words came from
-// the owner's web UI (with no chat source) or from a channel chat the
-// owner sent privately (not a group). Every other origin — automation,
-// conversation, board, event, a channel group or contact, or an unknown
-// "" — is not counted, and a new origin is not counted unless someone
-// adds it here.
+// memory reads as "the owner speaking". It is an allow-list, the same rule
+// valueobject.OwnerChat applies to an input's provenance: a user-role
+// owner-input line counts only when its origin says the words came from the
+// owner's web UI (with no chat source) or from a channel chat the owner sent
+// privately (not a group, not a contact). Every other origin — automation,
+// conversation, board, event, a channel group or contact, or an unknown ""
+// — is not counted.
 func (m Message) OwnerChat() bool {
 	if m.role != enum.RoleUser || !m.userType.OwnerInput() {
 		return false
 	}
-	switch m.origin {
-	case enum.TurnOriginWeb:
-		return !m.chat.Set()
-	case enum.TurnOriginChannel:
-		return m.chat.OwnerPrivate()
-	}
-	return false
+	return valueobject.OwnerChat(m.origin, &m.chat)
 }
 
 // From names who sent this user line, in one line a reader can show.

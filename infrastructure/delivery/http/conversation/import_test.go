@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -363,9 +364,7 @@ func (r *importRatings) Delete(_ context.Context, key drepo.MessageFeedbackKey) 
 
 func (r *importRatings) ForConversation(_ context.Context, id string) (map[string]valueobject.MessageFeedback, error) {
 	out := map[string]valueobject.MessageFeedback{}
-	for k, fb := range r.byConv[id] {
-		out[k] = fb
-	}
+	maps.Copy(out, r.byConv[id])
 	return out, nil
 }
 

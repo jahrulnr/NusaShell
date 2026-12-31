@@ -72,6 +72,11 @@ func (a *App) settleSideTurn(convID string, continued, withLead bool, turnErr er
 	if fact.HandoffReportSeq != nil {
 		detail = fmt.Sprintf("conversationId %s, reportSeq %d", convID, *fact.HandoffReportSeq)
 	}
+	if status != "completed" {
+		// The lead reads the record cold: name the public reason the turn
+		// failed or stopped, never the internal cause.
+		detail += ", " + apperror.As(turnErr).Error()
+	}
 	a.sideSink(info.Marks.Parent(), dservice.Completion{
 		Source:     info.Role().String(),
 		ID:         convID,

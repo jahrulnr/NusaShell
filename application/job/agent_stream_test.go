@@ -60,7 +60,7 @@ func (s *agentJournalStub) Follow(ctx context.Context, f dservice.AgentFollow, o
 	return nil
 }
 
-func (s *agentJournalStub) Steer(context.Context, string, valueobject.UserInput, *entity.Message, func()) bool {
+func (s *agentJournalStub) Steer(context.Context, string, valueobject.UserInput, *entity.Message, string, func()) bool {
 	return false
 }
 

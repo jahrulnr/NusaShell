@@ -67,7 +67,7 @@ func TestAddRouteAnswersFreshState(t *testing.T) {
 	})
 
 	prev := ""
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		if prev != "" {
 			s.ClearRoutes(prev)
 		}

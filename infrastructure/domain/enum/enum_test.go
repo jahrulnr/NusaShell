@@ -57,7 +57,7 @@ func TestParseRoundtrips(t *testing.T) {
 			t.Fatalf("%q is not owner-side", v)
 		}
 	}
-	for _, v := range []InterruptCause{InterruptCauseRestart, InterruptCauseUser, InterruptCauseCallerGone, InterruptCauseTransient} {
+	for _, v := range []InterruptCause{InterruptCauseRestart, InterruptCauseDied, InterruptCauseUser, InterruptCauseCallerGone, InterruptCauseTransient, InterruptCauseNoAnswer} {
 		if got, f := ParseInterruptCause(v.String()); !f || got != v {
 			t.Fatalf("InterruptCause %q roundtrip failed", v)
 		}

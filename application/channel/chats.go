@@ -56,10 +56,7 @@ func (a *App) ChatsPage(ctx context.Context, q ChatsQuery) (ChatPage, error) {
 		}
 	}
 	total := len(matched)
-	start := max(q.Offset, 0)
-	if start > total {
-		start = total
-	}
+	start := min(max(q.Offset, 0), total)
 	end := total
 	if q.Limit < end-start {
 		end = start + q.Limit

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -634,9 +635,7 @@ func TestCursorLauncherDoesNotRenew(t *testing.T) {
 // the agent env map even when a value is empty.
 func devinEnv(extra map[string]string) map[string]string {
 	env := map[string]string{"WINDSURF_API_KEY": "", "XDG_DATA_HOME": "", "HOME": "", "APPDATA": ""}
-	for k, v := range extra {
-		env[k] = v
-	}
+	maps.Copy(env, extra)
 	return env
 }
 

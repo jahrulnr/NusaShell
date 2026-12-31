@@ -48,6 +48,16 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 		return err
 	}
 	dir := r.convDir(convID)
+	// Receipts commit before the surgery moves or drops their lines: the
+	// occurrence was delivered the moment its reminder reached history, so
+	// a rewrite that removes the line must not make it pending again.
+	book, _, err := readCompletions(dir)
+	if err != nil {
+		return err
+	}
+	if err := r.reconcileReceipts(dir, &book); err != nil {
+		return err
+	}
 	active := filepath.Join(dir, activeFile)
 	activeLines, err := readLines(active)
 	if err != nil {

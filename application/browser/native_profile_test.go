@@ -149,7 +149,7 @@ func TestNativeProfileDeviceUAWins(t *testing.T) {
 	if _, err := app.Navigate(ctx, "c1", "https://a.test/"); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
-	if _, err := app.Emulate(ctx, "c1", DevicePatch{UserAgent: strptr("DeviceBot/2.0")}); err != nil {
+	if _, err := app.Emulate(ctx, "c1", DevicePatch{UserAgent: new("DeviceBot/2.0")}); err != nil {
 		t.Fatalf("emulate: %v", err)
 	}
 	if _, err := app.Profile(ctx, "c1", "work"); err != nil {
@@ -174,8 +174,6 @@ func TestNativeProfileDeviceUAWins(t *testing.T) {
 		t.Fatalf("c2 identity UA = %q, want the profile's", last.UserAgent)
 	}
 }
-
-func strptr(s string) *string { return &s }
 
 // Profile header rules arm Fetch on the tab and reach DecideRoute: a
 // paused request continues with the rule's header applied.
@@ -223,8 +221,8 @@ func TestNativeProfileHeaderRulesFeedFetch(t *testing.T) {
 	ctx := context.Background()
 	profs.settings["work"] = valueobject.BrowserProfileSettings{
 		Headers: []valueobject.BrowserHeaderRule{{
-			BrowserHeaderOp: valueobject.BrowserHeaderOp{Op: "set", Name: "X-Profile", Value: "work"},
-			Pattern:         "https://a.test/*",
+			Op: "set", Name: "X-Profile", Value: "work",
+			Pattern: "https://a.test/*",
 		}},
 	}
 

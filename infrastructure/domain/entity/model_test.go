@@ -491,9 +491,9 @@ func TestModelIsFree(t *testing.T) {
 		pricing *valueobject.Pricing
 		want    bool
 	}{
-		{"declared zero card is free", "vendor/x", ptr(card(0, 0, 0, 0, false)), true},
-		{"declared charge beats a free suffix", "vendor/x:free", ptr(card(1, 2, 0, 0, false)), false},
-		{"declared other charge is not free", "vendor/x", ptr(card(0, 0, 0, 0, true)), false},
+		{"declared zero card is free", "vendor/x", new(card(0, 0, 0, 0, false)), true},
+		{"declared charge beats a free suffix", "vendor/x:free", new(card(1, 2, 0, 0, false)), false},
+		{"declared other charge is not free", "vendor/x", new(card(0, 0, 0, 0, true)), false},
 		{"undeclared :free suffix", "vendor/x:free", nil, true},
 		{"undeclared -free suffix", "vendor/x-free", nil, true},
 		{"undeclared uppercase suffix", "X-FREE", nil, true},
@@ -551,8 +551,6 @@ func TestModelCachePings(t *testing.T) {
 		t.Fatalf("declared-free pings = %d, want 0", got)
 	}
 }
-
-func ptr[T any](v T) *T { return &v }
 
 // RefusingInput derives from a value copy, but the refused list must not
 // share its backing array: once the list has spare capacity, two
