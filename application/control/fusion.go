@@ -240,80 +240,122 @@ func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in H
 	// observe no room and open one each, and the index would name only the
 	// first.
 	var opening *sideOpening
+	var pending *pendingBrief
 	room, delivery, before, err := func() (drepo.ConversationInfo, string, int, error) {
 		unlock := a.lockSide(self, role)
 		defer unlock()
-		room, ok, err := a.sides.SideRoom(ctx, self, role)
-		if err != nil {
-			return room, "", 0, err
+		// A folded brief queued on an admitted opening delivers before
+		// this handoff's own: accepted order is delivery order, and both
+		// paths drain the same queue under this lock — whichever caller
+		// reaches it first delivers the older brief.
+		if att := a.fusionOpening(self, role, f.ID()); att != nil {
+			a.drainOpeningBriefs(att)
 		}
-		// before is the room's message count ahead of this brief: the
-		// report is the work after it, so the wait does not end until the
-		// brief landed.
-		before := room.MessageCount
-		switch {
-		case !ok:
-			att, created, berr := a.beginOpening(lead, f, role, fside, brief, checkpoint)
-			if berr != nil {
-				return room, "", 0, berr
+		for {
+			room, ok, err := a.sides.SideRoom(ctx, self, role)
+			if err != nil {
+				return room, "", 0, err
 			}
-			if !created {
-				return room, "", 0, apperror.NewCoded(409, "busy",
-					fmt.Sprintf("the %s is still opening — call %s for its answer, then ask again", role, tools.Wait), nil)
-			}
-			opening = att
-			return room, "", 0, nil
-		case room.SidePrepared:
-			_, err := a.queueHandoff(ctx, lead, room, brief, enum.HandoffFirst, checkpoint, nil)
-			if err == nil {
-				if current, rerr := a.rooms.Info(ctx, room.ID); rerr == nil {
-					room = current
+			// before is the room's message count ahead of this brief: the
+			// report is the work after it, so the wait does not end until the
+			// brief landed.
+			before := room.MessageCount
+			if !ok {
+				att, created, berr := a.beginOpening(lead, f, role, fside, brief, checkpoint)
+				if berr != nil {
+					return room, "", 0, berr
 				}
-				if a.roomChanged != nil {
-					a.roomChanged(lead.ID)
+				if created {
+					opening = att
+					return room, "", 0, nil
 				}
-			}
-			return room, "opened", before, err
-		case role.FoldsBriefs() && a.turns.Busy(room.ID):
-			delivery, err := a.updateSide(ctx, lead, room, brief)
-			return room, delivery, before, err
-		case !role.FoldsBriefs() && a.sides.RoomBusy(room.ID):
-			// The room's worker answers, not the live turn: a brief queued a
-			// moment ago has no turn yet, and a clear now would wait behind
-			// it and then remove its review.
-			return room, "", before, apperror.NewCoded(409, "busy",
-				fmt.Sprintf("the %s is still working — call %s for its answer, then ask again", role, tools.Wait), nil)
-		default:
-			if n := len(a.rooms.PendingApprovals(room.ID)); n > 0 {
-				return room, "", before, apperror.New(409, fmt.Sprintf("the %s waits on a permission answer from the owner", role), nil)
-			}
-			if f.ClearsRoom(role) && room.MessageCount > 0 {
-				last := a.turns.LastFinishedTurn(room.ID)
-				if err := a.sides.Clear(ctx, room.ID); err != nil {
-					return room, "", before, err
+				if !role.FoldsBriefs() {
+					return room, "", 0, apperror.NewCoded(409, "busy",
+						fmt.Sprintf("the %s is still opening — call %s for its answer, then ask again", role, tools.Wait), nil)
 				}
-				// The last handoff's completion points at messages that are
-				// gone now, so the lead must not be woken for it.
-				if last.HandoffTurnID != "" {
-					a.readSideCompletion(ctx, self, role, room.ID, "turn:"+last.HandoffTurnID)
+				// A folding role's parallel handoff joins the opening
+				// attempt's queue instead of refusing: the brief is
+				// delivered through the ordinary update path once the
+				// first brief is durably admitted, on the attempt's own
+				// context — this call's end never loses it. When the
+				// attempt resolved between the room read and the enqueue,
+				// loop once more: the room now exists and the ordinary
+				// cases below take the brief.
+				if b := att.enqueueBrief(brief); b != nil {
+					opening, pending = att, b
+					return room, "", 0, nil
 				}
-				before, room.MessageCount = 0, 0
-				if a.roomChanged != nil {
-					a.roomChanged(room.ID)
+				continue
+			}
+			switch {
+			case room.SidePrepared:
+				_, err := a.queueHandoff(ctx, lead, room, brief, enum.HandoffFirst, checkpoint, nil)
+				if err == nil {
+					if current, rerr := a.rooms.Info(ctx, room.ID); rerr == nil {
+						room = current
+					}
+					if a.roomChanged != nil {
+						a.roomChanged(lead.ID)
+					}
 				}
+				return room, "opened", before, err
+			case role.FoldsBriefs() && a.turns.Busy(room.ID):
+				delivery, err := a.updateSide(ctx, lead, room, brief)
+				return room, delivery, before, err
+			case !role.FoldsBriefs() && a.sides.RoomBusy(room.ID):
+				// The room's worker answers, not the live turn: a brief queued a
+				// moment ago has no turn yet, and a clear now would wait behind
+				// it and then remove its review.
+				return room, "", before, apperror.NewCoded(409, "busy",
+					fmt.Sprintf("the %s is still working — call %s for its answer, then ask again", role, tools.Wait), nil)
+			default:
+				if n := len(a.rooms.PendingApprovals(room.ID)); n > 0 {
+					return room, "", before, apperror.New(409, fmt.Sprintf("the %s waits on a permission answer from the owner", role), nil)
+				}
+				if f.ClearsRoom(role) && room.MessageCount > 0 {
+					last := a.turns.LastFinishedTurn(room.ID)
+					if err := a.sides.Clear(ctx, room.ID); err != nil {
+						return room, "", before, err
+					}
+					// The last handoff's completion points at messages that are
+					// gone now, so the lead must not be woken for it.
+					if last.HandoffTurnID != "" {
+						a.readSideCompletion(ctx, self, role, room.ID, "turn:"+last.HandoffTurnID)
+					}
+					before, room.MessageCount = 0, 0
+					if a.roomChanged != nil {
+						a.roomChanged(room.ID)
+					}
+				}
+				kind := enum.HandoffNext
+				if room.MessageCount == 0 {
+					kind = enum.HandoffFirst
+				}
+				_, err = a.queueHandoff(ctx, lead, room, brief, kind, checkpoint, nil)
+				return room, "continued", before, err
 			}
-			kind := enum.HandoffNext
-			if room.MessageCount == 0 {
-				kind = enum.HandoffFirst
-			}
-			_, err = a.queueHandoff(ctx, lead, room, brief, kind, checkpoint, nil)
-			return room, "continued", before, err
 		}
 	}()
 	if err != nil {
 		return nil, err
 	}
-	if opening != nil {
+	if pending != nil {
+		// A folded handoff queued on the opening attempt resolves here:
+		// its brief delivers through the ordinary update path once the
+		// first brief is admitted — on the attempt's context, so this
+		// call ending never loses it — and the call then reports the
+		// delivery the path actually accepted. A steer still releases
+		// with the opening contract; the queued brief is unaffected.
+		target = opening.sideID
+		info, pdelivery, pbefore, steered, perr := a.awaitOpeningBrief(ctx, opening, pending, box, cursor)
+		if perr != nil {
+			return nil, perr
+		}
+		if steered.Seq > 0 {
+			return a.openingRelease(ctx, box, cursor, steered, opening, role)
+		}
+		room, delivery, before = info, pdelivery, pbefore
+	} else if opening != nil {
 		// The first handoff's attempt resolves here: admission continues
 		// as an ordinary opened handoff, a real failure answers its
 		// error, and a steer the lead's turn took releases the call with

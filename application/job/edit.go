@@ -104,6 +104,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		d.Turns.BeginTurn(convID)
 		defer d.Turns.EndTurn(convID)
 	}
+	ctx = d.withCompletionStart(ctx, convID)
 	// A turn no socket admitted still has an audience — its room.
 	onEvent, sealLive, liveID := liveTurn(d, convID, "edit", j.Opts.Origin, j.OnEvent)
 	// LiveActivity's fanout makes onEvent non-nil without an answer surface;

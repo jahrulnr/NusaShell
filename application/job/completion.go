@@ -16,6 +16,35 @@ import (
 // data, never prose it takes for an instruction.
 const CompletionRecord = "completions"
 
+// completionStartKey carries the occurrence set a turn job captured when
+// it began: finishes that land while the job is still in preflight are
+// not this turn's to spend — they wait for the wake a successful end
+// triggers or the owner's next carrier.
+type completionStartKey struct{}
+
+// withCompletionStart snapshots the room's pending occurrence keys onto
+// the job's context, once, before any preflight read. The set is
+// immutable: use sites filter the live pending list by it, they never
+// add to it. A job without a completion store carries nothing.
+func (d Deps) withCompletionStart(ctx context.Context, convID string) context.Context {
+	if d.Completions == nil {
+		return ctx
+	}
+	set := map[string]bool{}
+	for _, c := range d.Completions.PendingCompletions(convID) {
+		set[c.Key()] = true
+	}
+	return context.WithValue(ctx, completionStartKey{}, set)
+}
+
+// completionStart answers the job-start occurrence set and whether one
+// was captured: an explicitly empty set still answers true, so a caller
+// can tell "captured nothing pending" from "no snapshot at all".
+func completionStart(ctx context.Context) (map[string]bool, bool) {
+	set, ok := ctx.Value(completionStartKey{}).(map[string]bool)
+	return set, ok
+}
+
 // steerCompletionSnapshot is one accepted steer's completion carry: the
 // reminder text the wire already showed the agent, and the exact records
 // it named. The job goroutine persists it as a harness line and

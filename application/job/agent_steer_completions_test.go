@@ -14,6 +14,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
 // steerCompCall is one Steer invocation the fake recorded: the input it
@@ -670,5 +671,78 @@ func TestAgentHeldCompletionsSkipContactSteer(t *testing.T) {
 	}
 	if !info.CompletionWakeHeld() {
 		t.Fatal("a non-owner turn released the hold")
+	}
+}
+
+// An accepted owner steer whose turn then dies on a public 5xx is a failed
+// turn, not an interrupted one: the runtime seals the steered fold as an
+// assistant line stamped interrupted, but the error outranks that partial —
+// the room records failed with the public status, raises the completion
+// hold, and a finish landing afterwards stays pending for the owner's next
+// carrier instead of waking on its own.
+func TestAgentSteerThenUpstreamFailureHoldsCompletions(t *testing.T) {
+	comp := &safeCompletions{}
+	rt := &steerCompRT{steered: make(chan struct{}, 4)}
+	d := steerCompDeps(t, rt, comp)
+	box := NewSteeringInput()
+	box.bindGate(func(valueobject.UserInput) bool { return true })
+	conv, input := agentRoom(t, d, "room-steer-fail", "hello")
+
+	rt.promptFn = func(p dservice.AgentPrompt) error {
+		if p.OnStarted != nil {
+			p.OnStarted()
+		}
+		comp.setPending(steerCompPending)
+		if _, err := box.SubmitBefore(valueobject.UserInput{Text: "also this"}, 0, nil); err != nil {
+			return err
+		}
+		rt.waitSteered(t)
+		// The shape the ACP runtime leaves when the prompt dies after an
+		// accepted steer: the fold's assistant line is already stamped
+		// interrupted. The public error must still win the terminal word.
+		partial, err := entity.NewMessage(enum.RoleAssistant, "")
+		if err != nil {
+			return err
+		}
+		partial.SetFinishReason(enum.FinishReasonInterrupted)
+		p.Conversation.Append(partial)
+		return apperror.New(502, "upstream died", errors.New("boom"))
+	}
+	err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, box,
+		valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, "")
+	if err == nil {
+		t.Fatal("the failed prompt returned no error")
+	}
+	if got := apperror.As(err).StatusCode(); got != 502 {
+		t.Fatalf("turn error status = %d, want 502", got)
+	}
+	if got := conv.Terminal(); got != "failed" {
+		t.Fatalf("terminal = %q, want failed — an interrupted partial must not mask a public error", got)
+	}
+	failure, ok := conv.Failure()
+	if !ok || failure.Status != 502 {
+		t.Fatalf("stored failure = %+v ok=%v, want status 502", failure, ok)
+	}
+	if !conv.CompletionHeld() {
+		t.Fatal("completion hold not raised on the public 5xx")
+	}
+	// The partial keeps its own finish reason — the precedence fix changes
+	// the room's word, never the message the owner watched.
+	for i := len(conv.Messages()) - 1; i >= 0; i-- {
+		if m := conv.Messages()[i]; m.Role() == enum.RoleAssistant {
+			if m.FinishReason() != enum.FinishReasonInterrupted {
+				t.Fatalf("partial finish reason = %q, want interrupted preserved", m.FinishReason())
+			}
+			break
+		}
+	}
+	// A finish landing after the failure stays pending: nothing in the job
+	// drains it — the owner's resume or send is the only carrier left.
+	comp.setPending([]dservice.Completion{{
+		Source: "sidekick", ID: "c_side", Occurrence: "turn:t_2",
+		Status: "completed", Detail: "conversationId c_side, reportSeq 10",
+	}})
+	if comp.pendingCount() != 1 {
+		t.Fatalf("pending = %d, want the later finish held for an owner carrier", comp.pendingCount())
 	}
 }

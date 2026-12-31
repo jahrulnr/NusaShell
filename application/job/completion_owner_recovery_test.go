@@ -516,3 +516,250 @@ func TestMachineResumeKeepsCompletionHoldAgent(t *testing.T) {
 	}
 	requireHoldKept(t, d2, dir, convID, 1, "reportSeq 1")
 }
+
+// A failed agent turn whose transcript ends in assistant output still has
+// a resumable owner input: Resume skips the trailing partial — in
+// production it carries the folded steer as a part — and the receipted
+// reminder lines to re-answer the last owner line, delivers the held
+// completion once, and never re-sends a reminder whose receipts already
+// committed.
+func TestOwnerResumeAfterSteerFoldFailureDeliversHeldCompletion(t *testing.T) {
+	dir := t.TempDir()
+	rt1 := &steerCompRT{steered: make(chan struct{}, 4)}
+	d1, repo1 := agentRecoveryDeps(t, dir, rt1)
+	d1.Completions = &fileCompletions{repo: repo1}
+	convID := "room-resume-steerfold"
+	conv, _ := agentRoom(t, d1, convID, "hello")
+
+	// The failed turn's input and tail as the runtime leaves them: the
+	// owner's "work" line, the completion-only reminder the accepted steer
+	// carried (receipted — already delivered), and the interrupted partial
+	// the dead prompt stamped last.
+	work, err := entity.NewMessage(enum.RoleUser, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(work)
+	if _, err := d1.Convs.AppendMessage(t.Context(), convID, work); err != nil {
+		t.Fatal(err)
+	}
+	delivered := crashCompletion("turn:t_fold1", "1")
+	appendReminderLine(t, d1, conv,
+		entity.ReminderText(entity.RecordReminder(CompletionRecord, RenderCompletions([]dservice.Completion{delivered}))),
+		completionReceipts([]dservice.Completion{delivered}), true)
+	partial, err := entity.NewMessage(enum.RoleAssistant, "partial answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial.SetFinishReason(enum.FinishReasonInterrupted)
+	conv.Append(partial)
+	if _, err := d1.Convs.AppendMessage(t.Context(), convID, partial); err != nil {
+		t.Fatal(err)
+	}
+	conv.Fail(valueobject.TurnFailure{Status: 500})
+	if err := repo1.SaveOutcome(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	// The finish that landed after the failure waits on the hold.
+	held := crashCompletion("turn:t_fold2", "2")
+	if _, err := repo1.SaveCompletions(t.Context(), convID, []dservice.Completion{held}); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2 := &steerCompRT{steered: make(chan struct{}, 4)}
+	d2, _ := reopenDeps(d1, dir, rt2)
+	var gotInputs []string
+	var gotCompletions string
+	rt2.promptFn = func(p dservice.AgentPrompt) error {
+		for _, in := range p.Inputs {
+			gotInputs = append(gotInputs, in.Content())
+		}
+		if p.Completions != nil {
+			gotCompletions = p.Completions()
+		}
+		replyDone(t, p)
+		return nil
+	}
+	if err := recoveryResume(t, d2, convID, enum.TurnOriginWeb); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotInputs) != 1 || gotInputs[0] != "work" {
+		t.Errorf("agent resume inputs = %q, want exactly [\"work\"] — the failed turn's last owner line", gotInputs)
+	}
+	for _, in := range gotInputs {
+		if strings.Contains(in, "reportSeq 1") {
+			t.Errorf("resume re-sent the receipted completion reminder: %q", in)
+		}
+	}
+	if !strings.Contains(gotCompletions, "reportSeq 2") {
+		t.Errorf("agent resume completions = %q, want the held occurrence", gotCompletions)
+	}
+	requireCompletionDelivered(t, d2, dir, convID, "reportSeq 2")
+}
+
+// The same gate fix without the steer: a failed turn that left only a
+// trailing partial assistant reply still resumes the last owner line.
+func TestOwnerResumeAfterPartialAssistantReply(t *testing.T) {
+	dir := t.TempDir()
+	rt1 := &steerCompRT{steered: make(chan struct{}, 4)}
+	d1, repo1 := agentRecoveryDeps(t, dir, rt1)
+	d1.Completions = &fileCompletions{repo: repo1}
+	convID := "room-resume-partial"
+	conv, _ := agentRoom(t, d1, convID, "hello")
+
+	work, err := entity.NewMessage(enum.RoleUser, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(work)
+	if _, err := d1.Convs.AppendMessage(t.Context(), convID, work); err != nil {
+		t.Fatal(err)
+	}
+	partial, err := entity.NewMessage(enum.RoleAssistant, "thinking out loud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial.SetFinishReason(enum.FinishReasonInterrupted)
+	conv.Append(partial)
+	if _, err := d1.Convs.AppendMessage(t.Context(), convID, partial); err != nil {
+		t.Fatal(err)
+	}
+	conv.Fail(valueobject.TurnFailure{Status: 500})
+	if err := repo1.SaveOutcome(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2 := &steerCompRT{steered: make(chan struct{}, 4)}
+	d2, _ := reopenDeps(d1, dir, rt2)
+	var gotInputs []string
+	rt2.promptFn = func(p dservice.AgentPrompt) error {
+		for _, in := range p.Inputs {
+			gotInputs = append(gotInputs, in.Content())
+		}
+		replyDone(t, p)
+		return nil
+	}
+	if err := recoveryResume(t, d2, convID, enum.TurnOriginWeb); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotInputs) != 1 || gotInputs[0] != "work" {
+		t.Errorf("agent resume inputs = %q, want exactly [\"work\"]", gotInputs)
+	}
+}
+
+// An answered turn is not resumable even when a later wake's preflight
+// failure flipped the room's recorded outcome to failed: the trailing
+// assistant line is a completed answer — finish reason stop — not the
+// interrupted partial a dead attempt leaves, so Resume refuses with the
+// same 409 and the provider is never called. Reproduces the review
+// finding: settlePreflightOutcome flips a completed room to failed when
+// an accepted completion wake dies before its turn starts, and resume
+// must not re-answer the prompt that already got its reply.
+func TestResumeRefusesAnsweredTurnAfterOutcomeFlip(t *testing.T) {
+	dir := t.TempDir()
+	rt1 := &steerCompRT{steered: make(chan struct{}, 4)}
+	d1, repo1 := agentRecoveryDeps(t, dir, rt1)
+	convID := "room-resume-answered"
+	conv, _ := agentRoom(t, d1, convID, "hello")
+
+	// The answered turn as it completed: the owner's "work" line and the
+	// assistant's finished reply.
+	work, err := entity.NewMessage(enum.RoleUser, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Append(work)
+	if _, err := d1.Convs.AppendMessage(t.Context(), convID, work); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := entity.NewMessage(enum.RoleAssistant, "the answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.SetFinishReason(enum.FinishReasonStop)
+	conv.Append(answer)
+	if _, err := d1.Convs.AppendMessage(t.Context(), convID, answer); err != nil {
+		t.Fatal(err)
+	}
+
+	// The completion wake's preflight 5xx then flipped the recorded
+	// outcome — terminal failed, no new input after the answer.
+	conv.Fail(valueobject.TurnFailure{Status: 500})
+	if err := repo1.SaveOutcome(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2 := &steerCompRT{steered: make(chan struct{}, 4)}
+	called := false
+	rt2.promptFn = func(p dservice.AgentPrompt) error {
+		called = true
+		replyDone(t, p)
+		return nil
+	}
+	d2, _ := reopenDeps(d1, dir, rt2)
+	err = recoveryResume(t, d2, convID, enum.TurnOriginWeb)
+	if err == nil {
+		t.Fatal("resume re-answered a turn that already has its answer")
+	}
+	if got := apperror.As(err).StatusCode(); got != 409 {
+		t.Fatalf("resume error status = %d, want 409", got)
+	}
+	if called {
+		t.Error("the provider was called for an already-answered turn")
+	}
+}
+
+// No resumable owner input: a transcript of harness reminders — with or
+// without a trailing assistant partial — still refuses Resume with the
+// same 409 and never calls the provider.
+func TestResumeWithoutOwnerInputStillRefused(t *testing.T) {
+	for _, withAssistant := range []bool{false, true} {
+		name := "reminders only"
+		if withAssistant {
+			name = "reminders and partial"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			rt := &steerCompRT{steered: make(chan struct{}, 4)}
+			d, repo := agentRecoveryDeps(t, dir, rt)
+			convID := "room-resume-noinput-" + name
+			conv, err := aggregate.NewConversation(convID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := conv.BindAgent("claude"); err != nil {
+				t.Fatal(err)
+			}
+			conv.SetWorkspace(t.TempDir())
+			if err := repo.Save(t.Context(), conv); err != nil {
+				t.Fatal(err)
+			}
+			appendReminderLine(t, d, conv,
+				entity.ReminderText(entity.RecordReminder("origin", "turn origin: automation")), nil, false)
+			if withAssistant {
+				partial, err := entity.NewMessage(enum.RoleAssistant, "partial")
+				if err != nil {
+					t.Fatal(err)
+				}
+				partial.SetFinishReason(enum.FinishReasonInterrupted)
+				conv.Append(partial)
+				if _, err := d.Convs.AppendMessage(t.Context(), convID, partial); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conv.Fail(valueobject.TurnFailure{Status: 500})
+			if err := repo.SaveOutcome(t.Context(), conv); err != nil {
+				t.Fatal(err)
+			}
+
+			err = recoveryResume(t, d, convID, enum.TurnOriginWeb)
+			if err == nil {
+				t.Fatal("resume on a room with no owner input succeeded")
+			}
+			if got := apperror.As(err).StatusCode(); got != 409 {
+				t.Fatalf("resume error status = %d, want 409", got)
+			}
+		})
+	}
+}

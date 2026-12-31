@@ -81,6 +81,10 @@ type Message struct {
 	// pending reconciliation reads, never replayed to a model or shown as
 	// text. Distinct from receipt, the chat delivery record.
 	completionReceipts []valueobject.CompletionReceipt
+	// completionOnly marks a reminder line whose whole content is the
+	// completions record: the occurrences it carries already reached the
+	// model, so a resumed prompt must not resend the line as hook context.
+	completionOnly bool
 }
 
 // MessagePart records the provider-independent order of assistant text,
@@ -413,6 +417,14 @@ func (m *Message) SetCompletionReceipts(receipts []valueobject.CompletionReceipt
 func (m Message) CompletionReceipts() []valueobject.CompletionReceipt {
 	return slices.Clone(m.completionReceipts)
 }
+
+// SetCompletionOnly marks whether this line's whole reminder content is the
+// completions record — written only where the line is built, never inferred
+// from its text.
+func (m *Message) SetCompletionOnly(v bool) { m.completionOnly = v }
+
+// CompletionOnly reports the mark SetCompletionOnly wrote.
+func (m Message) CompletionOnly() bool { return m.completionOnly }
 
 func (m Message) UserType() enum.LLMUserType     { return m.userType }
 func (m Message) Relay() valueobject.Relay       { return m.relay }

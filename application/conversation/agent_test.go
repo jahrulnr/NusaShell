@@ -101,6 +101,12 @@ func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEv
 	if p.OnStarted != nil {
 		p.OnStarted()
 	}
+	// Like the real runtime, prompt assembly reads the room's unread
+	// finishes once: the job's callback renders and reserves whatever is
+	// pending, and a prompt that never asks leaves them parked.
+	if p.Completions != nil {
+		p.Completions()
+	}
 	call, err := entity.NewToolCall("call-1", "Read files", `{"path":"."}`, enum.TooltypeDelegated)
 	if err != nil {
 		return err
@@ -314,6 +320,13 @@ func (a *scriptedAgent) Follow(_ context.Context, p dservice.AgentFollow, onEven
 // scripted agent into one app.
 func agentFixture(t *testing.T, policy enum.ApprovalPolicy, opts ...Option) (*ConversationApp, *scriptedAgent, *[]string) {
 	t.Helper()
+	return agentFixtureWrap(t, policy, nil, opts...)
+}
+
+// agentFixtureWrap is agentFixture with the conversation store optionally
+// wrapped — the preflight-pause tests need a Load they can hold open.
+func agentFixtureWrap(t *testing.T, policy enum.ApprovalPolicy, wrap func(drepo.Conversation) drepo.Conversation, opts ...Option) (*ConversationApp, *scriptedAgent, *[]string) {
+	t.Helper()
 	var bodies []string
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -344,8 +357,12 @@ func agentFixture(t *testing.T, policy enum.ApprovalPolicy, opts ...Option) (*Co
 		t.Fatal(err)
 	}
 	rt := &scriptedAgent{}
+	var convs drepo.Conversation = repoconversation.NewConversationRepository(t.TempDir())
+	if wrap != nil {
+		convs = wrap(convs)
+	}
 	app := New(
-		repoconversation.NewConversationRepository(t.TempDir()),
+		convs,
 		providers,
 		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{
 			DefaultRoot:    t.TempDir(),

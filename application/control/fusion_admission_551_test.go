@@ -120,6 +120,13 @@ func setupAdmissionStall(t *testing.T, steers Steers) (*App, *fakeRooms, *stalle
 	turns := &stalledAdmissionTurns{fakeTurns: ft, gate: make(chan struct{}), entered: make(chan string, 8)}
 	t.Cleanup(turns.release)
 	queue := &fakeQueue{}
+	// The worker contract setupSteer gives every queue: an idle room takes
+	// the first accepted message at once. Without it a folded brief's
+	// queueHandoff would sit at depth forever and never run.
+	queue.onIdle = func(convID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) {
+		_, _, _ = turns.Run(context.Background(), convID, "", "", text, attachments, opts, nil)
+	}
+	queue.canStart = func(convID string) bool { return !turns.Busy(convID) }
 	app := New(context.Background(), rooms, turns, nil, queue, steers, nil, fakeProjects{}, nil, nil, nil, nil, nil, nil)
 	app.UseThreadDefault(func() (ThreadDefault, error) {
 		return ThreadDefault{Provider: "prov", Model: "m1"}, nil
@@ -299,6 +306,46 @@ func enteredIDs(turns *stalledAdmissionTurns) []string {
 	}
 }
 
+// wantQueuedBriefs waits until the lead's sidekick opening attempt holds n
+// folded briefs — proof each parallel call reached its park in order.
+func wantQueuedBriefs(t *testing.T, app *App, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		app.mu.Lock()
+		att := app.openings[sideLockKey{lead: "c_self", role: enum.RoomSidekick}]
+		app.mu.Unlock()
+		if att != nil {
+			att.mu.Lock()
+			got := len(att.briefs)
+			att.mu.Unlock()
+			if got >= n {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the opening attempt never queued %d folded briefs", n)
+}
+
+// wantRun waits for a turn the queue or the update path started on convID
+// carrying text — the folded brief's proof of delivery — and fails when
+// none starts inside the bound.
+func wantRun(t *testing.T, turns *stalledAdmissionTurns, convID, text string) {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case r := <-turns.runs:
+			if r.conv == convID && r.text == text {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no turn on %s carried %q", convID, text)
+		}
+	}
+}
+
 // wantEntered waits for the stalled side turn to be asked to start and
 // answers its room id — the generated side id the opening contract names.
 func wantEntered(t *testing.T, turns *stalledAdmissionTurns) string {
@@ -312,30 +359,67 @@ func wantEntered(t *testing.T, turns *stalledAdmissionTurns) string {
 	}
 }
 
-// A second handoff while the first side is still opening is refused busy:
-// it spawns nothing, clears nothing, and the one attempt keeps running.
-func TestFirstSideAdmissionSecondHandoffStaysBusy(t *testing.T) {
-	for _, role := range enum.SideRoles() {
-		t.Run(role.String(), func(t *testing.T) {
-			app, _, turns, _, _ := setupAdmissionStall(t, &fakeSteers{})
-			sides := app.sides.(roomSidekicks)
-			sides.boxes.mailbox("c_self")
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			first := handoffAsync(ctx, app, role, admissionHandoffInput(role, true))
-			wantEntered(t, turns)
-			out, err := app.HandOff(ctx, "c_self", role, admissionHandoffInput(role, true), false)
-			ae := apperror.As(err)
-			if out != nil || err == nil || ae.StatusCode() != 409 || ae.Code() != "busy" {
-				t.Fatalf("second %s handoff while opening = %v, %v — want 409 busy", role, out, err)
+// A second handoff while the first side is still opening splits by role:
+// the critic reviews one brief at a time and stays refused busy, while the
+// sidekick folds — its brief joins the opening attempt's queue and the call
+// parks for the delivery instead of erroring or spawning a second room.
+func TestFirstSideAdmissionSecondHandoff(t *testing.T) {
+	t.Run("critic stays busy", func(t *testing.T) {
+		app, _, turns, _, _ := setupAdmissionStall(t, &fakeSteers{})
+		sides := app.sides.(roomSidekicks)
+		sides.boxes.mailbox("c_self")
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		first := handoffAsync(ctx, app, enum.RoomCritic, admissionHandoffInput(enum.RoomCritic, true))
+		wantEntered(t, turns)
+		out, err := app.HandOff(ctx, "c_self", enum.RoomCritic, admissionHandoffInput(enum.RoomCritic, true), false)
+		ae := apperror.As(err)
+		if out != nil || err == nil || ae.StatusCode() != 409 || ae.Code() != "busy" {
+			t.Fatalf("second critic handoff while opening = %v, %v — want 409 busy", out, err)
+		}
+		if ids := enteredIDs(turns); len(ids) != 0 {
+			t.Fatalf("the refused handoff started turns: %v", ids)
+		}
+		cancel()
+		<-first
+	})
+	t.Run("sidekick folds onto the opening", func(t *testing.T) {
+		app, _, turns, sides, _ := setupAdmissionStall(t, &fakeSteers{})
+		sides.boxes.mailbox("c_self")
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, true))
+		sideID := wantEntered(t, turns)
+		secondIn := prewaitHandoff(enum.RoomSidekick, "second brief while the first opens")
+		wait := true
+		secondIn.Wait = &wait
+		second := handoffAsync(ctx, app, enum.RoomSidekick, secondIn)
+		// The folded call parks: no answer yet, and no second room starts.
+		select {
+		case a := <-second:
+			t.Fatalf("folded handoff answered early: %v, %v", a.out, a.err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		if ids := enteredIDs(turns); len(ids) != 0 {
+			t.Fatalf("the folded handoff started turns: %v", ids)
+		}
+		// Admission lands: the queued brief goes through the ordinary
+		// update path into the same side — a real turn on the same room —
+		// and the call reports the delivery the path accepted.
+		turns.release()
+		wantRun(t, turns, sideID, "second brief while the first opens")
+		// Both calls finish their ordinary waits on the admitted side.
+		for _, ch := range []<-chan handoffAnswer{first, second} {
+			select {
+			case a := <-ch:
+				if a.err != nil {
+					t.Fatalf("parallel handoff = %v", a.err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("a parallel handoff never answered")
 			}
-			if ids := enteredIDs(turns); len(ids) != 0 {
-				t.Fatalf("the refused handoff started turns: %v", ids)
-			}
-			cancel()
-			<-first
-		})
-	}
+		}
+	})
 }
 
 // A timed-out or canceled handoff call leaves the opening attempt running:
@@ -705,5 +789,459 @@ func TestFirstSideAdmissionFusionChange(t *testing.T) {
 				t.Fatal("the new fusion's handoff never released on the steer")
 			}
 		})
+	}
+}
+
+// A steer into the lead's turn releases a folded handoff with the opening
+// contract inside the bound — and the queued brief still delivers on the
+// attempt's context after both calls have answered.
+func TestFirstSideAdmissionFoldedSteerReleasesBoth(t *testing.T) {
+	app, _, turns, sides, _ := setupAdmissionStall(t, &fakeSteers{})
+	sides.boxes.mailbox("c_self")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, true))
+	sideID := wantEntered(t, turns)
+	secondIn := prewaitHandoff(enum.RoomSidekick, "folded brief outlives its call")
+	wait := true
+	secondIn.Wait = &wait
+	second := handoffAsync(ctx, app, enum.RoomSidekick, secondIn)
+	time.Sleep(200 * time.Millisecond)
+
+	start := time.Now()
+	prewaitSteerInto(t, sides, prewaitSteer("req-fold-steer", "steer while both park"))
+	for i, ch := range []<-chan handoffAnswer{first, second} {
+		select {
+		case got := <-ch:
+			if got.err != nil {
+				t.Fatalf("call %d = %v", i, got.err)
+			}
+			if got.out["released"] != "new_input" || got.out["delivery"] != "opening" || got.out["status"] != "running" {
+				t.Fatalf("call %d = %v, want the opening release", i, got.out)
+			}
+			row, _ := got.out[enum.RoomSidekick.String()].(map[string]any)
+			if row["id"] != sideID {
+				t.Fatalf("call %d named side %v, want %s", i, row["id"], sideID)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("call %d did not release on the steer within 5s", i)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("the steer release took %v", elapsed)
+	}
+	// Both calls are done; the brief they carried still delivers.
+	turns.release()
+	wantRun(t, turns, sideID, "folded brief outlives its call")
+}
+
+// A folded handoff whose tool call is canceled still delivers its brief:
+// the attempt's context, not the call's, carries the queued work.
+func TestFirstSideAdmissionFoldedCallCancelKeepsDelivery(t *testing.T) {
+	app, _, turns, sides, _ := setupAdmissionStall(t, &fakeSteers{})
+	sides.boxes.mailbox("c_self")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, true))
+	sideID := wantEntered(t, turns)
+	callCtx, callCancel := context.WithCancel(context.Background())
+	secondIn := prewaitHandoff(enum.RoomSidekick, "brief survives its canceled call")
+	wait := true
+	secondIn.Wait = &wait
+	second := handoffAsync(callCtx, app, enum.RoomSidekick, secondIn)
+	time.Sleep(200 * time.Millisecond)
+	callCancel()
+	select {
+	case got := <-second:
+		if got.err == nil {
+			t.Fatalf("canceled folded call = %v, want an error", got.out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the canceled folded call never answered")
+	}
+	turns.release()
+	wantRun(t, turns, sideID, "brief survives its canceled call")
+	// The first call still collects the ordinary report.
+	select {
+	case got := <-first:
+		if got.err != nil {
+			t.Fatalf("first handoff = %v", got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first handoff never answered")
+	}
+}
+
+// Several folded handoffs queue in arrival order and deliver FIFO once
+// the first brief is admitted — no brief dropped, none duplicated. The
+// steer path carries the ordering assertion: the shared fake queue cannot
+// drain a depth behind a running turn, while updateSide's steer branch
+// records every accepted brief in order.
+func TestFirstSideAdmissionFoldedBriefsStayFIFO(t *testing.T) {
+	steers := &fakeSteers{taken: true}
+	app, _, turns, sides, _ := setupAdmissionStall(t, steers)
+	sides.boxes.mailbox("c_self")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, true))
+	wantEntered(t, turns)
+	var folded []<-chan handoffAnswer
+	for _, msg := range []string{"folded one", "folded two", "folded three"} {
+		in := prewaitHandoff(enum.RoomSidekick, msg)
+		wait := true
+		in.Wait = &wait
+		folded = append(folded, handoffAsync(ctx, app, enum.RoomSidekick, in))
+		// Parallel calls order by arrival at the side lock, not launch
+		// order: wait for each brief to land in the attempt's queue so the
+		// FIFO assertion below is deterministic.
+		wantQueuedBriefs(t, app, len(folded))
+	}
+	// Let every call reach its park before admission.
+	time.Sleep(300 * time.Millisecond)
+	turns.release()
+	// All three briefs reach the update path in enqueue order, each
+	// exactly once.
+	deadline := time.After(10 * time.Second)
+	for {
+		steers.mu.Lock()
+		n := len(steers.inputs)
+		steers.mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("update path took %d folded briefs, want 3", n)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	steers.mu.Lock()
+	var got []string
+	for _, in := range steers.inputs {
+		got = append(got, in.Text)
+	}
+	steers.mu.Unlock()
+	want := []string{"folded one", "folded two", "folded three"}
+	if len(got) != 3 {
+		t.Fatalf("update path took %v, want exactly the three briefs", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("folded delivery order = %v, want %v", got, want)
+		}
+	}
+	// The calls now wait on reports that a steer releases.
+	prewaitSteerInto(t, sides, prewaitSteer("req-fifo-done", "release the folded waits"))
+	for _, ch := range append([]<-chan handoffAnswer{first}, folded...) {
+		select {
+		case a := <-ch:
+			if a.err != nil {
+				t.Fatalf("parallel handoff = %v", a.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a parallel handoff never answered")
+		}
+	}
+}
+
+// A delivery the ordinary path refuses is not swallowed: the lead's
+// completion sink hears it once under the brief's own occurrence, and the
+// parked call returns the error.
+func TestFirstSideAdmissionFoldedDeliveryFailureCompletion(t *testing.T) {
+	app, _, turns, sides, _ := setupAdmissionStall(t, &fakeSteers{})
+	sides.boxes.mailbox("c_self")
+	queue := app.queue.(*fakeQueue)
+	rec := &completionCapture{}
+	var reads [][]dservice.Completion
+	var readMu sync.Mutex
+	app.UseSideCompletions(rec.sink, func(_ string, cs []dservice.Completion) {
+		readMu.Lock()
+		reads = append(reads, cs)
+		readMu.Unlock()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, true))
+	sideID := wantEntered(t, turns)
+	secondIn := prewaitHandoff(enum.RoomSidekick, "brief the queue refuses")
+	wait := true
+	secondIn.Wait = &wait
+	second := handoffAsync(ctx, app, enum.RoomSidekick, secondIn)
+	time.Sleep(200 * time.Millisecond)
+	queue.mu.Lock()
+	queue.full = true
+	queue.mu.Unlock()
+	turns.release()
+
+	select {
+	case got := <-second:
+		if got.err == nil {
+			t.Fatalf("refused folded delivery = %v, want the error", got.out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the refused folded call never answered")
+	}
+	got := rec.wait(t, 1)
+	c := got[0].c
+	if c.Status != "failed" || c.ID != sideID || c.Occurrence != "delivery:"+sideID+":1" {
+		t.Fatalf("delivery failure completion = %+v, want delivery:%s:1 failed", c, sideID)
+	}
+	// The live caller marked its own report read.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		readMu.Lock()
+		n := len(reads)
+		readMu.Unlock()
+		if n > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	readMu.Lock()
+	defer readMu.Unlock()
+	found := false
+	for _, cs := range reads {
+		for _, rc := range cs {
+			if rc.Occurrence == "delivery:"+sideID+":1" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("completion reads = %v, want delivery:%s:1 acknowledged", reads, sideID)
+	}
+	select {
+	case got := <-first:
+		if got.err != nil {
+			t.Fatalf("first handoff = %v", got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first handoff never answered")
+	}
+}
+
+// The owner's stop of the lead cancels the attempt's context: queued
+// briefs fail with their callers and nothing is delivered afterwards.
+func TestFirstSideAdmissionFoldedOwnerStop(t *testing.T) {
+	app, _, turns, sides, _ := setupAdmissionStall(t, &fakeSteers{})
+	sides.boxes.mailbox("c_self")
+	rec := &completionCapture{}
+	app.UseSideCompletions(rec.sink, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, true))
+	wantEntered(t, turns)
+	secondIn := prewaitHandoff(enum.RoomSidekick, "brief the stop must kill")
+	wait := true
+	secondIn.Wait = &wait
+	second := handoffAsync(ctx, app, enum.RoomSidekick, secondIn)
+	time.Sleep(200 * time.Millisecond)
+	app.TurnEnded("c_self", dservice.ErrInterruptedByUser)
+	for i, ch := range []<-chan handoffAnswer{first, second} {
+		select {
+		case got := <-ch:
+			if got.err == nil {
+				t.Fatalf("call %d on a stopped opening = %v, want an error", i, got.out)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("call %d never answered the owner stop", i)
+		}
+	}
+	// Even with the stall lifted, no brief may be delivered now.
+	turns.release()
+	time.Sleep(400 * time.Millisecond)
+	for {
+		select {
+		case r := <-turns.runs:
+			if r.text == "brief the stop must kill" {
+				t.Fatal("a brief delivered after the owner's stop")
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	rec.mu.Lock()
+	n := len(rec.got)
+	rec.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("an owner stop woke the lead with %d completions", n)
+	}
+}
+
+// A startup failure fails the queued briefs with their callers: the same
+// error the first call heard, delivered once through the opening
+// completion — never a silent drop.
+func TestFirstSideAdmissionFoldedAdmissionFailure(t *testing.T) {
+	app, _, turns, sides, _ := setupAdmissionStall(t, &fakeSteers{})
+	sides.boxes.mailbox("c_self")
+	rec := &completionCapture{}
+	app.UseSideCompletions(rec.sink, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, true))
+	sideID := wantEntered(t, turns)
+	secondIn := prewaitHandoff(enum.RoomSidekick, "brief behind a dead opening")
+	wait := true
+	secondIn.Wait = &wait
+	second := handoffAsync(ctx, app, enum.RoomSidekick, secondIn)
+	time.Sleep(200 * time.Millisecond)
+	turns.fakeTurns.fail = errors.New("provider refused the first turn")
+	turns.release()
+
+	for i, ch := range []<-chan handoffAnswer{first, second} {
+		select {
+		case got := <-ch:
+			if got.err == nil {
+				t.Fatalf("call %d on a failed opening = %v, want the failure", i, got.out)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("call %d never saw the startup failure", i)
+		}
+	}
+	got := rec.wait(t, 1)
+	if c := got[0].c; c.Occurrence != "opening:"+sideID || c.Status != "failed" {
+		t.Fatalf("failure completion = %+v, want opening:%s failed", c, sideID)
+	}
+	time.Sleep(300 * time.Millisecond)
+	for {
+		select {
+		case r := <-turns.runs:
+			if r.text == "brief behind a dead opening" {
+				t.Fatal("a brief delivered behind a failed opening")
+			}
+		default:
+			return
+		}
+	}
+}
+
+// wait:false takes the same fold: the call parks on its brief's delivery,
+// then answers running with the delivery the path actually accepted.
+func TestFirstSideAdmissionFoldedNonblocking(t *testing.T) {
+	app, _, turns, sides, _ := setupAdmissionStall(t, &fakeSteers{})
+	sides.boxes.mailbox("c_self")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, false))
+	sideID := wantEntered(t, turns)
+	secondIn := prewaitHandoff(enum.RoomSidekick, "nonblocking folded brief")
+	wait := false
+	secondIn.Wait = &wait
+	second := handoffAsync(ctx, app, enum.RoomSidekick, secondIn)
+	time.Sleep(200 * time.Millisecond)
+	turns.release()
+	wantRun(t, turns, sideID, "nonblocking folded brief")
+
+	select {
+	case got := <-second:
+		if got.err != nil {
+			t.Fatalf("nonblocking folded handoff = %v", got.err)
+		}
+		if got.out["status"] != "running" || got.out["released"] == "new_input" {
+			t.Fatalf("nonblocking folded handoff = %v, want a running answer", got.out)
+		}
+		if got.out["delivery"] != "turn" && got.out["delivery"] != "queued" && got.out["delivery"] != "update" {
+			t.Fatalf("nonblocking folded handoff delivery = %v, want the accepted dispatch", got.out["delivery"])
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the nonblocking folded call never answered")
+	}
+	select {
+	case got := <-first:
+		if got.err != nil {
+			t.Fatalf("first handoff = %v", got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first handoff never answered")
+	}
+}
+
+// A folded brief queued on the opening must reach the side before any
+// later ordinary handoff, whichever goroutine reaches the side lock
+// first: deliverOpening used to pop and deliver without lockSide, so an
+// ordinary handoff admitted inside the driver's tick window could
+// overtake it. Here the folded brief is accepted first, admission lands,
+// and the ordinary handoff arrives before the driver's next 100ms tick —
+// the side must still take the briefs in accepted order.
+func TestFirstSideAdmissionFoldedBriefBeatsLaterHandoff(t *testing.T) {
+	steers := &fakeSteers{taken: true}
+	app, _, turns, sides, _ := setupAdmissionStall(t, steers)
+	sides.boxes.mailbox("c_self")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// The side's first turn stays parked after writing its admission
+	// evidence: the room is busy, openingAdmitted sees the attempt
+	// admitted, and the delivery driver's next tick is the only thing
+	// between the folded brief and the update path.
+	hold := make(chan struct{})
+	turns.fakeTurns.gate = hold
+	defer close(hold)
+
+	first := handoffAsync(ctx, app, enum.RoomSidekick, admissionHandoffInput(enum.RoomSidekick, false))
+	sideID := wantEntered(t, turns)
+
+	// The folded second handoff queues on the still-pending attempt.
+	secondIn := prewaitHandoff(enum.RoomSidekick, "folded brief first")
+	wait := false
+	secondIn.Wait = &wait
+	second := handoffAsync(ctx, app, enum.RoomSidekick, secondIn)
+	wantQueuedBriefs(t, app, 1)
+
+	// Admission lands: the stalled wrapper releases, the first turn
+	// writes the room and its brief, then parks on the inner gate.
+	turns.release()
+	wantRun(t, turns, sideID, "first brief for the sidekick")
+
+	// The ordinary handoff arrives inside the driver's tick window —
+	// before its next admission check can drain the queue.
+	thirdIn := prewaitHandoff(enum.RoomSidekick, "ordinary brief later")
+	wait = false
+	thirdIn.Wait = &wait
+	third := handoffAsync(ctx, app, enum.RoomSidekick, thirdIn)
+
+	// Both briefs must reach the update path in accepted order, no
+	// matter which goroutine took the side lock first.
+	deadline := time.After(10 * time.Second)
+	for {
+		steers.mu.Lock()
+		n := len(steers.inputs)
+		steers.mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("update path took %d briefs, want 2", n)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	steers.mu.Lock()
+	var got []string
+	for _, in := range steers.inputs {
+		got = append(got, in.Text)
+	}
+	steers.mu.Unlock()
+	want := []string{"folded brief first", "ordinary brief later"}
+	if len(got) != len(want) {
+		t.Fatalf("update path took %v, want exactly %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("brief delivery order = %v, want %v", got, want)
+		}
+	}
+
+	// Every call answers its nonblocking result once its brief landed.
+	for i, ch := range []<-chan handoffAnswer{first, second, third} {
+		select {
+		case a := <-ch:
+			if a.err != nil {
+				t.Fatalf("call %d = %v", i, a.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("call %d never answered", i)
+		}
 	}
 }

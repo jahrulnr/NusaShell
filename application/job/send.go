@@ -332,6 +332,10 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		d.Turns.BeginTurn(convID)
 		defer d.Turns.EndTurn(convID)
 	}
+	// The turn's completion spend is bounded by what was pending when the
+	// job began — a finish landing during preflight waits for the wake or
+	// an owner carrier, never for a call that can still fail.
+	ctx = d.withCompletionStart(ctx, convID)
 	// Every turn origin signals the room's previous page watcher before
 	// anything else runs — a turn that will not watch still tells the
 	// last one to stop at its next pass. Work the old watch already has
@@ -427,8 +431,10 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// wake gate reads it, and an unrecorded 4xx/5xx would let a wake
 		// spend a turn nobody asked for. An outcome the turn itself
 		// settled disarms it; promptBlocked covers a message the owner's
-		// hooks deliberately refused.
-		accepted := j.InputID != "" || j.Opts.AcceptedRecord != nil
+		// hooks deliberately refused. A completion wake is an accepted
+		// attempted turn without a user acceptance id: its preflight
+		// refusal must hold the room the same way.
+		accepted := j.InputID != "" || j.Opts.AcceptedRecord != nil || j.Opts.Origin.Kind == enum.TurnOriginCompletion
 		promptBlocked := false
 		if !fresh && accepted {
 			before := outcomeOf(conv)

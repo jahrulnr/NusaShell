@@ -358,6 +358,11 @@ type messageRecord struct {
 	// reads, never content. Absent on every other message and on records
 	// written before the field existed.
 	CompletionReceipts []valueobject.CompletionReceipt `json:"completionReceipts,omitempty"`
+	// CompletionOnly marks a reminder line whose whole content is the
+	// completions record — the occurrences it committed already reached the
+	// model, so a resumed prompt does not resend it. Absent on every other
+	// message and on records written before the field existed.
+	CompletionOnly bool `json:"completionOnly,omitempty"`
 	// Steer marks a line a running turn folded from its steering mailbox.
 	// Absent on every other message, and on records written before the field
 	// existed — those render as ordinary messages, which is what the server
@@ -538,6 +543,7 @@ func encodeMessage(m entity.Message) messageRecord {
 		OptionalContent:  m.OptionalContent(),
 	}
 	r.CompletionReceipts = m.CompletionReceipts()
+	r.CompletionOnly = m.CompletionOnly()
 	if a := m.Author(); !a.IsZero() {
 		r.Author = &authorRecord{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID}
 	}
@@ -657,6 +663,7 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 	}
 	m.SetSteer(r.Steer)
 	m.SetCompletionReceipts(r.CompletionReceipts)
+	m.SetCompletionOnly(r.CompletionOnly)
 	if a := r.Author; a != nil {
 		m.SetAuthor(valueobject.Author{AgentID: a.AgentID, ProviderID: a.ProviderID, ModelID: a.ModelID})
 	}

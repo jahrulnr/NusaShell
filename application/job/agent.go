@@ -671,13 +671,20 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		prevInterruption, prevInterrupted := conv.Interruption()
 		prevHold, held := CurrentAgentHold(convID)
 		if completionSnapshot == nil && !follow && d.Completions != nil {
-			// The turn-start snapshot: taken the moment before the first
-			// prompt stores running, so a completion landing inside the
-			// running window is never this turn's to spend.
-			pending := d.Completions.PendingCompletions(convID)
-			completionSnapshot = make(map[string]bool, len(pending))
-			for _, c := range pending {
-				completionSnapshot[c.Key()] = true
+			// The job's start capture bounds what this turn may spend: a
+			// finish that landed during preflight is not in it. Callers
+			// that never passed the gate keep the live read.
+			if start, ok := completionStart(ctx); ok {
+				completionSnapshot = start
+			} else {
+				// The turn-start snapshot: taken the moment before the first
+				// prompt stores running, so a completion landing inside the
+				// running window is never this turn's to spend.
+				pending := d.Completions.PendingCompletions(convID)
+				completionSnapshot = make(map[string]bool, len(pending))
+				for _, c := range pending {
+					completionSnapshot[c.Key()] = true
+				}
 			}
 		}
 		// Each prompt — a follow-up for steering included — is a turn the
@@ -888,6 +895,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 			user.SetUserType(enum.LLMUserTypeHarness)
 			user.SetCompletionReceipts(completionReceipts(renderedCompletions))
+			user.SetCompletionOnly(true)
 			if _, perr := d.Convs.AppendMessage(context.WithoutCancel(ctx), convID, user); perr != nil {
 				return perr
 			}
@@ -908,6 +916,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 			user.SetUserType(enum.LLMUserTypeHarness)
 			user.SetCompletionReceipts(completionReceipts(snap.completions))
+			user.SetCompletionOnly(true)
 			if _, perr := d.Convs.AppendMessage(context.WithoutCancel(ctx), convID, user); perr != nil {
 				return perr
 			}
@@ -1462,11 +1471,14 @@ func assistantSince(conv *aggregate.Conversation, before int) bool {
 // restart is interrupted. Any other error is failed. A prompt that
 // returned is completed, unless the reply it kept was itself cut short.
 func turnTerminal(err error, conv *aggregate.Conversation, before int) string {
-	if interruptedTurn(err) || assistantInterrupted(conv, before) {
+	if interruptedTurn(err) {
 		return "interrupted"
 	}
 	if err != nil {
 		return "failed"
+	}
+	if assistantInterrupted(conv, before) {
+		return "interrupted"
 	}
 	return "completed"
 }

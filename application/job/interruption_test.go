@@ -71,6 +71,62 @@ func TestInterruptCauseNoAnswerFromReplyContract(t *testing.T) {
 	}
 }
 
+// turnTerminal precedence: a real error decides failed before any partial
+// assistant transcript can claim interrupted; only a clean return lets an
+// interrupted reply speak, and only a stop/restart/cancel interrupts an
+// errored turn outright.
+func TestTurnTerminalPrecedence(t *testing.T) {
+	interruptedAssistant := func(t *testing.T) *aggregate.Conversation {
+		t.Helper()
+		conv, err := aggregate.NewConversation("room")
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := entity.NewMessage(enum.RoleAssistant, "partial answer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg.SetFinishReason(enum.FinishReasonInterrupted)
+		conv.Append(msg)
+		return conv
+	}
+	completeAssistant := func(t *testing.T) *aggregate.Conversation {
+		t.Helper()
+		conv, err := aggregate.NewConversation("room")
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := entity.NewMessage(enum.RoleAssistant, "full answer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg.SetFinishReason(enum.FinishReasonStop)
+		conv.Append(msg)
+		return conv
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		conv func(t *testing.T) *aggregate.Conversation
+		want string
+	}{
+		{"non-upstream 502 with interrupted reply", apperror.New(502, "upstream died", errors.New("boom")), interruptedAssistant, "failed"},
+		{"upstream 408 with interrupted reply", apperror.FromStatus(408, "provider request timed out", context.DeadlineExceeded), interruptedAssistant, "failed"},
+		{"owner stop with interrupted reply", dservice.ErrInterruptedByUser, interruptedAssistant, "interrupted"},
+		{"context cancel with interrupted reply", context.Canceled, interruptedAssistant, "interrupted"},
+		{"clean return with interrupted reply", nil, interruptedAssistant, "interrupted"},
+		{"clean return with complete reply", nil, completeAssistant, "completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv := tc.conv(t)
+			if got := turnTerminal(tc.err, conv, 0); got != tc.want {
+				t.Fatalf("turnTerminal = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestUpstream408IsFailedRatherThanInterrupted(t *testing.T) {
 	err := apperror.FromStatus(408, "provider request timed out", context.DeadlineExceeded)
 	if interruptedTurn(err) {

@@ -318,12 +318,16 @@ func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conv
 }
 
 func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error {
-	// Hook reminders stored after the owner's message are not the message:
-	// the trailing harness reminders are skipped to find it, and those lines
-	// are sent again after it (ADR-0023 §8).
+	// Hook reminders stored after the owner's message are not the message,
+	// and neither is the interrupted assistant output a failed attempt
+	// left — a steer fold or a partial reply. Both are skipped to find
+	// the line this resume re-answers; the reminders are sent again after
+	// it (ADR-0023 §8). A completed answer is not skipped: its turn
+	// already replied, and there is nothing to retry.
 	msgs := conv.Messages()
 	idx := len(msgs) - 1
-	for idx >= 0 && msgs[idx].Role() == enum.RoleUser && msgs[idx].Reminder() {
+	for idx >= 0 && ((msgs[idx].Role() == enum.RoleUser && msgs[idx].Reminder()) ||
+		(msgs[idx].Role() == enum.RoleAssistant && msgs[idx].FinishReason() == enum.FinishReasonInterrupted)) {
 		idx--
 	}
 	if idx < 0 {
@@ -335,7 +339,9 @@ func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.
 	}
 	var again []entity.Message
 	for _, m := range msgs[idx+1:] {
-		if m.Role() == enum.RoleUser && m.Reminder() {
+		// A completion-only reminder already delivered its occurrences —
+		// the receipt is the proof — so Resume does not send it again.
+		if m.Role() == enum.RoleUser && m.Reminder() && !(m.CompletionOnly() && len(m.CompletionReceipts()) > 0) {
 			again = append(again, m)
 		}
 	}

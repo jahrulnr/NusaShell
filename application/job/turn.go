@@ -306,8 +306,15 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	ownerTurn := ownerCarrierFrom(ctx) && !confined
 	completionSnapshot := map[string]bool{}
 	if d.Completions != nil && (!conv.CompletionHeld() || ownerTurn) {
-		for _, c := range d.Completions.PendingCompletions(convID) {
-			completionSnapshot[c.Key()] = true
+		// The job's start capture bounds what this turn may spend: a finish
+		// that landed during preflight is not in it. Callers that never
+		// passed the gate — internal or direct runs — keep the live read.
+		if start, ok := completionStart(ctx); ok {
+			completionSnapshot = start
+		} else {
+			for _, c := range d.Completions.PendingCompletions(convID) {
+				completionSnapshot[c.Key()] = true
+			}
 		}
 	}
 	if err := d.startOutcome(ctx, conv); err != nil {
