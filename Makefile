@@ -16,8 +16,16 @@ build-windows:
 serve: build
 	./bin/nusashell serve
 
+# On Windows the installed service runs the GUI launcher nusashellw.exe,
+# which `serve install` requires beside the CLI — only build-windows makes
+# both, and the binary carries .exe.
+ifeq ($(OS),Windows_NT)
+install: build-windows
+	./bin/nusashell.exe serve install
+else
 install: build
 	./bin/nusashell serve install
+endif
 
 test: build
 	go fix ./...
