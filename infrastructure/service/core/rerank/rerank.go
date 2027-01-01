@@ -28,6 +28,13 @@ func (s *Service) Rerank(ctx context.Context, prov *aggregate.Provider, key stri
 	if family != enum.APIOpenAI {
 		return nil, apperror.New(400, "this provider's API has no rerank surface — the rerank role needs an OpenAI-compatible provider", nil)
 	}
+	return coremedia.Shorten(ctx, documents, func(documents []string) ([]float64, error) {
+		return s.rest(ctx, prov, key, model, family, query, documents)
+	})
+}
+
+// rest sends one question with its texts to the /rerank surface.
+func (s *Service) rest(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, family enum.APIFamily, query string, documents []string) ([]float64, error) {
 	body, err := coremedia.JSON(struct {
 		Model     string   `json:"model"`
 		Query     string   `json:"query"`

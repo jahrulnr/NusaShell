@@ -232,8 +232,11 @@ type providerDTO struct {
 	// Connection is the server's classification: oauth when NusaShell has
 	// a sign-in for this provider, api_key otherwise. The web tabs filter
 	// on it; never derive it on the client.
-	Connection string     `json:"connection"`
-	Models     []modelDTO `json:"models"`
+	Connection string `json:"connection"`
+	// Managed marks the provider NusaShell runs itself, the local models.
+	// Its address, key, and model list cannot be edited here. Read-only.
+	Managed bool       `json:"managed"`
+	Models  []modelDTO `json:"models"`
 	// BalanceThresholds is the owner's warn/bad balance levels — omitted
 	// when unset, like every other absent-when-empty projection.
 	BalanceThresholds *balanceThresholdsDTO `json:"balanceThresholds,omitempty"`
@@ -317,6 +320,7 @@ func toProvider(i appprovider.ProviderInfo) providerDTO {
 		SignInSupported:    i.SignInSupported,
 		KeySignInSupported: i.KeySignInSupported,
 		Connection:         string(i.Connection),
+		Managed:            appprovider.Managed(i.ID),
 		Models:             make([]modelDTO, 0, len(i.Models)),
 	}
 	if !i.BalanceThresholds.Unset() {

@@ -36,6 +36,25 @@ export const keyLooksLike = (name) => `This looks like ${/^[AEIOU]/.test(name) ?
 export const OLLAMA_HINT = 'No key needed. Start Ollama on this computer first.';
 export const KEY_BUSY = 'Loading its models…';
 
+// Local: models on this computer, through llama.cpp.
+export const LOCAL_LABEL = 'Run on this computer';
+export const LOCAL_NAME = 'Local models';
+export const LOCAL_NOTE = 'Free, no account, and what they read stays here';
+export const LOCAL_START = 'Set up';
+export const LOCAL_CONTINUE = 'Continue';
+export const LOCAL_TITLE = 'Run models on this computer';
+export const LOCAL_SUB = 'Choose what to install. llama.cpp, the program that runs them, comes along.';
+export const LOCAL_CHAT_LABEL = 'To chat with';
+export const LOCAL_CHAT_NONE = 'No local chat model';
+export const LOCAL_CHAT_NONE_NOTE = 'Connect an agent, an account, or a key for chat in the next step';
+export const LOCAL_HELPERS_LABEL = 'Helpers';
+export const LOCAL_HELPERS_SUB = 'Small models for the jobs around a chat. They work beside any chat model.';
+export const LOCAL_PROGRESS_TITLE = 'Installing';
+export const LOCAL_PROGRESS_SUB = 'You can leave this page. The downloads go on, and continue where they stopped.';
+export const LOCAL_READY_TITLE = 'Ready on this computer';
+export const LOCAL_READY_SUB = 'Everything you chose is installed.';
+export const LOCAL_HELPERS_READY = 'Your local helpers are ready. Choose who you chat with.';
+
 // The device-code panel (ChatGPT plan).
 export const codeTitle = (name) => `Sign in to ${name}`;
 export const CODE_SUB = 'Open the page, enter this code, and come back here.';

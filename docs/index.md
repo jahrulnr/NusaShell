@@ -15,13 +15,14 @@ A one-minute tour recorded in the WebUI. Every turn in it is a real run: the mod
 Follow these short tutorials in order. You will install NusaShell, connect one runtime, and send your first message.
 
 1. [Install and open NusaShell](tutorials/first-run.md)
-2. [Connect an API model](tutorials/connect-a-model.md) or [use an ACP agent](tutorials/use-an-agent.md)
+2. [Connect an API model](tutorials/connect-a-model.md), [use an ACP agent](tutorials/use-an-agent.md), or [run a model on this computer](tutorials/local-models.md)
 3. [Start a conversation and choose its runtime](tutorials/connect-a-model.md#choose-a-model)
 
 ## Then make it yours
 
 - Keep related conversations and working folders together with [projects](tutorials/projects-and-folders.md).
 - Let a lead model plan and review while a sidekick does the work, in a [fusion](tutorials/fusions.md).
+- Run models on your own computer with [llama.cpp](tutorials/local-models.md).
 - Generate media directly in a [studio room](tutorials/studio.md).
 - Continue work from [WhatsApp or Telegram](tutorials/chat-channels.md).
 - Let any thread find and summarise your [email](tutorials/email.md).

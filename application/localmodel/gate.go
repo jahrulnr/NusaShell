@@ -80,7 +80,12 @@ type Gate struct {
 	projects drepo.Project
 	rooms    RoomProject
 	forward  dservice.ModelForwarding
+	ready    func(ctx context.Context, provider string) error
 }
+
+// UseReady asks fn before every admitted model call whether the server
+// behind the provider can take it. It is set once, before the first call.
+func (g *Gate) UseReady(fn func(ctx context.Context, provider string) error) { g.ready = fn }
 
 // New wires the gate. forward may be nil only when no local-only project
 // can exist; a nil probe refuses every would-be-admitted model as

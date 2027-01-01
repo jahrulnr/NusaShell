@@ -15,6 +15,7 @@ const MODEL_TABS = { text: 'Text', image: 'Image', video: 'Video', audio: 'Audio
 const PAGE_WORDS = {
   providers: 'api key endpoint base url openrouter openai anthropic gemini ollama connect',
   models: 'default model voice embedding',
+  llama: 'local offline gguf hugging face ollama gpu vulkan cuda download model llm',
   fusions: 'pair lead sidekick',
   tools: 'mcp server browser chrome',
   web: 'search engine internet brave',
@@ -49,6 +50,16 @@ const SETTINGS = [
   ] },
   { page: 'providers', tab: 'OAuth', href: '#/settings/oauth', items: [{ title: 'OAuth', wholeTab: true, words: 'sign in account chatgpt plan subscription' }] },
   { page: 'providers', tab: 'ACP agents', href: '#/settings/agents', items: [{ title: 'ACP agents', wholeTab: true, words: 'claude codex gemini cli agent' }] },
+  ...[['embedding', 'Embedding', 'meaning vector'], ['rerank', 'Rerank', 'relevance order'], ['decision', 'Decision', 'guard judge'],
+    ['tts', 'Text to speech', 'voice read aloud kokoro'], ['stt', 'Speech to text', 'voice transcribe'], ['llm', 'Chat', 'llm text']]
+    .map(([id, title, words]) => ({ page: 'llama', tab: title, href: '#/settings/llama/' + id, items: [{ title, wholeTab: true, words: 'local model ' + words }] })),
+  { page: 'llama', tab: 'Runtime', href: '#/settings/llama/runtime', items: [
+    { title: 'Version', words: 'llama.cpp update install release rollback' },
+    { title: 'Build from git', words: 'source compile branch commit' },
+    { title: 'Run local models', words: 'llama-server off stop' },
+    { title: 'Unload a model when unused for', words: 'idle memory ram vram sleep' },
+    { title: 'Models in memory at once', words: 'ram vram limit' },
+  ] },
   { page: 'tools', tab: 'MCP servers', href: '#/settings/tools', items: [{ title: 'MCP servers', wholeTab: true, words: 'add tool server connector' }] },
   { page: 'tools', tab: 'Browser', href: '#/settings/browser', items: [
     { title: 'Browser', words: 'chrome chromium path' },

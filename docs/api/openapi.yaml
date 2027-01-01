@@ -154,6 +154,8 @@ tags:
     description: Media the owner calls directly, starting with speech to text.
   - name: enhance
     description: Rewriting one of the owner's instruction texts with the utility model.
+  - name: llama
+    description: Models that run on this computer through llama.cpp.
   - name: hooks
     description: The owner's lifecycle hooks - the commands NusaShell runs at fixed points of a turn (ADR-0023).
 
@@ -10513,6 +10515,386 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/llama:
+    get:
+      operationId: getLlama
+      tags: [llama]
+      summary: Local models
+      description: |
+        The computer, llama.cpp and its server, the installed models, the
+        suggested ones, and running work. It asks nothing of the internet.
+      responses:
+        "200":
+          description: The local models.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LlamaStatus" }
+
+  /api/llama/latest:
+    get:
+      operationId: getLlamaLatest
+      tags: [llama]
+      summary: The published llama.cpp
+      description: |
+        Asks GitHub, at most every few hours unless `refresh=true`.
+      parameters:
+        - { name: refresh, in: query, required: false, schema: { type: boolean }, description: "Ask again now." }
+      responses:
+        "200":
+          description: The published version.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LlamaRelease" }
+
+  /api/llama/toolchain:
+    get:
+      operationId: getLlamaToolchain
+      tags: [llama]
+      summary: Whether llama.cpp can be built here
+      description: |
+        Looks for the tools a build needs. Nothing is installed.
+      responses:
+        "200":
+          description: What is there and what is missing.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready, found, missing]
+                properties:
+                  ready: { type: boolean }
+                  found: { type: array, items: { type: string } }
+                  missing:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, hint]
+                      properties:
+                        name: { type: string }
+                        hint: { type: string, description: How to get it. }
+
+  /api/llama/neighbours:
+    get:
+      operationId: getLlamaNeighbours
+      tags: [llama]
+      summary: llama.cpp servers somebody else runs here
+      description: |
+        Asks the usual ports of this computer. A server already stored as a
+        provider is left out.
+      responses:
+        "200":
+          description: The servers found.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [endpoint, models]
+                      properties:
+                        endpoint: { type: string, format: uri }
+                        models: { type: integer }
+
+  /api/llama/log:
+    get:
+      operationId: getLlamaLog
+      tags: [llama]
+      summary: The end of the server's own output
+      description: |
+        Empty while it never ran.
+      responses:
+        "200":
+          description: The log.
+          content:
+            application/json:
+              schema: { type: object, required: [log], properties: { log: { type: string } } }
+
+  /api/llama/runtime/install:
+    post:
+      operationId: installLlama
+      tags: [llama]
+      summary: Install or update llama.cpp
+      description: |
+        Downloads an official build, checks it against its checksum, and starts
+        it once before it is used. When the server does not come up with it, the
+        version before is back in use. Progress arrives as `llama.update` frames.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                build: { type: string, description: "A build id from `runtime.builds`; empty takes the one that suits the computer." }
+                tag: { type: string, description: "A release such as `b13865`; empty takes the published one." }
+      responses:
+        "202":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LlamaJob" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/runtime/build:
+    post:
+      operationId: buildLlama
+      tags: [llama]
+      summary: Build llama.cpp from git
+      description: |
+        Builds a branch, tag, full commit, or `pull/<n>/head` of the llama.cpp
+        repository with the tools that are installed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref]
+              properties:
+                ref: { type: string }
+                build: { type: string }
+      responses:
+        "202":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LlamaJob" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/runtime/restart:
+    post:
+      operationId: restartLlama
+      tags: [llama]
+      summary: Restart the server
+      description: |
+        Models load again with their next call.
+      responses:
+        "204": { description: Done. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/runtime/versions/{id}/use:
+    post:
+      operationId: useLlamaVersion
+      tags: [llama]
+      summary: Switch to an installed version
+      description: |
+        Restarts the server with it.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Done. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/runtime/versions/{id}:
+    delete:
+      operationId: removeLlamaVersion
+      tags: [llama]
+      summary: Remove an installed version
+      description: |
+        Removing the last one stops the server and removes the provider. Models
+        and their roles stay.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Done. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/catalog:
+    get:
+      operationId: searchLlamaCatalog
+      tags: [llama]
+      summary: Search Hugging Face for GGUF models
+      description: |
+        One page of repositories for a kind of model.
+      parameters:
+        - { name: kind, in: query, required: true, schema: { type: string }, description: "The kind of model: `embedding`, `rerank`, `decision`, `tts`, `stt`, or `llm`." }
+        - { name: q, in: query, required: false, schema: { type: string }, description: "Words, `owner/name`, or the address of a model page." }
+        - { name: cursor, in: query, required: false, schema: { type: string }, description: "`next` of the page before." }
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/LlamaRepo" } }
+                  next: { type: string, description: Empty on the last page. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/llama/catalog/repo:
+    get:
+      operationId: getLlamaRepo
+      tags: [llama]
+      summary: What a repository offers
+      description: |
+        One repository with the versions that can be installed from it.
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string }, description: "`owner/name`." }
+        - { name: kind, in: query, required: false, schema: { type: string }, description: "The kind of model: `embedding`, `rerank`, `decision`, `tts`, `stt`, or `llm`." }
+      responses:
+        "200":
+          description: The repository.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/LlamaRepo"
+                  - type: object
+                    required: [variants]
+                    properties:
+                      variants:
+                        type: array
+                        items:
+                          type: object
+                          required: [quant, sizeBytes, files, fit, default, installedId]
+                          properties:
+                            quant: { type: string }
+                            sizeBytes: { type: integer, format: int64 }
+                            files: { type: integer }
+                            fit: { $ref: "#/components/schemas/LlamaFit" }
+                            default: { type: boolean, description: The one NusaShell would take here. }
+                            installedId: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/llama/models:
+    post:
+      operationId: installLlamaModel
+      tags: [llama]
+      summary: Install a model
+      description: |
+        From Hugging Face with `repo`, or a file already on the server's disk with
+        `path`. llama.cpp is installed first when it is missing. Answers `409`
+        `model_too_big` for a model the memory cannot hold until `force` is true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repo: { type: string }
+                quant: { type: string }
+                kind: { type: string }
+                path: { type: string, description: A GGUF file on the server. }
+                projector: { type: string, description: The file that lets a model read pictures or sound. }
+                use: { type: boolean, description: Give the model its role when nothing holds it. Never done for a chat model. }
+                force: { type: boolean }
+      responses:
+        "202":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LlamaJob" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/models/{id}:
+    patch:
+      operationId: setLlamaModelContext
+      tags: [llama]
+      summary: Set a model's context window
+      description: |
+        The model loads again with its next call.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [context]
+              properties:
+                context: { type: integer, minimum: 0, description: "Tokens; `0` is automatic." }
+      responses:
+        "204": { description: Done. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      operationId: removeLlamaModel
+      tags: [llama]
+      summary: Remove a model
+      description: |
+        Deletes its files; a file added by `path` stays where it is. A model that
+        holds a role answers `409` `model_in_use` with its `roles` until
+        `force=true`, which clears them.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, required: false, schema: { type: boolean }, description: "Remove it all the same." }
+      responses:
+        "204": { description: Done. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/models/{id}/resume:
+    post:
+      operationId: resumeLlamaModel
+      tags: [llama]
+      summary: Go on with a model
+      description: |
+        Continues a partial download, or checks a model with a problem again.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: use, in: query, required: false, schema: { type: boolean }, description: "Give it its role when nothing holds it." }
+      responses:
+        "202":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LlamaJob" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/models/{id}/unload:
+    post:
+      operationId: unloadLlamaModel
+      tags: [llama]
+      summary: Free a model's memory
+      description: |
+        It loads again with its next call.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Done. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/llama/jobs/{id}:
+    delete:
+      operationId: stopLlamaJob
+      tags: [llama]
+      summary: Stop a job
+      description: |
+        What a download already fetched is kept.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Done. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
 components:
   securitySchemes:
     cookieAuth:
@@ -11243,6 +11625,164 @@ components:
         text:
           type: string
           description: "The probe's answer — the permissions state once the screen answered, or the error that stopped it."
+    LlamaStatus:
+      type: object
+      required: [providerId, machine, runtime, models, picks, jobs]
+      properties:
+        providerId: { type: string, description: The provider the installed models are offered by. }
+        machine:
+          type: object
+          required: [os, arch, cpu, cores, memoryBytes, diskFreeBytes, gpus, graphics]
+          properties:
+            os: { type: string }
+            arch: { type: string }
+            cpu: { type: string }
+            cores: { type: integer }
+            memoryBytes: { type: integer, format: int64 }
+            diskFreeBytes: { type: integer, format: int64 }
+            gpus:
+              type: array
+              items:
+                type: object
+                required: [name, memoryBytes]
+                properties:
+                  name: { type: string }
+                  memoryBytes: { type: integer, format: int64 }
+            graphics: { type: boolean, description: A card fast enough to answer a chat is there. }
+        runtime:
+          type: object
+          required: [installed, versions, builds, buildReason, latest, updateAvailable, server, enabled, idleMinutes, maxLoaded, maxLoadedAuto]
+          properties:
+            installed: { type: boolean }
+            versions:
+              type: array
+              items:
+                type: object
+                required: [id, build, buildLabel, version, tag, commit, active, usable, reason, installedAt]
+                properties:
+                  id: { type: string }
+                  build: { type: string }
+                  buildLabel: { type: string }
+                  version: { type: string }
+                  tag: { type: string }
+                  commit: { type: string }
+                  active: { type: boolean }
+                  usable: { type: boolean }
+                  reason: { type: string, description: Why it does not start here. }
+                  installedAt: { type: [string, "null"], format: date-time }
+            builds:
+              type: array
+              items:
+                type: object
+                required: [id, label, recommended]
+                properties:
+                  id: { type: string }
+                  label: { type: string }
+                  recommended: { type: boolean }
+            buildReason: { type: string }
+            latest:
+              oneOf:
+                - type: "null"
+                - $ref: "#/components/schemas/LlamaRelease"
+            updateAvailable: { type: boolean }
+            server:
+              type: object
+              required: [state, port, reason]
+              properties:
+                state: { type: string, enum: ["off", starting, running, failed] }
+                port: { type: integer }
+                reason: { type: string }
+            enabled: { type: boolean }
+            idleMinutes: { type: integer }
+            maxLoaded: { type: integer }
+            maxLoadedAuto: { type: integer }
+        models:
+          type: array
+          items:
+            type: object
+            required: [id, kind, label, repo, path, licence, sizeBytes, haveBytes, state, problem, load, roles, context, contextSet, contextLimit, contextBytes, dimensions, images]
+            properties:
+              id: { type: string }
+              kind: { type: string, enum: [embedding, rerank, decision, tts, stt, llm] }
+              label: { type: string }
+              repo: { type: string }
+              path: { type: string, description: A file the owner keeps elsewhere. }
+              licence: { type: string }
+              sizeBytes: { type: integer, format: int64 }
+              haveBytes: { type: integer, format: int64 }
+              state: { type: string, enum: [ready, partial, problem] }
+              problem: { type: string }
+              load: { type: string, description: "`unloaded`, `loading`, `loaded`, `sleeping`, `failed`, or empty while the server is not running." }
+              roles: { type: array, items: { type: string } }
+              context: { type: integer }
+              contextSet: { type: integer, description: The owner's own figure; 0 is automatic. }
+              contextLimit: { type: integer }
+              contextBytes: { type: integer, format: int64 }
+              dimensions: { type: integer }
+              images: { type: boolean }
+        picks:
+          type: array
+          items:
+            type: object
+            required: [kind, repo, page, quant, label, sizeBytes, licence, languages, speaks, limit, fit, recommended, installedId]
+            properties:
+              kind: { type: string }
+              repo: { type: string }
+              page: { type: string, description: The model's own page on Hugging Face. }
+              quant: { type: string }
+              label: { type: string }
+              sizeBytes: { type: integer, format: int64 }
+              licence: { type: string }
+              languages: { type: string }
+              speaks: { type: string, description: The one language it was made for. }
+              limit: { type: string }
+              fit: { $ref: "#/components/schemas/LlamaFit" }
+              recommended: { type: boolean }
+              installedId: { type: string }
+        jobs: { type: array, items: { $ref: "#/components/schemas/LlamaJob" } }
+    LlamaFit:
+      type: object
+      description: How a model does on this computer, from its memory, processor, and graphics card. Never from what is free at the moment.
+      required: [level, reason]
+      properties:
+        level: { type: string, enum: [good, slow, tight, too_big, unknown] }
+        reason: { type: string }
+    LlamaRelease:
+      type: object
+      required: [version, tag]
+      properties:
+        version: { type: string }
+        tag: { type: string }
+        checkedAt: { type: string, format: date-time }
+    LlamaRepo:
+      type: object
+      required: [id, licence, nonCommercial, gated, downloads, likes, updatedAt, parameters, context, architecture]
+      properties:
+        id: { type: string }
+        licence: { type: string }
+        nonCommercial: { type: boolean }
+        gated: { type: boolean, description: It asks for an account on Hugging Face. }
+        downloads: { type: integer, format: int64 }
+        likes: { type: integer, format: int64 }
+        updatedAt: { type: string, format: date-time }
+        parameters: { type: integer, format: int64 }
+        context: { type: integer }
+        architecture: { type: string }
+    LlamaJob:
+      type: object
+      required: [id, kind, target, label, phase, done, total]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [runtime, source, model] }
+        target: { type: string, description: The model id or the build. }
+        label: { type: string }
+        phase: { type: string, enum: [queued, prepare, download, verify, extract, check, fetch, build, done, failed, stopped] }
+        done: { type: integer, format: int64 }
+        total: { type: integer, format: int64 }
+        message: { type: string }
+        code: { type: string }
+        error: { type: string }
+        log: { type: string, description: The end of a failed build's output. }
     ComputerStatus:
       type: object
       required: [platform, supported, pinnedVersion, installedVersion, updateAvailable, installing, enabled, pace, overlay, licence, runtime, readiness]
@@ -13382,7 +13922,7 @@ components:
 
     Provider:
       type: object
-      required: [id, name, style, endpoint, serviceLabel, service, credential, broken, stream, aggregator, signInSupported, keySignInSupported, connection, models]
+      required: [id, name, style, endpoint, serviceLabel, service, credential, broken, managed, stream, aggregator, signInSupported, keySignInSupported, connection, models]
       properties:
         id: { type: string, example: "openrouter" }
         name: { type: string, description: "Display name; may be empty." }
@@ -13407,6 +13947,9 @@ components:
           description: Whether the provider streams (SSE upstream — internal only; never leaks to this API's clients).
         aggregator:
           $ref: "#/components/schemas/Aggregator"
+        managed:
+          type: boolean
+          description: True for the provider NusaShell keeps for local models. Its endpoint, key, and models follow llama.cpp and it cannot be deleted by itself.
         signInSupported:
           type: boolean
           description: True when the server can sign this provider in with an account.
@@ -13427,7 +13970,7 @@ components:
 
     ProviderWriteResult:
       type: object
-      required: [id, name, style, endpoint, serviceLabel, service, credential, broken, stream, aggregator, signInSupported, keySignInSupported, connection, models, added, removed]
+      required: [id, name, style, endpoint, serviceLabel, service, credential, broken, managed, stream, aggregator, signInSupported, keySignInSupported, connection, models, added, removed]
       description: |
         The provider projection plus the import outcome of the write that
         produced it — the response shape of `PUT /api/providers/{id}` and
@@ -13456,6 +13999,9 @@ components:
           description: Whether the provider streams (SSE upstream — internal only; never leaks to this API's clients).
         aggregator:
           $ref: "#/components/schemas/Aggregator"
+        managed:
+          type: boolean
+          description: True for the provider NusaShell keeps for local models. Its endpoint, key, and models follow llama.cpp and it cannot be deleted by itself.
         signInSupported:
           type: boolean
           description: True when the server can sign this provider in with an account.
