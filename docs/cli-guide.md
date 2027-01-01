@@ -108,14 +108,16 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 ```
 
 On Linux, `install.sh` also checks for the system packages some features call:
-`git` (projects and plugins), `unzip` (installing Kiro CLI), and `ffmpeg`
-(offline voice input). When one is missing it lists them and asks whether to
+`git` (projects and plugins), `unzip` (installing Kiro CLI), `jq` (agents
+reading JSON files), and `ffmpeg` (offline voice input). When one is missing it lists them and asks whether to
 install them; Enter means yes. Run as root, it installs them without asking.
 Without a terminal or `sudo` it prints the command instead. The distribution in
 `/etc/os-release` picks the package manager: apt-get, dnf, yum, pacman, apk, or
 zypper. Core is installed first and stays installed whatever happens here.
 The NusaShell Desktop `.deb` declares the same packages, plus `curl` and
 `ca-certificates`, and recommends `ffmpeg` for offline voice input.
+On Windows and macOS only `jq` is offered, through `winget` or Homebrew when
+the machine has it and a terminal can answer; nothing depends on `jq`.
 
 In Git Bash on Windows, `install.sh` hands over to `install.ps1` and accepts `--no-service`, `--no-migrate`, `--desktop`, and `--no-desktop`.
 
