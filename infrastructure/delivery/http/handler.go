@@ -48,6 +48,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	httpleaderboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/leaderboard"
 	httplifecyclehooks "github.com/jahrulnr/nusashell/infrastructure/delivery/http/lifecyclehooks"
+	httpllama "github.com/jahrulnr/nusashell/infrastructure/delivery/http/llama"
 	httpmcp "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcp"
 	httpmcpserver "github.com/jahrulnr/nusashell/infrastructure/delivery/http/mcpserver"
 	httpmedia "github.com/jahrulnr/nusashell/infrastructure/delivery/http/media"
@@ -118,6 +119,9 @@ type Deps struct {
 	// Computer serves the computer-use install/status surface; nil
 	// leaves the routes unregistered.
 	Computer computer.Service
+	// Llama serves the local models: llama.cpp, its model files, and the
+	// Hugging Face catalog; nil leaves the routes off.
+	Llama httpllama.Service
 	// Channels serves chat channels; nil leaves the routes unregistered.
 	Channels channel.Service
 	// Automations manages scheduled prompts; nil leaves the routes
@@ -315,6 +319,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httpmedia.Register(api, d.Media)
 	httpmedia.RegisterOffline(api, d.Offline)
 	computer.Register(api, d.Computer)
+	httpllama.Register(api, d.Llama)
 	channel.Register(api, d.Channels)
 	automation.Register(api, d.Automations)
 	hook.Register(api, d.Hooks)
