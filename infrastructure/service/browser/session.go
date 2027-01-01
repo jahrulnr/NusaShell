@@ -1521,8 +1521,11 @@ func (s *Session) startCast() {
 		}()
 		// Screencast frames are one pixel per CSS px, too coarse for a page
 		// zoomed in: there a frame only says the page changed, and the
-		// picture is a screenshot. Taking one may bring the same frame again.
-		var last []byte
+		// picture is a screenshot. Taking one may bring the same frame again,
+		// or one whose text is drawn a little differently; that one costs
+		// another screenshot, but the picture viewers already have is not
+		// sent twice.
+		var last, shown []byte
 		for ev, err := range frames {
 			if err != nil || ctx.Err() != nil {
 				return
@@ -1541,7 +1544,13 @@ func (s *Session) startCast() {
 						last = nil // the next frame tries again
 					}
 					picture = shot
+					if bytes.Equal(shot, shown) {
+						picture = nil
+					}
+					shown = shot
 				}
+			} else {
+				shown = nil
 			}
 			_, _ = chromedp.Call(ctx, page.ScreencastFrameAck, page.ScreencastFrameAckParams{SessionID: ev.SessionID})
 			if picture != nil {
