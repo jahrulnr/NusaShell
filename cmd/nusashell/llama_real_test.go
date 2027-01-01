@@ -109,7 +109,7 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 	t.Cleanup(app.Shutdown)
 
 	// A finished job leaves the list; a failed one stays there.
-	wait := func(j appllama.Job) {
+	wait := func(t *testing.T, j appllama.Job) {
 		t.Helper()
 		for {
 			st, err := app.Status(ctx)
@@ -129,28 +129,28 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 			time.Sleep(500 * time.Millisecond)
 		}
 	}
-	install := func(repo, quant string, kind dservice.LlamaKind) string {
+	install := func(t *testing.T, repo, quant string, kind dservice.LlamaKind) string {
 		t.Helper()
 		j, err := app.InstallModel(ctx, appllama.InstallRequest{Repo: repo, Quant: quant, Kind: string(kind), Force: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		began := time.Now()
-		wait(j)
+		wait(t, j)
 		t.Logf("%s in %s", repo, time.Since(began).Round(time.Second))
 		return j.Target
 	}
-	first := func(kind dservice.LlamaKind) string {
+	first := func(t *testing.T, kind dservice.LlamaKind) string {
 		for _, p := range dservice.LlamaPicks {
 			if p.Kind == kind {
-				return install(p.Repo, p.Quant, kind)
+				return install(t, p.Repo, p.Quant, kind)
 			}
 		}
 		t.Fatalf("nothing suggested for %s", kind)
 		return ""
 	}
 	// target is the provider and model an adapter is called with.
-	target := func(id string) (*aggregate.Provider, entity.Model) {
+	target := func(t *testing.T, id string) (*aggregate.Provider, entity.Model) {
 		t.Helper()
 		info, err := providers.Get(ctx, dservice.LlamaProviderID)
 		if err != nil {
@@ -178,7 +178,7 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 	t.Logf("machine: %+v", st.Machine)
 
 	t.Run("embedding", func(t *testing.T) {
-		prov, m := target(first(dservice.LlamaEmbedding))
+		prov, m := target(t, first(t, dservice.LlamaEmbedding))
 		embed := coreembedding.New(media)
 		q, err := embed.Embed(ctx, prov, key, m, []string{"cara memasak nasi goreng"}, dservice.EmbedQuery)
 		if err != nil {
@@ -194,7 +194,7 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 		}
 	})
 	t.Run("rerank", func(t *testing.T) {
-		prov, m := target(first(dservice.LlamaRerank))
+		prov, m := target(t, first(t, dservice.LlamaRerank))
 		got, err := corererank.New(media).Rerank(ctx, prov, key, m, "What is the capital of Indonesia?", []string{"Cats sleep most of the day.", "Jakarta is the capital of Indonesia.", strings.Repeat("Rice is grown in many places. ", 1200)})
 		if err != nil {
 			t.Fatal(err)
@@ -204,7 +204,7 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 		}
 	})
 	t.Run("decision", func(t *testing.T) {
-		prov, m := target(first(dservice.LlamaDecision))
+		prov, m := target(t, first(t, dservice.LlamaDecision))
 		got, err := coredecision.New(media).Choose(ctx, prov, key, m, valueobject.ChoiceQuestion{
 			State:        []valueobject.DecisionMessage{{Role: enum.RoleUser, Content: "My order never arrived and I want my money back!"}},
 			Instructions: "Choose what the customer wants.",
@@ -215,7 +215,7 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 		}
 	})
 	t.Run("speech and back", func(t *testing.T) {
-		prov, m := target(first(dservice.LlamaTTS))
+		prov, m := target(t, first(t, dservice.LlamaTTS))
 		audio, err := corespeech.New(media).Speak(ctx, prov, key, m, dservice.SpeechRequest{Text: "The weather in Jakarta is warm today."})
 		if err != nil {
 			t.Fatal(err)
@@ -223,7 +223,7 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 		if len(audio.Data) < 10_000 {
 			t.Fatalf("%d bytes of %s", len(audio.Data), audio.MediaType)
 		}
-		prov, m = target(first(dservice.LlamaSTT))
+		prov, m = target(t, first(t, dservice.LlamaSTT))
 		text, err := coretranscription.New(media).Transcribe(ctx, prov, key, m, dservice.TranscriptionRequest{Audio: audio})
 		if err != nil {
 			t.Fatal(err)
@@ -235,7 +235,7 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 	t.Run("chat", func(t *testing.T) {
 		// The smallest chat model there is; the suggested ones are many
 		// gigabytes and go through the same code.
-		prov, m := target(install("bartowski/SmolLM2-135M-Instruct-GGUF", "Q8_0", dservice.LlamaLLM))
+		prov, m := target(t, install(t, "bartowski/SmolLM2-135M-Instruct-GGUF", "Q8_0", dservice.LlamaLLM))
 		conv, err := aggregate.NewConversation("")
 		if err != nil {
 			t.Fatal(err)
