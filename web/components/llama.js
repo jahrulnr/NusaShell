@@ -272,7 +272,7 @@ function HubSearch({ kind, data }) {
   useEffect(() => { if (seen) { setOpen(''); void read(''); } }, [seen, query, kind.id]);
   useEffect(() => () => ctl.current?.abort(), []);
   const rows = st.items;
-  return html`<div ref=${box}><${Section} title="More on Hugging Face" desc="Any GGUF model can be installed, changed versions included. NusaShell only says when one is too heavy for this computer.">
+  return html`<div ref=${box}><${Section} title="More on Hugging Face" desc="Any GGUF model can be installed, modified versions too. NusaShell only says when one is too heavy for this computer.">
     <div class="relative mb-3">
       <${Icon} name="search" size=${14} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
       <${TextInput} class="pl-8 max-sm:h-10" type="search" value=${text} onInput=${(e) => setText(e.target.value)} placeholder="Search by name, or paste owner/name" aria-label=${`Search ${kind.label} models on Hugging Face`} autocapitalize="off" spellcheck="false" />
