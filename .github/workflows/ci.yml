@@ -155,7 +155,8 @@ jobs:
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'mirror'
           $script = Join-Path $PWD 'scripts\release-mirror.ps1'
-          $server = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", '-Root', "`"$root`"", '-Port', '8899'
+          # PowerShell 7 reads the mirror script as the UTF-8 it is.
+          $server = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "`"$script`"", '-Root', "`"$root`"", '-Port', '8899'
           foreach ($i in 1..30) { try { Invoke-WebRequest "$env:NUSASHELL_RELEASE_MIRROR/install.ps1" -UseBasicParsing | Out-Null; break } catch { Start-Sleep 1 } }
           function Raw-Path {
             $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
