@@ -29,16 +29,16 @@ func (a *App) Setup(ctx context.Context, in dservice.DockerSetupRun) (Job, error
 	case offer.Terms != nil && !in.AcceptTerms:
 		return Job{}, refuse("accept Docker Desktop's terms first")
 	}
-	return a.setup(in), nil
+	return a.setup(st, in), nil
 }
 
-func (a *App) setup(in dservice.DockerSetupRun) Job {
+func (a *App) setup(st dservice.DockerStatus, in dservice.DockerSetupRun) Job {
 	return a.start(setupJob, func(ctx context.Context, j *job) error {
 		ready := func(ctx context.Context) bool {
 			chosen, err := a.endpoint(ctx)
 			return err == nil && a.d.Engine.Status(ctx, chosen).State == dservice.DockerReady
 		}
-		restart, err := a.d.Setup.Run(ctx, in, ready, j.step, j)
+		restart, err := a.d.Setup.Run(ctx, st, in, ready, j.step, j)
 		pending := ""
 		if err == nil && restart != "" {
 			next, _ := json.Marshal(in)
@@ -88,6 +88,6 @@ func (a *App) resumeInstall() {
 	offer := a.d.Setup.Offer(a.ctx, st)
 	if offer.CanRun && (offer.Terms == nil || in.AcceptTerms) {
 		in.Action = offer.Action
-		a.setup(in)
+		a.setup(st, in)
 	}
 }

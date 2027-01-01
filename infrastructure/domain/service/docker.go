@@ -266,7 +266,7 @@ type DockerSetupRun struct {
 type DockerSetup interface {
 	Offer(ctx context.Context, st DockerStatus) DockerSetupOffer
 	Guide(ctx context.Context) DockerGuide
-	// Run takes the step. restart names what has to happen before Docker can
+	// Run takes the step st asks for. restart names what has to happen before Docker can
 	// answer, "" for nothing. ready is asked whether Docker answers yet.
-	Run(ctx context.Context, in DockerSetupRun, ready func(context.Context) bool, step func(string), log io.Writer) (restart string, err error)
+	Run(ctx context.Context, st DockerStatus, in DockerSetupRun, ready func(context.Context) bool, step func(string), log io.Writer) (restart string, err error)
 }
