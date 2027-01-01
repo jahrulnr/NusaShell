@@ -3,7 +3,9 @@ package wsconversation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,11 +19,15 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	repoinputqueue "github.com/jahrulnr/nusashell/infrastructure/repository/inputqueue"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
+	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
+	"github.com/jahrulnr/nusashell/migration"
 )
 
 // readUntil reads frames until want arrives — an error or failed
@@ -64,8 +70,9 @@ func readUntilTurn(t *testing.T, ws *websocket.Conn, want, turnID string) frame 
 func steerBox(h *Hub) *appjob.SteeringInput {
 	box := appjob.NewSteeringInput()
 	h.UseJobControl(nil,
-		func(_ string, _ string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
-			return box.Submit(in), true
+		func(_ string, _ string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
+			receipt := box.Submit(in)
+			return receipt, receipt != nil, nil
 		},
 		func(_ string, _ string, inputID string) error {
 			if box.RecallID(inputID) {
@@ -77,13 +84,15 @@ func steerBox(h *Hub) *appjob.SteeringInput {
 }
 
 // appSteer wires the hub to a real app's worker bridge — the serve.go shape,
-// so the receipts the journal reports are the ones the fold claims.
+// so the receipts the journal reports are the ones the fold claims, and the
+// durable record's status is the word every ack consults.
 func appSteer(h *Hub, app *appconversation.ConversationApp) {
 	h.UseJobControl(nil,
-		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 			return app.AcceptSteer(context.Background(), convID, turnID, in)
 		},
 		func(convID, turnID, inputID string) error { return app.RecallInput(convID, turnID, inputID) })
+	h.UseSteerInputState(app.SteerInputState)
 }
 
 // gatedTool blocks in Execute until released — the deterministic window
@@ -210,7 +219,7 @@ func TestSteerCommandValidation(t *testing.T) {
 		{"steer bad turnId", `{"type":"turn.steer","requestId":"s","conversationId":"room","turnId":"a/b","payload":{"content":"x"}}`, "invalid_argument"},
 		{"steer missing payload", `{"type":"turn.steer","requestId":"s","conversationId":"room","turnId":"t_1"}`, "invalid_argument"},
 		{"steer blank content", `{"type":"turn.steer","requestId":"s","conversationId":"room","turnId":"t_1","payload":{"content":"  "}}`, "invalid_argument"},
-		{"steer unknown turn", `{"type":"turn.steer","requestId":"s","conversationId":"room","turnId":"t_ghost","payload":{"content":"x"}}`, "not_found"},
+		{"steer unknown turn", `{"type":"turn.steer","requestId":"s","conversationId":"room","turnId":"t_ghost","payload":{"content":"x"}}`, "outcome_unknown"},
 		{"recall with afterSeq", `{"type":"turn.steer_recall","requestId":"s","conversationId":"room","turnId":"t_1","afterSeq":0,"payload":{"inputId":"i"}}`, "invalid_argument"},
 		{"recall requestId over bound", fmt.Sprintf(`{"type":"turn.steer_recall","requestId":%q,"conversationId":"room","turnId":"t_1","payload":{"inputId":"i"}}`, longID), "invalid_argument"},
 		{"recall missing inputId", `{"type":"turn.steer_recall","requestId":"s","conversationId":"room","turnId":"t_1","payload":{}}`, "invalid_argument"},
@@ -724,9 +733,10 @@ func TestResumeTurnTakesSteering(t *testing.T) {
 			return nil
 		},
 	})
-	h.UseJobControl(nil, func(_, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+	h.UseJobControl(nil, func(_, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 		forwarded.Store(turnID)
-		return appjob.NewSteeringInput().Submit(in), true
+		receipt := appjob.NewSteeringInput().Submit(in)
+		return receipt, receipt != nil, nil
 	}, nil)
 	ws := dial(t, h)
 	sendCommand(t, ws, `{"type":"turn.resume","requestId":"r1","conversationId":"c_resume","payload":{}}`)
@@ -938,4 +948,210 @@ func (stubUploads) Uploaded(context.Context, []string) ([]valueobject.Attachment
 
 func (stubUploads) Annotated(context.Context, string, []appconversation.AnnotationInput) ([]valueobject.Annotation, []valueobject.Attachment, error) {
 	return nil, nil, nil
+}
+
+// inputQueueRepo opens the real ADR-0006 store the #554 contract lives
+// in — dedupe, recall, and caps are the repository's own semantics.
+func inputQueueRepo(t *testing.T) *repoinputqueue.Repository {
+	t.Helper()
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "ws-inputs.db"), migration.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return repoinputqueue.New(db)
+}
+
+// durableGatedApp is gatedApp plus the durable input queue wired the way
+// serve.go wires it.
+func durableGatedApp(t *testing.T, svc *scriptSvc, tools map[string]*gatedTool) *appconversation.ConversationApp {
+	t.Helper()
+	app := gatedApp(t, svc, tools)
+	appconversation.WithInputs(inputQueueRepo(t))(app)
+	return app
+}
+
+// acceptErrQueue fails steer acceptances — the only inputs carrying a
+// target turn — with one scripted error, the storage seam behind
+// AcceptOwnerInput, with the real queue underneath for every other call.
+type acceptErrQueue struct {
+	drepo.InputQueue
+	err error
+}
+
+func (q acceptErrQueue) Accept(ctx context.Context, in entity.AcceptedInput) (entity.AcceptedInput, bool, error) {
+	if in.TargetTurnID() == "" {
+		return q.InputQueue.Accept(ctx, in)
+	}
+	return entity.AcceptedInput{}, false, q.err
+}
+
+// #554: a requestId the durable queue consumed under another turn is a
+// conflict on the wire — never "that turn does not take steering", the
+// answer that makes a client re-queue the words — and the refused retry
+// stores nothing.
+func TestSteerReusedRequestIDAcrossTurnsAnswersConflict(t *testing.T) {
+	gate := newGatedTool("gate")
+	svc := &scriptSvc{toolFor: map[int32]string{1: "gate"}, seen: map[int32]string{}}
+	app := durableGatedApp(t, svc, map[string]*gatedTool{"gate": gate})
+	h := newHub(t, app)
+	appSteer(h, app)
+	ws := dial(t, h)
+
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"sA","conversationId":"room","payload":{"content":"first turn"}}`)
+	f := readUntil(t, ws, "turn.opened")
+	convID, turnA := f.ConversationID, f.TurnID
+	<-gate.entered
+
+	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-x","conversationId":%q,"turnId":%q,"payload":{"content":"first words"}}`, convID, turnA))
+	if f = readFrame(t, ws); f.Type != "turn.steer_ack" {
+		t.Fatalf("first steer %+v", f)
+	}
+
+	// Turn B queues behind A on the room worker; the same request id
+	// naming it is a different durable input — the queue refuses it.
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"sB","conversationId":"room","payload":{"content":"second turn"}}`)
+	fB := readUntil(t, ws, "turn.opened")
+	turnB := fB.TurnID
+	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-x","conversationId":%q,"turnId":%q,"payload":{"content":"different words"}}`, convID, turnB))
+	f = readFrame(t, ws)
+	if f.Type != "error" || f.Code != "invalid_argument" || !strings.Contains(f.Message, "reused with different input") {
+		t.Fatalf("cross-turn reuse %+v — want invalid_argument conflict, not the steering refusal", f)
+	}
+	if strings.Contains(f.Message, "does not take steering") {
+		t.Fatalf("cross-turn reuse answered the unsteerable refusal: %+v", f)
+	}
+
+	close(gate.release)
+	_ = readUntilTurn(t, ws, "turn.completed", turnA)
+	_ = readUntilTurn(t, ws, "turn.completed", turnB)
+
+	history, err := app.History(context.Background(), convID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, other := 0, 0
+	for _, m := range history {
+		switch m.Content() {
+		case "first words":
+			first++
+		case "different words":
+			other++
+		}
+	}
+	if first != 1 || other != 0 {
+		t.Fatalf("history carries first words %d times and conflicting words %d times, want 1 and 0", first, other)
+	}
+}
+
+// #554: an acceptance the store could not write is internal — the socket
+// must not call it unsteerable — and the freed id lets a retry hear the
+// same truth rather than a stale dedupe answer.
+func TestSteerStorageFailureAnswersInternal(t *testing.T) {
+	gate := newGatedTool("gate")
+	svc := &scriptSvc{toolFor: map[int32]string{1: "gate"}, seen: map[int32]string{}}
+	app := gatedApp(t, svc, map[string]*gatedTool{"gate": gate})
+	appconversation.WithInputs(acceptErrQueue{InputQueue: inputQueueRepo(t), err: errors.New("the store is gone")})(app)
+	h := newHub(t, app)
+	appSteer(h, app)
+	ws := dial(t, h)
+
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"s1","conversationId":"room","payload":{"content":"run it"}}`)
+	f := readUntil(t, ws, "turn.opened")
+	convID, turnID := f.ConversationID, f.TurnID
+	<-gate.entered
+
+	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-1","conversationId":%q,"turnId":%q,"payload":{"content":"held words"}}`, convID, turnID))
+	f = readFrame(t, ws)
+	if f.Type != "error" || f.Code != "internal" || f.Message != "could not accept the steering input" {
+		t.Fatalf("storage failure %+v — want error/internal could not accept the steering input", f)
+	}
+	// No ack was journaled for a submission that stored nothing.
+	h.mu.Lock()
+	_, known := h.turns[turnID].live.steerInput("st-1")
+	h.mu.Unlock()
+	if known {
+		t.Fatal("the failed steer kept its hub reservation")
+	}
+
+	close(gate.release)
+	_ = readUntil(t, ws, "turn.completed")
+}
+
+// #554: a full durable queue is queue_full on the wire — the same code
+// the socket already uses for its own bounds — not the steering refusal.
+func TestSteerQueueFullAnswersQueueFull(t *testing.T) {
+	gate := newGatedTool("gate")
+	svc := &scriptSvc{toolFor: map[int32]string{1: "gate"}, seen: map[int32]string{}}
+	app := gatedApp(t, svc, map[string]*gatedTool{"gate": gate})
+	appconversation.WithInputs(acceptErrQueue{InputQueue: inputQueueRepo(t), err: entity.ErrQueueFull})(app)
+	h := newHub(t, app)
+	appSteer(h, app)
+	ws := dial(t, h)
+
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"s1","conversationId":"room","payload":{"content":"run it"}}`)
+	f := readUntil(t, ws, "turn.opened")
+	convID, turnID := f.ConversationID, f.TurnID
+	<-gate.entered
+
+	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-1","conversationId":%q,"turnId":%q,"payload":{"content":"queued words"}}`, convID, turnID))
+	f = readFrame(t, ws)
+	if f.Type != "error" || f.Code != "queue_full" {
+		t.Fatalf("queue full %+v — want error/queue_full", f)
+	}
+
+	close(gate.release)
+	_ = readUntil(t, ws, "turn.completed")
+}
+
+// #554: a recall that never journaled turn.steer_recalled — the queue
+// tray's path through the app — still answers an identical retry gone.
+// The receipt the mailbox marked is the live truth the hub's snapshot
+// has not caught up to; without it the retry would re-ack a dead input.
+func TestSteerRetryAfterTrayRecallAnswersGone(t *testing.T) {
+	gate := newGatedTool("gate")
+	svc := &scriptSvc{toolFor: map[int32]string{1: "gate"}, seen: map[int32]string{}}
+	app := durableGatedApp(t, svc, map[string]*gatedTool{"gate": gate})
+	h := newHub(t, app)
+	appSteer(h, app)
+	ws := dial(t, h)
+
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"s1","conversationId":"room","payload":{"content":"run it"}}`)
+	f := readUntil(t, ws, "turn.opened")
+	convID, turnID := f.ConversationID, f.TurnID
+	<-gate.entered
+
+	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-r","conversationId":%q,"turnId":%q,"payload":{"content":"withdrawn words"}}`, convID, turnID))
+	if f = readFrame(t, ws); f.Type != "turn.steer_ack" {
+		t.Fatalf("steer %+v", f)
+	}
+	// The tray's recall: durable record and mailbox entry withdraw
+	// together, and no turn.steer_recalled is journaled for the hub.
+	if err := app.RecallAcceptedInput(context.Background(), convID, "st-r"); err != nil {
+		t.Fatalf("tray recall: %v", err)
+	}
+
+	sendCommand(t, ws, fmt.Sprintf(`{"type":"turn.steer","requestId":"st-r","conversationId":%q,"turnId":%q,"payload":{"content":"withdrawn words"}}`, convID, turnID))
+	f = readFrame(t, ws)
+	if f.Type != "error" || f.Code != "gone" || f.Message != "steering input was recalled" {
+		t.Fatalf("retry after tray recall %+v — want error/gone steering input was recalled", f)
+	}
+	h.mu.Lock()
+	prev, known := h.turns[turnID].live.steerInput("st-r")
+	h.mu.Unlock()
+	if !known || !prev.recalled() {
+		t.Fatalf("hub entry after the gone answer = %+v known=%v, want the recalled record kept", prev, known)
+	}
+
+	close(gate.release)
+	_ = readUntil(t, ws, "turn.completed")
+	history, err := app.History(context.Background(), convID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range history {
+		if m.Content() == "withdrawn words" {
+			t.Fatalf("the recalled words reached history: %+v", m)
+		}
+	}
 }

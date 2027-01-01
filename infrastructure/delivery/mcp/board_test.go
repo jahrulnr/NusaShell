@@ -39,6 +39,10 @@ func (r boardRooms) List(context.Context) ([]drepo.ConversationInfo, error) {
 	}
 	return out, nil
 }
+func (r boardRooms) Exists(_ context.Context, id string) (bool, error) {
+	_, ok := r[id]
+	return ok, nil
+}
 
 type boardSpawnFake struct {
 	calls  []appboard.ThreadSpawn

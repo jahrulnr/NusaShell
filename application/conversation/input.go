@@ -467,6 +467,16 @@ func replayAcceptedInput(deps appjob.Deps, convID string, rec entity.AcceptedInp
 			}
 		}
 	}
+	// A steer's document records the input's provenance, not the dead
+	// turn's origin — SteerInputPayload leaves Origin zero. A stored chat
+	// source on a channel-origin input is the channel's own assertion of
+	// where the words came from, so the replayed turn opens with the same
+	// channel origin the original turn carried; an owner input has no
+	// chat and keeps its stored origin untouched.
+	origin := doc.Origin
+	if _, ok := origin.Normalized(); !ok && doc.InputOrigin == enum.TurnOriginChannel && doc.Chat != nil && doc.Chat.Set() {
+		origin = valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: doc.Chat.Channel}
+	}
 	j := &appjob.Send{
 		Deps:        deps,
 		Ctx:         context.Background(),
@@ -493,7 +503,7 @@ func replayAcceptedInput(deps appjob.Deps, convID string, rec entity.AcceptedInp
 			LabelBase:           doc.LabelBase,
 			AgentOptions:        doc.AgentOptions,
 			SystemPayload:       doc.SystemPayload,
-			Origin:              doc.Origin,
+			Origin:              origin,
 			InputOrigin:         doc.InputOrigin,
 			References:          refs,
 			Annotations:         doc.Annotations,
@@ -575,6 +585,67 @@ func (app *ConversationApp) inputForRoom(ctx context.Context, convID, inputID st
 		return entity.AcceptedInput{}, apperror.NewNotFoundError("accepted input "+inputID, nil)
 	}
 	return rec, nil
+}
+
+// SteerInputState is the durable acceptance's authoritative status for
+// one steering submission — the word an acknowledgement linearizes on
+// (ADR-0006 §1), read from the record itself rather than the mailbox
+// receipt that can lag it.
+type SteerInputState string
+
+const (
+	// SteerInputNone means this composition keeps no durable queue, so no
+	// record can stand — the ephemeral receipt path decides alone.
+	SteerInputNone      SteerInputState = "none"
+	SteerInputWaiting   SteerInputState = "waiting"
+	SteerInputHeld      SteerInputState = "held"
+	SteerInputClaimed   SteerInputState = "claimed"
+	SteerInputPersisted SteerInputState = "persisted"
+	SteerInputRecalled  SteerInputState = "recalled"
+	// SteerInputAbsent means the store answered and no record stands for
+	// this conversation and turn — a proven negative, distinct from a
+	// read that could not answer.
+	SteerInputAbsent SteerInputState = "absent"
+	// SteerInputUnknown covers every read that cannot answer: a store
+	// error, or a record that exists but belongs to another room or turn.
+	SteerInputUnknown SteerInputState = "unknown"
+)
+
+// SteerInputState reports the durable record's current status for one
+// input id, scoped to the conversation and target turn the caller names.
+// It is a snapshot: the acknowledgement that reads it linearizes at this
+// call, and a recall committing afterwards is a separate event. The
+// method never fails — every uncertainty collapses to unknown, because a
+// caller that cannot confirm must not guess.
+func (app *ConversationApp) SteerInputState(convID, turnID, inputID string) SteerInputState {
+	deps := app.depsSnapshot()
+	if deps.Inputs == nil || deps.Convs == nil {
+		return SteerInputNone
+	}
+	rec, err := deps.Inputs.Get(context.Background(), inputID)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return SteerInputAbsent
+		}
+		return SteerInputUnknown
+	}
+	if rec.RoomID() != convID || (turnID != "" && rec.TargetTurnID() != turnID) {
+		return SteerInputUnknown
+	}
+	switch rec.Status() {
+	case enum.InputStatusWaiting:
+		return SteerInputWaiting
+	case enum.InputStatusHeld:
+		return SteerInputHeld
+	case enum.InputStatusClaimed:
+		return SteerInputClaimed
+	case enum.InputStatusPersisted:
+		return SteerInputPersisted
+	case enum.InputStatusRecalled:
+		return SteerInputRecalled
+	default:
+		return SteerInputUnknown
+	}
 }
 
 // RecallAcceptedInput withdraws a waiting or held acceptance before its

@@ -4,7 +4,7 @@
 // request. Rows are stored newest first; the head is the front.
 import { createPagedCollection } from './paged.js';
 
-export function createTicketDetail({ projectId, ref, read, readComment }) {
+export function createTicketDetail({ projectId, ref, read, readComment, onActors }) {
   let ticket = null;
   let watchers = [];
   let commentsTotal = 0;
@@ -18,6 +18,21 @@ export function createTicketDetail({ projectId, ref, read, readComment }) {
   // commentSeq orders comment fetches per id — a later change for the same
   // comment always wins over an earlier fetch still in flight.
   const commentSeq = new Map();
+
+  // noteActors reports one accepted read's actor views to onActors — the
+  // wire's removed flags are the freshest room-existence word the client
+  // gets, so the actor-status tracker records them per room id. Every
+  // response carries both lists fresh: a commentsBefore read still
+  // answers the activity head, and vice versa. Page fetches pass the
+  // collection's abort signal: a superseded or disposed fetch resolves
+  // with it aborted, and its stale flags must not land.
+  const noteActors = (res, signal) => {
+    if (typeof onActors !== 'function' || !res || signal?.aborted) return;
+    const views = [];
+    for (const c of res.comments || []) if (c?.author) views.push(c.author);
+    for (const a of res.activity || []) if (a?.actor) views.push(a.actor);
+    if (views.length) onActors(views);
+  };
 
   const commentPage = (res) => {
     commentsTotal = res.commentsPage?.total ?? commentsTotal;
@@ -46,13 +61,14 @@ export function createTicketDetail({ projectId, ref, read, readComment }) {
     place: 'append',
     pageSize: 20,
     keyOf: (c) => c.id,
-    fetchPage: async ({ cursor }) => {
+    fetchPage: async ({ cursor, signal }) => {
       if (cursor === undefined && primed.comments) {
         const page = primed.comments;
         primed.comments = null;
         return page;
       }
       const res = await read({ commentsBefore: cursor === undefined ? 0 : cursor, limit: 20 });
+      noteActors(res, signal);
       return commentPage(res);
     },
   });
@@ -63,13 +79,14 @@ export function createTicketDetail({ projectId, ref, read, readComment }) {
     place: 'append',
     pageSize: 20,
     keyOf: (a) => String(a.seq),
-    fetchPage: async ({ cursor }) => {
+    fetchPage: async ({ cursor, signal }) => {
       if (cursor === undefined && primed.history) {
         const page = primed.history;
         primed.history = null;
         return page;
       }
       const res = await read({ activityBefore: cursor === undefined ? 0 : cursor, limit: 20 });
+      noteActors(res, signal);
       return historyPage(res);
     },
   });
@@ -93,6 +110,7 @@ export function createTicketDetail({ projectId, ref, read, readComment }) {
     const v = ++version;
     const res = await read({ seen: !!seen, limit: 20 });
     if (disposed || v !== version) return ticket;
+    noteActors(res);
     ticket = res.ticket;
     watchers = res.watchers || [];
     prime(res);
@@ -104,6 +122,7 @@ export function createTicketDetail({ projectId, ref, read, readComment }) {
     const v = ++version;
     const res = await read({ limit: 20 });
     if (disposed || v !== version) return ticket;
+    noteActors(res);
     ticket = res.ticket;
     watchers = res.watchers || [];
     prime(res);
@@ -146,6 +165,7 @@ export function createTicketDetail({ projectId, ref, read, readComment }) {
     return readComment(id).then(
       (fresh) => {
         if (disposed || commentSeq.get(id) !== seq || !commentLoaded(id)) return;
+        noteActors({ comments: [fresh] });
         comments.updateItem(id, () => fresh);
       },
       (err) => {

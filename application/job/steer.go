@@ -1,12 +1,10 @@
 package job
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -135,7 +133,13 @@ type fusionArrival struct {
 type SteeringInput struct {
 	mu      sync.Mutex
 	pending []steeringEntry
-	closed  bool
+	// detached holds the entries seal moved out for the rescue. The mailbox
+	// is closed to new work, but each entry's receipt stays reachable until
+	// the box dies: a recall landing in the seal-to-rescue window still
+	// marks the submission withdrawn, so a later retry answers gone — never
+	// a stale ack for input the owner pulled back.
+	detached []steeringEntry
+	closed   bool
 	// gate is the running turn's say on whether one channel-sourced input
 	// may fold in (ADR-0015 §7); nil means no channel input folds.
 	gate func(valueobject.UserInput) bool
@@ -261,6 +265,7 @@ func (s *SteeringInput) seal() []steeringEntry {
 	s.closed = true
 	out := s.pending
 	s.pending = nil
+	s.detached = out
 	return out
 }
 
@@ -397,6 +402,19 @@ func (s *SteeringInput) RecallID(inputID string) bool {
 		}
 		return true
 	}
+	// A sealed mailbox's detached entries still own their receipts: the
+	// rescue has not consumed them yet, so withdrawing one here keeps the
+	// submission recalled for every later reader — and the rescue's own
+	// recalled check keeps it from being handed onward.
+	for _, e := range s.detached {
+		if e.input.InputID == inputID && e.receipt != nil && e.receipt.State() == SteeringPending {
+			e.receipt.markRecalled()
+			if e.fusion != nil {
+				e.fusion.withdrawn = true
+			}
+			return true
+		}
+	}
 	return false
 }
 
@@ -476,27 +494,29 @@ func (d Deps) rescueSteers(convID string, box *SteeringInput, origin valueobject
 		return
 	}
 	for _, e := range box.seal() {
+		if e.receipt != nil && e.receipt.State() == SteeringRecalled {
+			// Withdrawn while the mailbox sat detached — the recall already
+			// settled it; rescue must not resurrect the words as a next turn
+			// or a follow-up.
+			continue
+		}
 		if !e.input.Recorded() {
-			// Waiting text whose turn answered without it is the next turn —
-			// never a draft, never a silent drop. A composition without the
-			// hook (the CLI's) has no queue to hand it to.
-			if d.NextTurn == nil {
+			if e.input.InputID != "" && d.Inputs != nil {
+				// The acceptance already sits in the durable queue as this
+				// turn's steer: it keeps its record — id, payload, and FIFO
+				// place — and the same idle and startup drain every accepted
+				// input uses delivers it. The handoff spends no second write,
+				// so a failed re-accept can never lose the words, and a
+				// record the owner held stays held for their resume. A
+				// recalled or consumed record is terminal: the drain reads
+				// only waiting and held, so it never resurrects.
 				continue
 			}
-			if e.input.InputID != "" && d.Inputs != nil {
-				// This turn's acceptance is withdrawn; the next turn accepts
-				// the same words as a new record, so the durable queue never
-				// holds two acceptances for one input. An acceptance the owner
-				// already withdrew — or another path consumed — is that
-				// decision: the words are never resurrected into a turn they
-				// cancelled. A storage failure withdraws nothing, so the rescue
-				// still hands the words on.
-				if rerr := d.Inputs.Recall(context.Background(), e.input.InputID, time.Now()); rerr != nil && inputWithdrawn(rerr) {
-					if e.receipt != nil {
-						e.receipt.markRecalled()
-					}
-					continue
-				}
+			// Waiting text with no durable record is the next turn — never a
+			// draft, never a silent drop. A composition without the hook
+			// (the CLI's) has no queue to hand it to.
+			if d.NextTurn == nil {
+				continue
 			}
 			if err := d.NextTurn(convID, e.input, origin); err != nil {
 				d.rescueFailed(convID, "next turn", e.input.InputID, err)

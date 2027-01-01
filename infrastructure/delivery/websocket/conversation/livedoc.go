@@ -60,6 +60,25 @@ type steerInput struct {
 	InputID     string
 	State       string
 	fingerprint uint64
+	// receipt is the mailbox's live outcome for the submission, kept once
+	// the forward answers it. The journaled State can lag it — a recall
+	// through the queue tray marks the receipt without journaling
+	// turn.steer_recalled — so dup answers ask the receipt too.
+	receipt *appjob.SteeringReceipt
+	// done closes when the original forward settles its verdict into
+	// outcome — a duplicate that arrives while the accept is still in
+	// flight waits on it outside every hub lock, so it answers the same
+	// result the original got, never an ack on the reservation alone.
+	// outcome is written under h.mu before done closes.
+	done    chan struct{}
+	outcome *steerOutcome
+}
+
+// recalled reports whether the submission's outcome is withdrawn — by the
+// journaled state or the live receipt, whichever saw it first.
+func (s *steerInput) recalled() bool {
+	return s.State == string(appjob.SteeringRecalled) ||
+		(s.receipt != nil && s.receipt.State() == appjob.SteeringRecalled)
 }
 
 // acceptSteer records a submission as pending — false when the id is already
@@ -71,7 +90,7 @@ func (d *liveDoc) acceptSteer(inputID string, fingerprint uint64) (*steerInput, 
 	if len(d.steers) >= maxSteerInputs {
 		return nil, false
 	}
-	s := &steerInput{InputID: inputID, State: string(appjob.SteeringPending), fingerprint: fingerprint}
+	s := &steerInput{InputID: inputID, State: string(appjob.SteeringPending), fingerprint: fingerprint, done: make(chan struct{})}
 	d.steers = append(d.steers, s)
 	return s, true
 }
@@ -98,13 +117,21 @@ func (d *liveDoc) steerState(inputID, state string) {
 }
 
 // steerSnapshot is the bounded receipt state list the terminal and resync
-// frames carry, in submission order.
+// frames carry, in submission order. A reservation whose forward has not
+// settled has no verdict — exposing it as pending would let a snapshot
+// claim an acceptance the store may still refuse, and a client that trusts
+// the snapshot drops the tray row it needed to restore the draft from.
 func (d *liveDoc) steerSnapshot() []steerStatePayload {
 	if len(d.steers) == 0 {
 		return nil
 	}
 	out := make([]steerStatePayload, 0, len(d.steers))
 	for _, s := range d.steers {
+		select {
+		case <-s.done:
+		default:
+			continue
+		}
 		out = append(out, steerStatePayload{InputID: s.InputID, State: s.State})
 	}
 	return out

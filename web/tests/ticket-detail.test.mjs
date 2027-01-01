@@ -502,3 +502,101 @@ test('T26 two controllers converge on the same edit notice', async () => {
   a.dispose();
   b.dispose();
 });
+
+test('T27 onActors sees every accepted read\'s thread actors — head, pages, and comment fetches', async () => {
+  const author = (id, removed) => ({ kind: 'thread', id, name: '@' + id, ...(removed ? { removed: true } : {}) });
+  const c1 = { ...comment('c1', 11), author: author('r_head') };
+  const c2 = comment('c2', 12);
+  const a1 = { ...activity(20), actor: author('r_act', true) };
+  const cOld = { ...comment('c0', 9), author: author('r_old') };
+  const { read } = makeRead([
+    detailRes({ comments: [c1, c2], cpage: page([c1, c2], 11, true), activity: [a1], apage: page([a1], 19, true) }),
+    detailRes({ comments: [cOld], cpage: page([cOld], 9, false), activity: [], apage: page([], undefined, false) }),
+    detailRes({ comments: [], cpage: page([], undefined, false), activity: [a1], apage: page([a1], 19, false) }),
+  ]);
+  const seen = [];
+  const d = createTicketDetail({ projectId: 'p', ref: 'tc16', read, onActors: (views) => seen.push(views.map((v) => v.id)) });
+  await d.open({});
+  assert.deepEqual(seen, [['r_head', 'r_act']], 'open reports the head page actors once');
+  await d.loadEarlier('comments');
+  assert.deepEqual(seen[1], ['r_old'], 'an older comment page reports its own actors');
+  await d.loadEarlier('history');
+  assert.deepEqual(seen[2], ['r_act'], 'an older history page reports its actors');
+  d.dispose();
+});
+
+test('T28 onActors sees the fetched comment\'s author and skips stale reads', async () => {
+  const c1 = { ...comment('c1', 11), author: { kind: 'thread', id: 'r1', name: '@r1' } };
+  const c2 = comment('c2', 12);
+  const { read } = makeRead([detailRes({ comments: [c1, c2], cpage: page([c1, c2], 11, false) })]);
+  const fetched = fetchedComment('c1', 11, 'new', { author: { kind: 'thread', id: 'r1', name: '@r1', removed: true } });
+  const { readComment } = makeReadComment([fetched]);
+  const seen = [];
+  const d = createTicketDetail({ projectId: 'p', ref: 'tc17', read, readComment, onActors: (views) => seen.push(views) });
+  await d.open({});
+  assert.deepEqual(seen[0].map((v) => v.id), ['r1'], 'open reported the comment author');
+  await d.applyCommentChange({ id: 'c1', deleted: false });
+  assert.equal(seen.length, 2, 'the comment fetch reported its author');
+  assert.equal(seen[1][0].removed, true, 'the fetched flag lands too');
+  // A superseded open never reports: its actors are not what is on screen.
+  const seen2 = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { read: read2 } = makeRead([() => gate]);
+  const d2 = createTicketDetail({ projectId: 'p', ref: 'tc18', read: read2, onActors: (views) => seen2.push(views) });
+  const pendingOpen = d2.open({});
+  const pendingRefresh = d2.refresh(); // bumps version — the gated open is now stale
+  release(detailRes({ comments: [{ ...c1, author: { kind: 'thread', id: 'r_stale', name: '@s' } }] }));
+  await pendingOpen;
+  await pendingRefresh;
+  assert.equal(seen2.length, 1, 'only the accepted refresh read reported actors');
+  d.dispose();
+  d2.dispose();
+});
+
+test('T29 a page fetch disposed mid-flight reports no actors', async () => {
+  const author = (id) => ({ kind: 'thread', id, name: '@' + id, removed: true });
+  const c1 = { ...comment('c1', 11), author: author('r_head') };
+  const c2 = comment('c2', 12);
+  const cOld = { ...comment('c0', 9), author: author('r_stale') };
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { read } = makeRead([
+    detailRes({ comments: [c1, c2], cpage: page([c1, c2], 11, true) }),
+    () => gate,
+  ]);
+  const seen = [];
+  const d = createTicketDetail({ projectId: 'p', ref: 'tc19', read, onActors: (views) => seen.push(views.map((v) => v.id)) });
+  await d.open({});
+  const pending = d.loadEarlier('comments');
+  d.dispose(); // the pane closed while the older page was in flight
+  release(detailRes({ comments: [cOld], cpage: page([cOld], 9, false) }));
+  await pending;
+  assert.deepEqual(seen, [['r_head']], 'only the accepted head read reported actors');
+});
+
+test('T30 a page fetch superseded mid-flight reports no actors', async () => {
+  const author = (id) => ({ kind: 'thread', id, name: '@' + id, removed: false });
+  const a1 = { ...activity(20), actor: author('r_head') };
+  const aOld = { ...activity(5), actor: author('r_stale') };
+  const aNew = { ...activity(21), actor: author('r_fresh') };
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { read } = makeRead([
+    detailRes({ activity: [a1], apage: page([a1], 19, true) }),
+    () => gate,
+    detailRes({ activity: [aNew, a1], apage: page([aNew, a1], 20, true) }),
+  ]);
+  const seen = [];
+  const d = createTicketDetail({ projectId: 'p', ref: 'tc20', read, onActors: (views) => seen.push(views.map((v) => v.id)) });
+  await d.open({});
+  const pending = d.loadEarlier('history');
+  await d.refresh(); // a newer head read supersedes the in-flight page fetch
+  release(detailRes({ activity: [aOld], apage: page([aOld], 4, false) }));
+  await pending;
+  const flat = seen.flat();
+  assert.ok(flat.includes('r_head'), 'the head read reported');
+  assert.ok(flat.includes('r_fresh'), 'the refresh reported');
+  assert.ok(!flat.includes('r_stale'), 'the superseded page reported stale actors');
+  d.dispose();
+});

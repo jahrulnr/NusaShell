@@ -302,7 +302,7 @@ export function Tray({ room }) {
       <${Icon} name="steer" size=${14} class="text-accent shrink-0" />
       <span class="flex-1 truncate">${inputLabel(s)}</span>
       <span class=${cx('text-xs shrink-0', s.state === 'unknown' ? 'text-warn' : 'text-faint')}>${stateLabel[s.state] || s.state}</span>
-      ${s.state === 'pending' && html`<button type="button" onClick=${() => recallSteer(r, s.inputId)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Recall</button>`}
+      ${s.state === 'pending' && !s.recalling && html`<button type="button" onClick=${() => recallSteer(r, s.inputId)} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Recall</button>`}
       ${s.state === 'unknown' && html`<button type="button" onClick=${() => { r.steers = r.steers.filter((x) => x !== s); emit(); }} class="text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover">Dismiss</button>`}
     </div>`);
   const inputItems = r.inputItems || [];

@@ -34,6 +34,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	s := &server{board: d.Board, projects: d.Projects}
 	api.GET("/projects/:id/tickets", s.project(s.list))
 	api.POST("/projects/:id/tickets", s.project(s.create))
+	api.POST("/projects/:id/tickets/actor-status", s.project(s.actorStatus))
 	api.GET("/projects/:id/tickets/:ref", s.project(s.get))
 	api.PATCH("/projects/:id/tickets/:ref", s.project(s.update))
 	api.POST("/projects/:id/tickets/:ref/watch", s.project(s.watch))
@@ -214,6 +215,38 @@ func (s *server) create(c *gin.Context, projectID string) {
 		return
 	}
 	c.JSON(201, out)
+}
+
+// actorStatus revalidates the removed flag of actors a client already
+// holds: the request names conversation ids (deduplicated, at most 100),
+// the answer maps each determined id to whether its room still exists.
+// A lookup that failed is absent from the map, never guessed.
+func (s *server) actorStatus(c *gin.Context, projectID string) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	seen := make(map[string]bool, len(body.IDs))
+	ids := make([]string, 0, len(body.IDs))
+	for _, id := range body.IDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) > 100 {
+		transport.WriteProblem(c, 400, "invalid_argument", "ids must name at most 100 conversation ids")
+		return
+	}
+	removed, err := s.board.ActorStatus(c.Request.Context(), projectID, ids)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"removed": removed})
 }
 
 func (s *server) get(c *gin.Context, projectID string) {

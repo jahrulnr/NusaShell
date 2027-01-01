@@ -40,8 +40,11 @@ type Runner interface {
 	// Run opens a send turn and blocks until it ends. An empty convID
 	// mints a room; the room id comes back.
 	Run(ctx context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error)
-	// Steer adds text to the room's running turn; false when none runs.
-	Steer(convID string, in valueobject.UserInput) bool
+	// Steer adds text to the room's running turn. (false, nil) means no turn
+	// took it and the caller may queue; an error means the attempt failed —
+	// a durable acceptance may already stand, so the caller must not queue
+	// the same words a second time.
+	Steer(convID string, in valueobject.UserInput) (bool, error)
 	// Cancel stops the room's running turn; false when none runs.
 	Cancel(convID string) bool
 	// Busy reports whether a turn of the room runs.
@@ -697,8 +700,20 @@ func (a *App) process(ctx context.Context, in dservice.InboundMessage) {
 		// heartbeat's reply does not come back to this chat.
 		_, steerable = a.Origin(convID)
 	}
-	if steerable && a.runner.Busy(convID) && a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source, Origin: enum.TurnOriginChannel}) {
-		return
+	if steerable && a.runner.Busy(convID) {
+		steered, serr := a.runner.Steer(convID, valueobject.UserInput{Text: text, Chat: &source, Origin: enum.TurnOriginChannel})
+		if serr != nil {
+			// The steer failed, not refused: the durable acceptance may
+			// already stand, so queueing the same words again could deliver
+			// them twice. The record stays for reconciliation and the chat
+			// hears the failure.
+			a.log.Warn("could not steer a channel message into the running turn", "channel", chat.Channel(), "error", serr)
+			a.replyTurnError(ctx, chat, serr)
+			return
+		}
+		if steered {
+			return
+		}
 	}
 	a.runTurn(ctx, in, convID, text, source, files, refs, adm)
 }

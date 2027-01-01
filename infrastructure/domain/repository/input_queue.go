@@ -21,8 +21,10 @@ type InputQueue interface {
 	// room-generation sequence and enforces the item/byte caps inside
 	// the acceptance transaction. created=false returns the existing
 	// acceptance when inputId+payload dedupe hits; a reused inputId
-	// with a different payload fails with entity.ErrInputConflict, and
-	// a full queue with entity.ErrQueueFull.
+	// with a different payload fails with entity.ErrInputConflict, a
+	// dedupe hit on a recalled record with entity.ErrInputRecalled —
+	// the withdrawal leaves nothing to dedupe against — and a full
+	// queue with entity.ErrQueueFull.
 	Accept(ctx context.Context, in entity.AcceptedInput) (rec entity.AcceptedInput, created bool, err error)
 
 	// ClaimNext evaluates the room's hold rule, then claims the head of

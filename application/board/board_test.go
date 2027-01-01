@@ -26,22 +26,65 @@ import (
 	"github.com/jahrulnr/nusashell/migration"
 )
 
-type testThreads map[string]drepo.ConversationInfo
+// testThreads is the board's ThreadInfo fake: rooms is the stored record
+// set, errs makes Exists fail for an id while its room still exists, and
+// probes counts Exists calls so a test can prove per-response dedup.
+type testThreads struct {
+	mu     sync.Mutex
+	rooms  map[string]drepo.ConversationInfo
+	errs   map[string]error
+	probes map[string]int
+}
 
-func (t testThreads) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
-	info, ok := t[id]
+func (t *testThreads) Info(_ context.Context, id string) (drepo.ConversationInfo, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	info, ok := t.rooms[id]
 	if !ok {
 		return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 	}
 	return info, nil
 }
 
-func (t testThreads) List(context.Context) ([]drepo.ConversationInfo, error) {
-	out := make([]drepo.ConversationInfo, 0, len(t))
-	for _, info := range t {
+func (t *testThreads) List(context.Context) ([]drepo.ConversationInfo, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]drepo.ConversationInfo, 0, len(t.rooms))
+	for _, info := range t.rooms {
 		out = append(out, info)
 	}
 	return out, nil
+}
+
+func (t *testThreads) Exists(_ context.Context, id string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.probes[id]++
+	if err := t.errs[id]; err != nil {
+		return false, err
+	}
+	_, ok := t.rooms[id]
+	return ok, nil
+}
+
+// remove drops id's stored room — the deletion board reads must see.
+func (t *testThreads) remove(id string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.rooms, id)
+}
+
+// fail makes Exists answer err for id while the room still exists.
+func (t *testThreads) fail(id string, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.errs[id] = err
+}
+
+func (t *testThreads) probeCount(id string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.probes[id]
 }
 
 type wakeCall struct{ convID, text string }
@@ -123,7 +166,10 @@ type boardFixture struct {
 	repo  *repoboard.Repository
 	files *repoupload.Store
 	waker *fakeWaker
-	delay time.Duration
+	// threads is the ThreadInfo fake the app reads — tests remove rooms or
+	// fail probes through it.
+	threads *testThreads
+	delay   time.Duration
 	// uploadDir is where the upload store keeps bytes, for tests that prove
 	// nothing was left behind.
 	uploadDir string
@@ -158,14 +204,19 @@ func setupBoardOptions(t *testing.T, opts Options) boardFixture {
 	waker := &fakeWaker{}
 	delay := 60 * time.Millisecond
 	opts.WakeDelay = delay
-	app := New(repo, testThreads{
-		"c_a":     {ID: "c_a", ProjectID: "p_1", Label: "fox", Title: "Fox room", ProviderID: "prov", ModelID: "m1", Effort: "high"},
-		"c_b":     {ID: "c_b", ProjectID: "p_1", Label: "bear", Title: "Bear room"},
-		"c_other": {ID: "c_other", ProjectID: "p_2", Label: "owl", Title: "Other room"},
-		"c_none":  {ID: "c_none", ProjectID: "", Label: "free", Title: "Free room"},
-	}, files, waker, opts)
+	threads := &testThreads{
+		rooms: map[string]drepo.ConversationInfo{
+			"c_a":     {ID: "c_a", ProjectID: "p_1", Label: "fox", Title: "Fox room", ProviderID: "prov", ModelID: "m1", Effort: "high"},
+			"c_b":     {ID: "c_b", ProjectID: "p_1", Label: "bear", Title: "Bear room"},
+			"c_other": {ID: "c_other", ProjectID: "p_2", Label: "owl", Title: "Other room"},
+			"c_none":  {ID: "c_none", ProjectID: "", Label: "free", Title: "Free room"},
+		},
+		errs:   map[string]error{},
+		probes: map[string]int{},
+	}
+	app := New(repo, threads, files, waker, opts)
 	t.Cleanup(app.Close)
-	return boardFixture{app: app, repo: repo, files: files, waker: waker, delay: delay, uploadDir: filepath.Join(dir, "uploads")}
+	return boardFixture{app: app, repo: repo, files: files, waker: waker, threads: threads, delay: delay, uploadDir: filepath.Join(dir, "uploads")}
 }
 
 func status(err error) int {
@@ -236,6 +287,187 @@ func TestGetEmptyTicketRefHasRequiredMessage(t *testing.T) {
 	_, err = fx.app.Get(context.Background(), "p_1", "#x", false, DetailQuery{})
 	if err == nil || err.Error() != "ticket ref must be #12, 12, or a ticket id" {
 		t.Fatalf("malformed ticket ref error = %v", err)
+	}
+}
+
+// removedFlag reads the tri-state actor flag: present distinguishes a
+// definitive answer (true/false) from an undecided lookup (absent).
+func removedFlag(a ActorView) (removed, present bool) {
+	if a.Removed == nil {
+		return false, false
+	}
+	return *a.Removed, true
+}
+
+func TestGetMarksRemovedThreadActors(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Actor rooms")
+	fox := valueobject.ThreadActor("c_a", "fox", "Fox room")
+	bear := valueobject.ThreadActor("c_b", "bear", "Bear room")
+	for _, body := range []string{"fox one", "fox two"} {
+		if _, err := fx.app.Comment(ctx, "p_1", fox, v.Ref, CommentInput{Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", bear, v.Ref, CommentInput{Body: "bear note"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.app.Comment(ctx, "p_1", valueobject.OwnerActor(), v.Ref, CommentInput{Body: "owner note"}); err != nil {
+		t.Fatal(err)
+	}
+	// A status move by the bear room lands in activity with the same actor
+	// snapshot a comment carries.
+	todo := "todo"
+	if _, err := fx.app.Update(ctx, "p_1", bear, v.Ref, UpdateInput{Status: &todo}); err != nil {
+		t.Fatal(err)
+	}
+
+	fx.threads.remove("c_a")
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foxComments, bearComments, ownerComments := 0, 0, 0
+	for _, c := range detail.Comments {
+		switch c.Author.ID {
+		case "c_a":
+			foxComments++
+			if removed, ok := removedFlag(c.Author); !ok || !removed || c.Author.Name != "@fox" {
+				t.Fatalf("removed comment author = %+v, want snapshot kept with removed:true", c.Author)
+			}
+		case "c_b":
+			bearComments++
+			if removed, ok := removedFlag(c.Author); !ok || removed {
+				t.Fatalf("live comment author not definitively false: %+v", c.Author)
+			}
+		default:
+			ownerComments++
+			if _, ok := removedFlag(c.Author); ok {
+				t.Fatalf("owner flagged removed: %+v", c.Author)
+			}
+		}
+	}
+	if foxComments != 2 || bearComments != 1 || ownerComments != 1 {
+		t.Fatalf("comment authors = %d fox, %d bear, %d owner", foxComments, bearComments, ownerComments)
+	}
+	foxActivity, bearActivity := 0, 0
+	for _, a := range detail.Activity {
+		switch a.Actor.ID {
+		case "c_a":
+			foxActivity++
+			if removed, ok := removedFlag(a.Actor); !ok || !removed {
+				t.Fatalf("removed activity actor = %+v", a.Actor)
+			}
+		case "c_b":
+			bearActivity++
+			if removed, ok := removedFlag(a.Actor); !ok || removed {
+				t.Fatalf("live activity actor not definitively false: %+v", a.Actor)
+			}
+		}
+	}
+	if foxActivity == 0 || bearActivity == 0 {
+		t.Fatalf("activity carried %d fox, %d bear actors — comments write activity too", foxActivity, bearActivity)
+	}
+	// c_a names several comments and activity rows yet probes once; owner
+	// actors are never probed.
+	if got := fx.threads.probeCount("c_a"); got != 1 {
+		t.Fatalf("c_a probed %d times, want 1 per response", got)
+	}
+	if got := fx.threads.probeCount(""); got != 0 {
+		t.Fatalf("empty id probed %d times", got)
+	}
+}
+
+func TestGetCommentMarksRemovedAuthor(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Actor rooms")
+	fox := valueobject.ThreadActor("c_a", "fox", "Fox room")
+	comment, err := fx.app.Comment(ctx, "p_1", fox, v.Ref, CommentInput{Body: "fox note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.threads.remove("c_a")
+	view, err := fx.app.GetComment(ctx, "p_1", v.Ref, comment.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, ok := removedFlag(view.Author); !ok || !removed || view.Author.Name != "@fox" {
+		t.Fatalf("removed comment author = %+v", view.Author)
+	}
+}
+
+func TestGetActorProbeFailureKeepsSnapshot(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	v := createFixtureTicket(t, fx.app, "Actor rooms")
+	fox := valueobject.ThreadActor("c_a", "fox", "Fox room")
+	if _, err := fx.app.Comment(ctx, "p_1", fox, v.Ref, CommentInput{Body: "fox note"}); err != nil {
+		t.Fatal(err)
+	}
+	// The room still exists; only the probe fails. The read must answer
+	// with the snapshot untouched and the flag absent — not "removed",
+	// and not a definitive "live" the wire would claim.
+	fx.threads.fail("c_a", errors.New("room store unavailable"))
+	detail, err := fx.app.Get(ctx, "p_1", v.Ref, false, DetailQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range detail.Comments {
+		if c.Author.ID == "c_a" && (c.Author.Removed != nil || c.Author.Name != "@fox") {
+			t.Fatalf("probe failure changed the author view: %+v", c.Author)
+		}
+	}
+	view, err := fx.app.GetComment(ctx, "p_1", v.Ref, detail.Comments[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Author.Removed != nil {
+		t.Fatalf("probe failure flagged the single read: %+v", view.Author)
+	}
+}
+
+func TestActorStatusAnswersDeterminedIdsOnly(t *testing.T) {
+	fx := setupBoard(t)
+	ctx := context.Background()
+	// c_a is stored, c_gone never was, c_err exists but its probe fails —
+	// the map must carry the first two and leave the third absent.
+	fx.threads.fail("c_err", errors.New("room store unavailable"))
+	fx.threads.rooms["c_err"] = drepo.ConversationInfo{ID: "c_err", ProjectID: "p_1"}
+	out, err := fx.app.ActorStatus(ctx, "p_1", []string{"c_a", "c_gone", "c_err", "c_a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"c_a": false, "c_gone": true}
+	if len(out) != len(want) {
+		t.Fatalf("actor status = %v, want %v", out, want)
+	}
+	for id, removed := range want {
+		if out[id] != removed {
+			t.Fatalf("actor status[%q] = %v, want %v (all: %v)", id, out[id], removed, out)
+		}
+	}
+	if _, ok := out["c_err"]; ok {
+		t.Fatalf("failed lookup answered %v, want the id absent", out["c_err"])
+	}
+	// A room deleted after an earlier true re-answers false — re-creation
+	// is a fact the next probe owns, not a sticky flag.
+	fx.threads.remove("c_a")
+	out, err = fx.app.ActorStatus(ctx, "p_1", []string{"c_a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["c_a"] != true {
+		t.Fatalf("removed room answered %v, want true", out["c_a"])
+	}
+	fx.threads.rooms["c_a"] = drepo.ConversationInfo{ID: "c_a", ProjectID: "p_1"}
+	out, err = fx.app.ActorStatus(ctx, "p_1", []string{"c_a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["c_a"] != false {
+		t.Fatalf("recreated room answered %v, want false", out["c_a"])
 	}
 }
 

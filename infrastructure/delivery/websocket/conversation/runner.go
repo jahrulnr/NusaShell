@@ -92,11 +92,14 @@ func (h *Hub) Run(ctx context.Context, convID, providerID, modelID, content stri
 }
 
 // Steer hands an input to the room's running turn, folded at its next safe
-// point. It reports false when no such turn runs. The input goes to the worker
-// that owns the turn — the hub keeps no mailbox — and a server caller does not
-// choose between steering and queueing: the running turn's position decides,
-// and text it never reaches becomes the next turn.
-func (h *Hub) Steer(convID string, in valueobject.UserInput) bool {
+// point. (false, nil) means no such turn runs or the turn refused the
+// input, so the caller may queue it; an error means the attempt itself
+// failed — the durable acceptance may already stand, so the caller must
+// not queue the same words again. The input goes to the worker that owns
+// the turn — the hub keeps no mailbox — and a server caller does not
+// choose between steering and queueing: the running turn's position
+// decides, and text it never reaches becomes the next turn.
+func (h *Hub) Steer(convID string, in valueobject.UserInput) (bool, error) {
 	h.mu.Lock()
 	live := false
 	for _, t := range h.turns {
@@ -108,12 +111,12 @@ func (h *Hub) Steer(convID string, in valueobject.UserInput) bool {
 	steerJob := h.jobControlSteer
 	h.mu.Unlock()
 	if !live || steerJob == nil {
-		return false
+		return false, nil
 	}
 	// Forward outside the lock: the callback reaches into the application, and
 	// the fold it feeds re-enters the hub through the turn's event stream.
-	receipt, ok := steerJob(convID, "", in)
-	return ok && receipt != nil
+	receipt, ok, err := steerJob(convID, "", in)
+	return ok && receipt != nil, err
 }
 
 // Cancel stops every running turn of the room; false when none runs. The

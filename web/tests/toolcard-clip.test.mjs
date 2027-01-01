@@ -1,9 +1,11 @@
 // B-138: Clip folds long output by lines OR characters; subagent reports
 // render through the chat Markdown sanitizer (heading, table, code).
-import { sleep } from './env.mjs';
+import { sleep, mockApi } from './env.mjs';
 import { installDOM, doc, Element } from './dom.mjs';
 installDOM();
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+const { state } = await import('../lib/store.js');
+const chat = await import('../lib/chat.js');
 
 // renderInto → DOMPurify needs innerHTML + a few Element APIs the stub DOM
 // did not ship. Enough structure for heading / table / codeblock asserts.
@@ -304,4 +306,39 @@ test('an open critic card shows the sent message before the review', async () =>
     assert.ok(sent < reviewHead, '"Sent to the critic" must come before "Review · "');
     assert.ok(sent < message && message < critique, 'the sent message must come before the critique');
   } finally { render(null, host); host.remove(); }
+});
+
+// #540: while a native sidekick call runs there is no output yet, so the row
+// named the room by its id's tail. The peer record the tray already fetched
+// carries the label — once it lands, the same card re-renders with @label.
+test('a running sidekick call shows the peer label once its record loads, before the result', async () => {
+  mockApi({
+    'GET /api/conversations/c_side540': () => ({ id: 'c_side540', label: 'lead-sidekick', title: 'Side hands', sidekickOf: 'c_lead540' }),
+  });
+  const lead = { id: 'c_lead540', info: { id: 'c_lead540', fusionId: 'f1', sidekickId: 'c_side540' } };
+  state.rooms.c_lead540 = lead;
+  const item = { id: 'tool-side-540', kind: 'tool', name: 'sidekick', input: '{"message":"do it"}', output: '', status: 'streaming' };
+  const vnode = () => html`<${ToolRow} item=${item} room=${lead} />`;
+  const host = mount(vnode());
+  try {
+    // No peer record yet: the id's tail is all the row can honestly show.
+    assert.ok(host.textContent.includes('@ide540'), `before peer: ${host.textContent}`);
+    assert.ok(!host.textContent.includes('lead-sidekick'));
+    // The tray's own read lands mid-call; the card re-renders with the label.
+    await chat.loadSide(lead, 'sidekick');
+    render(vnode(), host);
+    await sleep(20);
+    assert.ok(host.textContent.includes('@lead-sidekick'), `after peer: ${host.textContent}`);
+    assert.ok(host.textContent.includes('Side hands'));
+    // The settled answer keeps the same name — canonical output, not the cache.
+    const done = { ...item, id: 'tool-side-540-done', output: JSON.stringify({ status: 'completed', sidekick: { id: 'c_side540', label: 'lead-sidekick', title: 'Side hands' } }), status: 'settled' };
+    const doneHost = mount(html`<${ToolRow} item=${done} room=${lead} />`);
+    try {
+      assert.ok(doneHost.textContent.includes('@lead-sidekick'), `done: ${doneHost.textContent}`);
+    } finally { render(null, doneHost); doneHost.remove(); }
+  } finally {
+    render(null, host);
+    host.remove();
+    delete state.rooms.c_lead540;
+  }
 });

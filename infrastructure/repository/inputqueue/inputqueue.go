@@ -62,6 +62,9 @@ func (r *Repository) Accept(ctx context.Context, in entity.AcceptedInput) (entit
 		if existing.PayloadHash() != hash {
 			return entity.AcceptedInput{}, false, fmt.Errorf("%w: %s", entity.ErrInputConflict, in.InputID())
 		}
+		if !existing.Dedupable() {
+			return entity.AcceptedInput{}, false, fmt.Errorf("%w: %s", entity.ErrInputRecalled, in.InputID())
+		}
 		return existing, false, tx.Commit()
 	}
 

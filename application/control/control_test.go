@@ -86,6 +86,17 @@ func (f *fakeRooms) Info(_ context.Context, id string) (drepo.ConversationInfo, 
 	return drepo.ConversationInfo{}, apperror.NewNotFoundError("conversation "+id, nil)
 }
 
+func (f *fakeRooms) Exists(_ context.Context, id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, i := range f.infos {
+		if i.ID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // storedCount keeps a count the meta already recorded when the loaded
 // messages are shorter. That is an unreadable tail, not an empty room.
 func storedCount(stored, loaded int) int {

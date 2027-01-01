@@ -214,17 +214,18 @@ func TestHubCancelAnswersTrueOnlyWhenTheWorkerTakesIt(t *testing.T) {
 func TestSteerJournalOnlyTurnForwardsToTheWorker(t *testing.T) {
 	h := newHub(t, stubSender{})
 	steered := make(chan string, 1)
-	h.UseJobControl(nil, func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+	h.UseJobControl(nil, func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 		steered <- in.Text
-		return &appjob.SteeringReceipt{}, true
+		return &appjob.SteeringReceipt{}, true, nil
 	}, nil)
 	handler, seal, _ := h.Open("c_job", "send", valueobject.TurnOrigin{Kind: enum.TurnOriginConversation})
 	if handler == nil {
 		t.Fatal("surface refused the turn")
 	}
 	defer seal(true, nil)
-	if !h.Steer("c_job", valueobject.UserInput{Text: "second message"}) {
-		t.Fatal("steer reported not taken while the worker accepted it")
+	steeredOK, steerErr := h.Steer("c_job", valueobject.UserInput{Text: "second message"})
+	if !steeredOK || steerErr != nil {
+		t.Fatalf("steer reported not taken while the worker accepted it: %v %v", steeredOK, steerErr)
 	}
 	select {
 	case got := <-steered:
@@ -263,18 +264,18 @@ func TestJobOwnedSteerCommandReachesTheWorkerAndRecallNamesThatInput(t *testing.
 	var got []valueobject.UserInput
 	h := newHub(t, stubSender{})
 	h.UseJobControl(nil,
-		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 			if convID != "c_job" {
 				t.Errorf("steer conv = %q", convID)
-				return nil, false
+				return nil, false, nil
 			}
 			got = append(got, in)
 			receipt, err := box.SubmitBefore(in, 0, nil)
 			if err != nil {
 				t.Errorf("mailbox: %v", err)
-				return nil, false
+				return nil, false, nil
 			}
-			return receipt, true
+			return receipt, true, nil
 		},
 		func(convID, turnID, inputID string) error {
 			if convID != "c_job" {
@@ -328,12 +329,12 @@ func TestSteerRecallStoreFailureAnswersInternal(t *testing.T) {
 	box := appjob.NewSteeringInput()
 	h := newHub(t, stubSender{})
 	h.UseJobControl(nil,
-		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 			receipt, err := box.SubmitBefore(in, 0, nil)
 			if err != nil {
-				return nil, false
+				return nil, false, nil
 			}
-			return receipt, true
+			return receipt, true, nil
 		},
 		func(convID, turnID, inputID string) error {
 			return errors.New("the store is gone")
@@ -384,9 +385,9 @@ func TestSteerRecallStoreFailureAnswersInternal(t *testing.T) {
 func TestRefusedJobSteerStoresNothing(t *testing.T) {
 	calls := 0
 	h := newHub(t, stubSender{})
-	h.UseJobControl(nil, func(string, string, valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+	h.UseJobControl(nil, func(string, string, valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 		calls++
-		return nil, false
+		return nil, false, nil
 	}, func(string, string, string) error {
 		t.Fatal("recall ran for a steer the worker refused")
 		return nil
@@ -426,8 +427,8 @@ func TestLiveTurnWritesSteerableEvenWhenFalse(t *testing.T) {
 		}
 		return appconversation.SendResult{ConversationID: id, UserMessagePersisted: true}, nil
 	}})
-	h.UseJobControl(nil, func(string, string, valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
-		return &appjob.SteeringReceipt{}, true
+	h.UseJobControl(nil, func(string, string, valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
+		return &appjob.SteeringReceipt{}, true, nil
 	}, nil)
 	ws := dial(t, h)
 	sendCommand(t, ws, `{"type":"turn.send","requestId":"req-1","payload":{"providerId":"gw1","modelId":"m1","content":"hi"}}`)

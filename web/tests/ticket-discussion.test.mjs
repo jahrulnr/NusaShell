@@ -10,7 +10,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { calls, mockApi, sleep } from './env.mjs';
-import { resourceChanged } from '../lib/freshness.js';
+import { resourceChanged, revalidateResources } from '../lib/freshness.js';
 
 const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
@@ -54,8 +54,9 @@ const commentPage = (lo, hi, total, hasMore, nextCursor) => ({
   commentsPage: pg(total, hasMore, nextCursor),
 });
 
-function mountTicket() {
-  state.projectThreads = { p1: [] };
+function mountTicket(threads = []) {
+  state.projectThreads = { p1: threads };
+  state.actorStatus = {};
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   render(html`<${BoardPane} projectId="p1" open=${{ ref: 1, at: 1 }} />`, host);
@@ -954,4 +955,441 @@ test('D35 a ticket opens at its top, and only the owner\'s own reply moves to th
     unmount(host);
     Object.defineProperty(Element.prototype, 'scrollHeight', real);
   }
+});
+
+// ---------- removed-room actors (#542) ----------
+
+// threadActor builds the wire's actor view; `removed` is the server's
+// tri-state — true/false are definitive answers, null omits the field
+// (a lookup the server could not decide).
+const threadActor = (id, name, removed = false) => {
+  const a = { kind: 'thread', id, name };
+  if (removed !== null) a.removed = removed === true;
+  return a;
+};
+const threadComment = (seq, id, name, removed, body) => ({ ...cmt(seq), body: body || cmt(seq).body, author: threadActor(id, name, removed) });
+const threadActivity = (seq, id, name, removed) => ({ ...act(seq, 'status', 'done'), actor: threadActor(id, name, removed) });
+
+test('D36 a removed room\'s author reads "sample - room removed" with no link and no @@', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      comments: [threadComment(1, 'c_gone', '@sample', true)],
+      cpage: pg(1, false),
+      activity: [], apage: pg(0, false),
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the removed author', () => host.textContent.includes('sample - room removed'));
+  const rs = rows(host);
+  assert.equal(rs.length, 1);
+  assert.equal(rs[0].textContent.includes('@@'), false, 'no doubled @');
+  assert.equal(rs[0].textContent.includes('@sample'), false, 'the stored @name is not shown raw');
+  assert.equal(rs[0].querySelector('a[href^="#/c/"]'), null, 'a removed room carries no link');
+  unmount(host);
+});
+
+test('D37 a live room missing from the loaded thread page keeps its stored @name and link', async () => {
+  // threads is empty — the room exists but sits past the first page; the
+  // wire sent no removed flag, so nothing may call it removed.
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      comments: [threadComment(1, 'c_live', '@sample')],
+      cpage: pg(1, false),
+      activity: [], apage: pg(0, false),
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the stored author name', () => rows(host).length === 1 && rows(host)[0].textContent.includes('@sample'));
+  const rs = rows(host);
+  assert.equal(rs[0].textContent.includes('room removed'), false, 'an unlisted live room is not removed');
+  const link = rs[0].querySelector('a[href="#/c/c_live"]');
+  assert.ok(link, 'the live room keeps its link');
+  assert.equal(link.textContent, '@sample');
+  unmount(host);
+});
+
+test('D38 a live listed room shows its current label; a removed namesake stays marked', async () => {
+  // c_old stored "@sample" and is gone; c_new took the same label, and
+  // c_third was renamed since its comment — its row must follow the live
+  // label, not the stored snapshot.
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      comments: [
+        threadComment(1, 'c_old', '@sample', true),
+        threadComment(2, 'c_new', '@sample'),
+        threadComment(3, 'c_third', '@oldtag'),
+      ],
+      cpage: pg(3, false),
+      activity: [], apage: pg(0, false),
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket([
+    { id: 'c_new', label: 'sample', title: 'Sample room' },
+    { id: 'c_third', label: 'newtag', title: 'Third room' },
+  ]);
+  await until('the removed author', () => host.textContent.includes('sample - room removed') && rows(host).length === 3);
+  const rs = rows(host);
+  assert.ok(rs[0].textContent.includes('sample - room removed'), 'the removed room, oldest comment first');
+  assert.equal(rs[0].querySelector('a[href^="#/c/"]'), null, 'no link for the removed room');
+  assert.ok(rs[1].textContent.includes('@sample'), 'the live room shows its @label');
+  assert.equal(rs[1].textContent.includes('room removed'), false);
+  assert.ok(rs[1].querySelector('a[href="#/c/c_new"]'), 'the live room links by its own id');
+  assert.ok(rs[2].textContent.includes('@newtag'), 'a renamed room shows its current label, not the stored one');
+  assert.equal(rs[2].textContent.includes('@oldtag'), false);
+  unmount(host);
+});
+
+test('D39 activity actors follow the same removed and stored-name rules', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      comments: [],
+      cpage: pg(0, false),
+      activity: [
+        threadActivity(3, 'c_gone', '@sample', true),
+        threadActivity(2, 'c_live', '@sample'),
+        act(1, 'created'),
+      ],
+      apage: pg(3, false),
+    }),
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the empty comments', () => host.textContent.includes('No comments yet.'));
+  tab(host, 'History').click();
+  await until('the activity rows', () => rows(host).length === 3);
+  const rs = rows(host);
+  assert.ok(rs[0].textContent.includes('sample - room removed'), 'removed actor marked, newest first');
+  assert.equal(rs[0].textContent.includes('@@'), false);
+  assert.ok(rs[1].textContent.includes('@sample'), 'unlisted live actor keeps stored name');
+  assert.equal(rs[1].textContent.includes('room removed'), false);
+  assert.ok(rs[2].textContent.includes('You'), 'the owner still reads You');
+  unmount(host);
+});
+
+// Two loaded comment pages — head seqs 20..39, older seqs 1..19 — so a
+// test can prove a fix reaches rows a head-only refetch never touches.
+const olderPage = (make) => detailDoc({
+  comments: Array.from({ length: 19 }, (_, i) => make(i + 1)),
+  cpage: pg(39, false),
+  activity: [], apage: pg(0, false),
+});
+const headPage = () => detailDoc({ ...commentPage(20, 39, 39, true, 20), activity: [], apage: pg(0, false) });
+
+test('D40 a conversation deleted notice revalidates the loaded older author through actor-status', async () => {
+  const deadAuthor = threadActor('c_x', '@sample');
+  mockApi({
+    'GET /api/projects/p1/tickets/1': (call) => {
+      const q = new URL(call.url, 'http://x').searchParams;
+      if (q.has('commentsBefore')) {
+        return olderPage((seq) => (seq === 5 ? { ...cmt(5), body: 'dead-note', author: deadAuthor } : cmt(seq)));
+      }
+      return headPage();
+    },
+    'POST /api/projects/p1/tickets/actor-status': { removed: { c_x: true } },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the first page', () => host.textContent.includes('Showing 20 of 39'));
+  earlierBtn(host).click();
+  await until('both pages', () => rows(host).length === 39);
+  const deadRow = () => rows(host).find((r) => r.textContent.includes('dead-note'));
+  assert.ok(deadRow()?.textContent.includes('@sample'), 'the stored name before the notice');
+  assert.ok(deadRow().querySelector('a[href="#/c/c_x"]'), 'the link before the notice');
+  await type(host.querySelector('textarea[aria-label="Comment"]'), 'unsent draft');
+  const reads = detailCalls().length;
+  resourceChanged({ kind: 'conversation', id: 'c_x', deleted: true });
+  await until('the removed author', () => deadRow()?.textContent.includes('sample - room removed'));
+  // The notice re-asked only the actor id it names — one batched call.
+  const probes = calls.filter((c) => c.method === 'POST' && c.url.includes('/tickets/actor-status'));
+  assert.equal(probes.length, 1, 'one actor-status call for the notice');
+  assert.deepEqual(probes[0].body, { ids: ['c_x'] }, 'only the affected loaded actor id');
+  assert.equal(detailCalls().length, reads, 'the notice refetches no ticket page');
+  assert.equal(rows(host).length, 39, 'loaded pages stay');
+  assert.equal(deadRow().querySelector('a[href^="#/c/"]'), null, 'the dead link is gone');
+  assert.equal(host.querySelector('textarea[aria-label="Comment"]').value, 'unsent draft', 'the draft stays');
+  // A change naming a room no loaded row authors asks nothing.
+  resourceChanged({ kind: 'conversation', id: 'c_unrelated' });
+  await sleep(400);
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.url.includes('/tickets/actor-status')).length, 1, 'an unrelated room probes nothing');
+  unmount(host);
+});
+
+test('D41 a reconnect revalidates every loaded actor through actor-status', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': (call) => {
+      const q = new URL(call.url, 'http://x').searchParams;
+      if (q.has('commentsBefore')) {
+        return olderPage((seq) => {
+          if (seq === 3) return { ...cmt(3), body: 'dead-note', author: threadActor('c_dead', '@sample') };
+          if (seq === 2) return { ...cmt(2), body: 'err-note', author: threadActor('c_err', '@flaky') };
+          if (seq === 1) return { ...cmt(1), body: 'live-note', author: threadActor('c_live', '@steady') };
+          return cmt(seq);
+        });
+      }
+      return headPage();
+    },
+    // c_dead is gone, c_live is stored, c_err's lookup failed — the
+    // contract leaves failed ids absent, so its row keeps the old answer.
+    'POST /api/projects/p1/tickets/actor-status': { removed: { c_dead: true, c_live: false } },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the first page', () => host.textContent.includes('Showing 20 of 39'));
+  earlierBtn(host).click();
+  await until('both pages', () => rows(host).length === 39);
+  const rowFor = (text) => rows(host).find((r) => r.textContent.includes(text));
+  assert.ok(rowFor('dead-note').textContent.includes('@sample'), 'stored name before reconcile');
+  await type(host.querySelector('textarea[aria-label="Comment"]'), 'keep me');
+  const reads = detailCalls().length;
+  const olderReads = calls.filter((c) => c.method === 'GET' && c.url.includes('commentsBefore=')).length;
+  revalidateResources();
+  await until('the dead author marked', () => rowFor('dead-note')?.textContent.includes('sample - room removed'));
+  const probes = calls.filter((c) => c.method === 'POST' && c.url.includes('/tickets/actor-status'));
+  assert.equal(probes.length, 1, 'one batched call covers every loaded actor');
+  assert.deepEqual(new Set(probes[0].body.ids), new Set(['c_dead', 'c_err', 'c_live']), 'every loaded thread actor id, deduplicated');
+  assert.ok(rowFor('err-note').textContent.includes('@flaky'), 'a failed lookup keeps the stored name');
+  assert.equal(rowFor('err-note').textContent.includes('room removed'), false, 'unknown is not removed');
+  assert.ok(rowFor('live-note').textContent.includes('@steady'), 'a confirmed-live room keeps its stored @name');
+  // The reconnect's own freshness re-reads the head page once; no loaded
+  // older page is fetched again — the actor-status answer patched the row.
+  assert.equal(detailCalls().length, reads + 1, 'only the head page re-reads');
+  assert.equal(calls.filter((c) => c.method === 'GET' && c.url.includes('commentsBefore=')).length, olderReads, 'no older page is refetched');
+  assert.equal(rows(host).length, 39, 'loaded pages stay');
+  assert.equal(host.querySelector('textarea[aria-label="Comment"]').value, 'keep me', 'the draft stays');
+  unmount(host);
+});
+
+test('D42 a re-created room\'s actor-status false clears the wire\'s removed flag', async () => {
+  // The wire said removed at read time; a later conversation change (the
+  // room was deleted and re-created under the same id) revalidates and the
+  // authoritative false wins — the row is live again, link included.
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      comments: [threadComment(1, 'c_x', '@sample', true)],
+      cpage: pg(1, false),
+      activity: [], apage: pg(0, false),
+    }),
+    'POST /api/projects/p1/tickets/actor-status': { removed: { c_x: false } },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the removed author', () => rows(host)[0]?.textContent.includes('sample - room removed'));
+  assert.equal(rows(host)[0].querySelector('a[href^="#/c/"]'), null, 'no link while removed');
+  resourceChanged({ kind: 'conversation', id: 'c_x' });
+  await until('the live author again', () => {
+    const r = rows(host)[0];
+    return r?.textContent.includes('@sample') && !!r.querySelector('a[href="#/c/c_x"]');
+  });
+  assert.equal(rows(host)[0].textContent.includes('room removed'), false);
+  unmount(host);
+});
+
+test('D43 a failed actor-status read keeps the previous answer', async () => {
+  mockApi({
+    'GET /api/projects/p1/tickets/1': detailDoc({
+      comments: [threadComment(1, 'c_x', '@sample', true)],
+      cpage: pg(1, false),
+      activity: [], apage: pg(0, false),
+    }),
+    'POST /api/projects/p1/tickets/actor-status': [500, { code: 'boom', detail: 'store down' }],
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  const host = mountTicket();
+  await until('the removed author', () => rows(host)[0]?.textContent.includes('sample - room removed'));
+  resourceChanged({ kind: 'conversation', id: 'c_x', deleted: true });
+  await until('the probe answered', () => calls.some((c) => c.method === 'POST' && c.url.includes('/tickets/actor-status')));
+  await sleep(50);
+  assert.ok(rows(host)[0].textContent.includes('sample - room removed'), 'a failed read decides nothing — the wire flag stands');
+  assert.equal(rows(host)[0].querySelector('a[href^="#/c/"]'), null);
+  unmount(host);
+});
+
+// mountOpenTicket renders the pane with the ticket already open and does
+// not touch state.actorStatus — the reopen tests need the map to survive
+// the close, exactly as it does in the app.
+function mountOpenTicket(at = 1, props = {}) {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BoardPane} projectId="p1" open=${{ ref: 1, at }} ${props} />`, host);
+  return host;
+}
+
+test('D44 a reopen shows the wire\'s fresh removed flag over a cached "live" answer', async () => {
+  // First open: the room is stored, so the read caches "not removed".
+  // The pane closes, the room is deleted unseen, and the reopen's read —
+  // not a probe — must show "room removed" at once.
+  let reads = 0;
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => {
+      reads++;
+      return detailDoc({
+        comments: [threadComment(1, 'c_x', '@sample', reads > 1)],
+        cpage: pg(1, false),
+        activity: [], apage: pg(0, false),
+      });
+    },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  state.actorStatus = {};
+  const host1 = mountOpenTicket(1);
+  await until('the live author', () => rows(host1)[0]?.textContent.includes('@sample'));
+  assert.equal(state.actorStatus.c_x, false, 'the first read cached "not removed"');
+  unmount(host1); // the pane closes — the cached answer survives
+  const host2 = mountOpenTicket(2);
+  await until('the removed author on reopen', () => rows(host2)[0]?.textContent.includes('sample - room removed'));
+  const r = rows(host2)[0];
+  assert.equal(r.textContent.includes('@@'), false);
+  assert.equal(r.querySelector('a[href^="#/c/"]'), null, 'no link for the removed room');
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.url.includes('actor-status')).length, 0, 'the wire told the truth — no probe ran');
+  unmount(host2);
+});
+
+test('D45 a reopen clears a cached "removed" when the fresh wire says the room lives', async () => {
+  // Mirror of D44: the room was gone at first read, re-created while the
+  // pane was closed, and the reopen's wire answers removed:false — the
+  // row is live again immediately, link included.
+  let reads = 0;
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => {
+      reads++;
+      return detailDoc({
+        comments: [threadComment(1, 'c_x', '@sample', reads === 1)],
+        cpage: pg(1, false),
+        activity: [], apage: pg(0, false),
+      });
+    },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  state.actorStatus = {};
+  const host1 = mountOpenTicket(1);
+  await until('the removed author', () => rows(host1)[0]?.textContent.includes('sample - room removed'));
+  assert.equal(state.actorStatus.c_x, true, 'the first read cached "removed"');
+  unmount(host1);
+  const host2 = mountOpenTicket(2);
+  await until('the live author on reopen', () => {
+    const r = rows(host2)[0];
+    return r?.textContent.includes('@sample') && !!r.querySelector('a[href="#/c/c_x"]');
+  });
+  assert.equal(rows(host2)[0].textContent.includes('room removed'), false);
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.url.includes('actor-status')).length, 0, 'no probe ran');
+  unmount(host2);
+});
+
+test('D46 a hidden board pane probes nothing and reconciles the moment it shows', async () => {
+  let gone = false;
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc({
+      comments: [threadComment(1, 'c_x', '@sample', gone)],
+      cpage: pg(1, false),
+      activity: [], apage: pg(0, false),
+    }),
+    'POST /api/projects/p1/tickets/actor-status': { removed: { c_x: true } },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  state.actorStatus = {};
+  const probes = () => calls.filter((c) => c.method === 'POST' && c.url.includes('actor-status'));
+  // active=false is the board tab covered by another side-pane tab: the
+  // controller stays alive but nothing may probe.
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${BoardPane} projectId="p1" open=${{ ref: 1, at: 1 }} active=${false} />`, host);
+  await until('the ticket loaded while hidden', () => rows(host).length === 1);
+  gone = true; // the room is deleted while the pane is covered
+  resourceChanged({ kind: 'conversation', id: 'c_x', deleted: true });
+  revalidateResources();
+  await sleep(400);
+  assert.equal(probes().length, 0, 'a hidden pane fires no probes');
+  // The board tab shows: the pane reconciles every loaded actor at once.
+  render(html`<${BoardPane} projectId="p1" open=${{ ref: 1, at: 1 }} active=${true} />`, host);
+  await until('the reconcile probe', () => probes().length === 1);
+  assert.deepEqual(probes()[0].body, { ids: ['c_x'] }, 'the reconcile asks the loaded actor');
+  await until('the removed author', () => rows(host)[0]?.textContent.includes('sample - room removed'));
+  unmount(host);
+});
+
+test('D47 a hidden window probes nothing; the wake pass reconciles on return', async () => {
+  // gone flips when the room is deleted during the hidden stretch — every
+  // read after it carries the wire's removed flag, as the server would.
+  let gone = false;
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => detailDoc({
+      comments: [threadComment(1, 'c_x', '@sample', gone)],
+      cpage: pg(1, false),
+      activity: [], apage: pg(0, false),
+    }),
+    'POST /api/projects/p1/tickets/actor-status': { removed: { c_x: true } },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  state.actorStatus = {};
+  const probes = () => calls.filter((c) => c.method === 'POST' && c.url.includes('actor-status'));
+  const host = mountOpenTicket(1);
+  await until('the ticket loaded', () => rows(host).length === 1);
+  document.hidden = true;
+  try {
+    gone = true; // the room is deleted while the window is hidden
+    resourceChanged({ kind: 'conversation', id: 'c_x', deleted: true });
+    revalidateResources();
+    await sleep(400);
+    assert.equal(probes().length, 0, 'a hidden window fires no probes');
+    document.hidden = false;
+    revalidateResources(); // the wake pass the app fires on becoming visible
+    await until('the wake reconcile', () => probes().length === 1);
+    await until('the removed author', () => rows(host)[0]?.textContent.includes('sample - room removed'));
+  } finally {
+    document.hidden = false;
+    unmount(host);
+  }
+});
+
+test('D48 a reopen whose wire omits removed keeps the cached "removed" — an undecided lookup says nothing', async () => {
+  // First read: the room is gone, removed:true caches. The pane closes;
+  // on reopen the server's probe fails, so the wire carries no flag at
+  // all — neither true nor false. The known removal must stand: absent
+  // is not "live".
+  let reads = 0;
+  mockApi({
+    'GET /api/projects/p1/tickets/1': () => {
+      reads++;
+      return detailDoc({
+        comments: [threadComment(1, 'c_x', '@sample', reads === 1 ? true : null)],
+        cpage: pg(1, false),
+        activity: [], apage: pg(0, false),
+      });
+    },
+    'GET /api/projects/p1/tickets': LIST_EMPTY,
+    'GET /api/projects/p1/conversations': [],
+  });
+  state.projectThreads = { p1: [] };
+  state.actorStatus = {};
+  const host1 = mountOpenTicket(1);
+  await until('the removed author', () => rows(host1)[0]?.textContent.includes('sample - room removed'));
+  assert.equal(state.actorStatus.c_x, true, 'the first read cached "removed"');
+  unmount(host1);
+  const host2 = mountOpenTicket(2);
+  await until('the row renders', () => rows(host2).length === 1);
+  await sleep(50);
+  const r = rows(host2)[0];
+  assert.ok(r.textContent.includes('sample - room removed'), 'the undecided wire did not clear the known removal');
+  assert.equal(r.querySelector('a[href^="#/c/"]'), null, 'still no link while removed stands');
+  assert.equal(state.actorStatus.c_x, true, 'the absent flag wrote nothing');
+  unmount(host2);
 });

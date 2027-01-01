@@ -97,6 +97,48 @@ func TestAcceptDedupesSamePayloadAndConflictsDifferent(t *testing.T) {
 	}
 }
 
+// A dedupe hit on a recalled record refuses: the owner's withdrawal left
+// no standing acceptance to answer, so the retry is ErrInputRecalled —
+// never a silent ack for words nothing will deliver. The hash check keeps
+// its priority: a different payload under the recalled id is still the
+// conflict. Persisted and claimed records stay dedupable — their idempotent
+// answer is the contract every retry relies on.
+func TestAcceptDedupesRefusesRecalledButKeepsLiveStatuses(t *testing.T) {
+	r := open(t)
+	ctx := context.Background()
+
+	accept(t, r, input(t, "in_rc", "c_1", "g_1", "withdrawn"))
+	if err := r.Recall(ctx, "in_rc", t0); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := r.Accept(ctx, input(t, "in_rc", "c_1", "g_1", "withdrawn"))
+	if !errors.Is(err, entity.ErrInputRecalled) {
+		t.Fatalf("same-payload retry of a recalled id: %v, want ErrInputRecalled", err)
+	}
+	_, _, err = r.Accept(ctx, input(t, "in_rc", "c_1", "g_1", "different"))
+	if !errors.Is(err, entity.ErrInputConflict) {
+		t.Fatalf("different payload on a recalled id: %v, want ErrInputConflict", err)
+	}
+
+	// Claimed and persisted records keep answering the standing
+	// acceptance — the idempotent retry is their contract.
+	accept(t, r, input(t, "in_cl", "c_1", "g_1", "claimed words"))
+	if _, err := r.Claim(ctx, "in_cl", "cl_1", t0); err != nil {
+		t.Fatal(err)
+	}
+	again, created, err := r.Accept(ctx, input(t, "in_cl", "c_1", "g_1", "claimed words"))
+	if err != nil || created || again.Status() != enum.InputStatusClaimed {
+		t.Fatalf("claimed dedupe: created=%v status=%s err=%v", created, again.Status(), err)
+	}
+	if err := r.MarkPersisted(ctx, "in_cl", t0); err != nil {
+		t.Fatal(err)
+	}
+	again, created, err = r.Accept(ctx, input(t, "in_cl", "c_1", "g_1", "claimed words"))
+	if err != nil || created || again.Status() != enum.InputStatusPersisted {
+		t.Fatalf("persisted dedupe: created=%v status=%s err=%v", created, again.Status(), err)
+	}
+}
+
 func TestAcceptRefusesThe129thItem(t *testing.T) {
 	r := open(t)
 	for i := range entity.MaxQueuedInputs {

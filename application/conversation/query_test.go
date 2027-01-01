@@ -2,9 +2,11 @@ package appconversation
 
 import (
 	"testing"
+	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -52,5 +54,67 @@ func TestConversationQueries(t *testing.T) {
 	}
 	if _, err := app.History(t.Context(), "missing", 0, 1); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("missing History → %v, want 404", err)
+	}
+}
+
+// Exists answers from the stored record, not the app's room projection: a
+// detached side room is hidden from Info (404) yet still on disk, so it
+// exists; only a truly missing record answers false. Board actor status
+// reads this — a detached room must never render "room removed".
+func TestExistsReadsStoredRoomNotProjection(t *testing.T) {
+	app, _ := fixture(t, okHandler)
+	ctx := t.Context()
+
+	if exists, err := app.Exists(ctx, "never-stored"); err != nil || exists {
+		t.Fatalf("missing room exists=%v err=%v, want false, nil", exists, err)
+	}
+
+	plain, err := aggregate.NewConversation("plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := app.Exists(ctx, "plain"); err != nil || !exists {
+		t.Fatalf("stored room exists=%v err=%v, want true, nil", exists, err)
+	}
+
+	lead, err := aggregate.NewConversation("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(ctx, lead); err != nil {
+		t.Fatal(err)
+	}
+	side, err := aggregate.NewConversation("side")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := side.SetSideOf(enum.RoomSidekick, "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(ctx, side); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.DetachSide(ctx, "side", "lead", enum.RoomSidekick, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Info(ctx, "side"); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("detached Info → %v, want 404", err)
+	}
+	if exists, err := app.Exists(ctx, "side"); err != nil || !exists {
+		t.Fatalf("detached room exists=%v err=%v, want true, nil — stored is not removed", exists, err)
+	}
+
+	if err := app.deps.Convs.Delete(ctx, "plain"); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := app.Exists(ctx, "plain"); err != nil || exists {
+		t.Fatalf("deleted room exists=%v err=%v, want false, nil", exists, err)
+	}
+
+	if _, err := app.Exists(ctx, "bad/id"); err == nil {
+		t.Fatal("invalid id answered a nil error")
 	}
 }

@@ -140,7 +140,7 @@ export function SidePane({ room: r, browser, pane, setPane }) {
     ${offeredPane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
     ${(tabs.files || offeredPane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} active=${offeredPane === 'files'} /></div>`}
     ${(tabs.git || offeredPane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} roots=${roots} /></div>`}
-    ${(tabs.board || offeredPane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} /></div>`}
+    ${(tabs.board || offeredPane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} active=${offeredPane === 'board'} /></div>`}
     ${(tabs.terminal || offeredPane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${offeredPane === 'terminal'} /></div>`}
   </aside>`;
 }

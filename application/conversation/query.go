@@ -84,6 +84,23 @@ func (app *ConversationApp) Info(ctx context.Context, id string) (drepo.Conversa
 	return info, nil
 }
 
+// Exists reports whether the room's stored record is still present — the
+// narrow probe board reads use to mark actors whose room was deleted.
+// Unlike Info it answers storage, not visibility: it skips the projection
+// decoration and the side-room rules, so a detached side room still
+// exists.
+func (app *ConversationApp) Exists(ctx context.Context, id string) (bool, error) {
+	deps := app.depsSnapshot()
+	_, err := deps.Convs.Info(ctx, id)
+	if err != nil {
+		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // AgentRoom reports whether the stored room runs an agent. A missing room
 // is not one. Admission uses this so an agent turn opens as preparing.
 func (app *ConversationApp) AgentRoom(convID string) bool {

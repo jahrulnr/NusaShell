@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -369,6 +370,19 @@ func (d Deps) AcceptOwnerInput(ctx context.Context, convID string, origin valueo
 	}
 	stored, created, err := d.Inputs.Accept(ctx, rec)
 	if err != nil {
+		// The queue's refusals are domain sentinels; this is the one
+		// funnel every acceptance crosses, so the protocol answers —
+		// 409 conflict, 410 recalled, 429 full — are decided here, once,
+		// for the REST queue, the socket's steer, and the send paths
+		// alike. The sentinel stays the cause, so errors.Is still finds it.
+		switch {
+		case errors.Is(err, entity.ErrInputConflict):
+			return "", false, apperror.New(409, "accepted input conflicts with a different payload", err)
+		case errors.Is(err, entity.ErrInputRecalled):
+			return "", false, apperror.New(410, "accepted input was recalled", err)
+		case errors.Is(err, entity.ErrQueueFull):
+			return "", false, apperror.New(429, "accepted input queue full", err)
+		}
 		return "", false, err
 	}
 	return stored.InputID(), created, nil

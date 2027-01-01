@@ -381,7 +381,7 @@ func TestPreWaitSteerIntoRunningLeadTurnReleasesWait(t *testing.T) {
 			gate := rig.gateLeadCall(text)
 			turnA, _ := rig.startLeadTurn(t, text)
 			rig.waitGate(t, gate, "the "+role.String()+" lead turn")
-			if _, ok := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnA, prewaitSteerInput("steer before the wait", "req-pre")); !ok {
+			if _, ok, err := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnA, prewaitSteerInput("steer before the wait", "req-pre")); err != nil || !ok {
 				t.Fatal("the steer into the lead's running turn was refused")
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -407,7 +407,7 @@ func TestPreWaitSteerIntoRunningLeadTurnReleasesHandOff(t *testing.T) {
 			gate := rig.gateLeadCall(text)
 			turnA, _ := rig.startLeadTurn(t, text)
 			rig.waitGate(t, gate, "the "+role.String()+" lead turn")
-			if _, ok := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnA, prewaitSteerInput("steer before the handoff", "req-pre")); !ok {
+			if _, ok, err := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnA, prewaitSteerInput("steer before the handoff", "req-pre")); err != nil || !ok {
 				t.Fatal("the steer into the lead's running turn was refused")
 			}
 			in := appcontrol.HandoffInput{Message: "redirect the " + role.String()}
@@ -446,7 +446,7 @@ func TestPreWaitSteerToQueuedTurnReleasesOnlyItsOwnWait(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, ok := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnB, prewaitSteerInput("steer for turn B", "req-b")); !ok {
+	if _, ok, err := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnB, prewaitSteerInput("steer for turn B", "req-b")); err != nil || !ok {
 		t.Fatal("the steer into queued turn B was refused")
 	}
 
@@ -488,7 +488,7 @@ func TestPreWaitSteerConsumedOnceAcrossWaits(t *testing.T) {
 	turnA, _ := rig.startLeadTurn(t, "prewait marker consume waits on the sidekick")
 	rig.waitGate(t, gate, "the lead turn")
 
-	if _, ok := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnA, prewaitSteerInput("first steer", "req-one")); !ok {
+	if _, ok, err := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnA, prewaitSteerInput("first steer", "req-one")); err != nil || !ok {
 		t.Fatal("the first steer into the lead's running turn was refused")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -502,7 +502,7 @@ func TestPreWaitSteerConsumedOnceAcrossWaits(t *testing.T) {
 		t.Fatalf("the second wait released on the same input again: %v", err)
 	}
 
-	if _, ok := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnA, prewaitSteerInput("second steer", "req-two")); !ok {
+	if _, ok, err := rig.convApp.AcceptSteer(t.Context(), "c_lead", turnA, prewaitSteerInput("second steer", "req-two")); err != nil || !ok {
 		t.Fatal("the second steer into the lead's running turn was refused")
 	}
 	out, err = rig.control.AwaitHandoff(ctx, "c_lead", enum.RoomSidekick, false)

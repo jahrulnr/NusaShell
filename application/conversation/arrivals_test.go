@@ -31,11 +31,11 @@ func TestExactTurnSteerRecordsArrival(t *testing.T) {
 	}
 
 	relay := valueobject.NewRelay("c_sender", "", "sender room")
-	receipt, ok := app.AcceptSteer(t.Context(), "c_exact", "turn-live", valueobject.UserInput{
+	receipt, ok, err := app.AcceptSteer(t.Context(), "c_exact", "turn-live", valueobject.UserInput{
 		Text: "exact relay", Relay: &relay,
 	})
-	if !ok || receipt == nil {
-		t.Fatalf("exact steer receipt=%v ok=%v", receipt, ok)
+	if err != nil || !ok || receipt == nil {
+		t.Fatalf("exact steer receipt=%v ok=%v err=%v", receipt, ok, err)
 	}
 	got := app.LastArrival("c_exact")
 	if got.Seq != 1 || got.Via != "steer" || got.Source != "thread" || got.Preview != "exact relay" || got.InputID == "" {

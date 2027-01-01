@@ -129,6 +129,11 @@ type ConversationApp struct {
 	// the mailbox, and a transport that names a turn reaches it here instead of
 	// keeping one of its own. Cleared when the send returns.
 	steering map[string]map[string]*appjob.SteeringInput
+	// inputLocks serializes each input id's durable acceptance against its
+	// recall — see lockInput. Keyed by inputId; entries are refcounted and
+	// die with their last holder, so the map cannot grow without bound.
+	inputLocks   sync.Map // inputId -> *inputLock
+	inputLocksMu sync.Mutex
 
 	uploads drepo.Uploads
 	picks   drepo.Picks

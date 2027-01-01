@@ -267,6 +267,11 @@ export const api = {
   attachTicketFiles: (pid, ref, form) => request('POST', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/files`, { body: form }),
   detachTicketFile: (pid, ref, fid) => request('DELETE', `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/files/${id(fid)}`),
   ticketFileURL: (pid, ref, fid) => `/api/projects/${id(pid)}/tickets/${id(ticketRef(ref))}/files/${id(fid)}`,
+  // actorStatus revalidates whether the named conversation rooms still
+  // exist — the server's answer for actors on ticket rows already loaded.
+  // ids is one batch of at most 100; the answer's `removed` map holds only
+  // the ids whose lookup succeeded.
+  actorStatus: (pid, ids) => request('POST', `/api/projects/${id(pid)}/tickets/actor-status`, { body: { ids } }),
   createProject: (doc) => request('POST', '/api/projects', { body: doc }),
   updateProject: (pid, doc) => request('PUT', `/api/projects/${id(pid)}`, { body: doc }),
   pinProject: (pid, pinned) => request('PATCH', `/api/projects/${id(pid)}`, { body: { pinned } }),

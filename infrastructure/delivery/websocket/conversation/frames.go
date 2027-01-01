@@ -399,8 +399,13 @@ type steerRecallCommandPayload struct {
 
 // steerInputPayload is the journal payload for turn.steer_ack and
 // turn.steer_recalled — the inputId is the turn.steer requestId.
+// Disposition rides only the direct post-terminal ack: "queued" when the
+// durable record still waits on the room, "persisted" when its line
+// already committed. A live ack omits it — the journaled frame is the
+// record.
 type steerInputPayload struct {
-	InputID string `json:"inputId"`
+	InputID     string `json:"inputId"`
+	Disposition string `json:"disposition,omitempty"`
 }
 
 // steerStatePayload is one submitted input's receipt state — the bounded

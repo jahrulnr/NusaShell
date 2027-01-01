@@ -266,6 +266,9 @@ type fakeRunner struct {
 	lateReply string
 	// refuseSteer makes Steer answer false, as a turn whose fold gate said no.
 	refuseSteer bool
+	// steerErr makes Steer fail the attempt — the durable acceptance may
+	// already stand, so the channel must not queue the words again.
+	steerErr error
 }
 
 func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content string, attachments []valueobject.Attachment, opts appjob.SendOptions, observe event.TurnEventHandler) (string, appconversation.SendResult, error) {
@@ -337,14 +340,17 @@ func (f *fakeRunner) Run(_ context.Context, convID, providerID, modelID, content
 	}
 	return convID, result, nil
 }
-func (f *fakeRunner) Steer(convID string, in valueobject.UserInput) bool {
+func (f *fakeRunner) Steer(convID string, in valueobject.UserInput) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.busy[convID] || f.refuseSteer {
-		return false
+		return false, nil
+	}
+	if f.steerErr != nil {
+		return false, f.steerErr
 	}
 	f.steers = append(f.steers, modelText(in))
-	return true
+	return true, nil
 }
 func (f *fakeRunner) Cancel(convID string) bool {
 	f.mu.Lock()
@@ -1958,6 +1964,38 @@ func TestChatIntakeSteerMode(t *testing.T) {
 	app.process(ctx, ownerMsg("42", "6", "refused fold"))
 	if len(runner.steers) != 1 || len(runner.calls) != 5 {
 		t.Fatalf("refused fold: steers = %q runs = %+v", runner.steers, runner.calls)
+	}
+}
+
+// A steer that fails — not refuses — is not a queue signal: the durable
+// acceptance may already stand, so the same words must not be queued a
+// second time. The chat hears the failure and no turn runs.
+func TestChatIntakeSteerFailureRepliesWithoutQueueing(t *testing.T) {
+	app, ch, runner, _, _ := setup(t)
+	ctx := context.Background()
+	app.process(ctx, msg("42", "1", "hello"))
+	convID := runner.calls[0].convID
+	runner.busy[convID] = true
+	app.contacts.(*fakeContacts).intake = enum.ChannelIntakeSteer
+	ch.take() // the first turn's reply — the assertions below count only the steer's
+
+	runner.steerErr = errors.New("the store lost the input")
+	app.process(ctx, ownerMsg("42", "2", "fold me"))
+
+	if len(runner.steers) != 0 || len(runner.calls) != 1 {
+		t.Fatalf("steer failure: steers = %q runs = %+v — the words must not queue a second time", runner.steers, runner.calls)
+	}
+	got := ch.take()
+	if len(got) != 1 || !strings.Contains(got[0], "did not go through") {
+		t.Fatalf("steer failure reply = %q, want the turn error", got)
+	}
+
+	// A clean refusal still queues — only the error path changed.
+	runner.steerErr = nil
+	runner.refuseSteer = true
+	app.process(ctx, ownerMsg("42", "3", "refused fold"))
+	if len(runner.steers) != 0 || len(runner.calls) != 2 {
+		t.Fatalf("clean refusal: steers = %q runs = %+v — (false, nil) must still queue", runner.steers, runner.calls)
 	}
 }
 

@@ -216,9 +216,9 @@ func (r *jobRunner) Run(ctx context.Context, convID, providerID, modelID, conten
 	return convID, result, err
 }
 
-func (r *jobRunner) Steer(string, valueobject.UserInput) bool { return false }
-func (r *jobRunner) Cancel(string) bool                       { return false }
-func (r *jobRunner) Busy(string) bool                         { return false }
+func (r *jobRunner) Steer(string, valueobject.UserInput) (bool, error) { return false, nil }
+func (r *jobRunner) Cancel(string) bool                                { return false }
+func (r *jobRunner) Busy(string) bool                                  { return false }
 
 // e2eContacts is the job side's contact port: every channel turn is
 // admitted as the trusted contact Ana, whose rules turn all three

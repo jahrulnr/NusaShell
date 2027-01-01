@@ -9,7 +9,7 @@ import { api, errorText, ticketRef } from '../lib/api.js';
 import { state, useStore, emit, toast, askConfirm, currentRoomId } from '../lib/store.js';
 import { loadProjectThreads, PROJECT_THREADS } from '../lib/chat.js';
 import { createTicketDetail } from '../lib/ticket-detail.js';
-import { ticketCandidate, filterQuery, refQuery, activeFilterChips, defaultFilters, blockedSummary, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
+import { ticketCandidate, filterQuery, refQuery, activeFilterChips, defaultFilters, blockedSummary, threadName, actorLabel, actorHref, noteActorWire, refreshActorStatus, STATUS, KIND, PRIORITY, STATUS_ORDER, KIND_ORDER, PRIORITY_ORDER } from '../lib/board.js';
 import { onResourceChange } from '../lib/freshness.js';
 import { neighbour, recentTickets, recordRecent } from '../lib/board-nav.js';
 import { useAutoGrow } from '../lib/autogrow.js';
@@ -30,13 +30,6 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / (1 << 20)).toFixed(1) + ' MB');
-
-// threadName names a project thread the way tickets do: its @label when the
-// allocator gave one, else its title.
-export function threadName(t) {
-  if (!t) return 'a thread';
-  return t.label ? '@' + t.label : t.title || 'a thread';
-}
 
 // assigneeName renders one actor view for rows and fields.
 function actorName(a) {
@@ -68,7 +61,7 @@ function useThreads(pid) {
 // and an open detail compare equal however either side wrote the ref.
 const normalizeTicketRef = (ref) => ticketRef(ref).replace(/^0+(?=\d+$)/, '');
 
-export function BoardPane({ projectId, open, room }) {
+export function BoardPane({ projectId, open, room, active = true }) {
   useStore();
   const gen = useRef(0);
   const dgen = useRef(0);
@@ -196,6 +189,7 @@ export function BoardPane({ projectId, open, room }) {
           projectId, ref,
           read: (opts) => api.ticket(projectId, ref, opts),
           readComment: (cid) => api.getTicketComment(projectId, ref, cid),
+          onActors: noteActorWire,
         }),
       };
     }
@@ -374,6 +368,56 @@ export function BoardPane({ projectId, open, room }) {
       loadDetail(ref, { quiet: true });
     })();
   }), [projectId]);
+
+  // loadedActorIds names the thread actors the open ticket's loaded
+  // comment and history pages carry — the ids actor-status revalidation
+  // re-checks. Reads go through ctlRef so a notice landing between renders
+  // still sees the live controller.
+  const loadedActorIds = () => {
+    const ctl = ctlRef.current.ctl;
+    if (!ctl) return [];
+    const ids = new Set();
+    for (const row of ctl.comments.getState().rows) {
+      if (row.author?.kind === 'thread' && row.author.id) ids.add(row.author.id);
+    }
+    for (const row of ctl.history.getState().rows) {
+      if (row.actor?.kind === 'thread' && row.actor.id) ids.add(row.actor.id);
+    }
+    return [...ids];
+  };
+
+  // Conversation changes and full passes (reconnect, wake) re-validate the
+  // removed status of the thread actors the loaded comment and history
+  // pages name, through the server's actor-status endpoint — never a guess
+  // from the thread list's first page or a bare 404, since a detached room
+  // answers 404 while stored and ids can be re-created. A change re-asks
+  // only the loaded actors it names; a full pass re-asks them all. Answers
+  // land in state.actorStatus and rows update in place — pages, scroll,
+  // focus, and drafts stay. Probes run only while the pane is actually
+  // showing — a retained controller is not proof of visibility — and a
+  // hidden stretch is reconciled the moment it shows again. Fresh reads
+  // feed the same map through onActors, so a reopen never waits on a
+  // probe for truth the wire already carried.
+  useEffect(() => {
+    const off = onResourceChange('conversation', ({ all, changes }) => {
+      if (!active || document.hidden) return;
+      if (!ctlRef.current.ctl) return;
+      if (all) {
+        refreshActorStatus(projectId, loadedActorIds());
+        return;
+      }
+      const wanted = new Set(changes.map((c) => c.id).filter(Boolean));
+      if (!wanted.size) return;
+      const ids = loadedActorIds().filter((id) => wanted.has(id));
+      if (ids.length) refreshActorStatus(projectId, ids);
+    });
+    // Becoming visible — the board tab shown again — reconciles what
+    // loaded or changed while hidden.
+    if (active && !document.hidden && ctlRef.current.ctl) {
+      refreshActorStatus(projectId, loadedActorIds());
+    }
+    return off;
+  }, [projectId, active]);
 
   // Pane-scoped keys: Escape walks back, '/' focuses the search.
   const onKeyDown = (e) => {
@@ -1601,16 +1645,15 @@ function Discussion({ ctl, projectId, t, threads, scrollRef, posted, reloadQuiet
 }
 
 function CommentItem({ c, projectId, t, threads, ctl, reloadQuiet }) {
+  useStore(); // an actor-status answer can mark this author removed while the row stays mounted
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const area = useRef();
-  const author = c.author?.kind === 'owner' ? 'You' : c.author?.id
-    ? threadName(threads.find((x) => x.id === c.author.id) || { label: c.author.name, title: c.author.name })
-    : 'a thread';
-  const href = c.author?.kind === 'thread' && c.author.id ? '#/c/' + encodeURIComponent(c.author.id) : null;
+  const author = actorLabel(c.author, threads);
+  const href = actorHref(c.author);
   const overflowing = descOverflows(c.body);
   const clamped = overflowing && !expanded;
   // Only the owner edits their own comments, and never on an archived
@@ -1691,9 +1734,8 @@ function CommentItem({ c, projectId, t, threads, ctl, reloadQuiet }) {
 }
 
 function ActivityItem({ a, threads }) {
-  const who = a.actor?.kind === 'owner' ? 'You' : a.actor?.id
-    ? threadName(threads.find((x) => x.id === a.actor.id) || { label: a.actor.name, title: a.actor.name })
-    : a.actor?.name ? '@' + a.actor.name.replace(/^@/, '') : 'a thread';
+  useStore(); // an actor-status answer can mark this actor removed while the row stays mounted
+  const who = actorLabel(a.actor, threads);
   return html`<div class="flex items-center gap-1.5 px-1 text-xs text-faint">
     <${Icon} name="clock" size=${11} class="shrink-0" />
     <span class="truncate">${who} ${activityText(a)}</span>

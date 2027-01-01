@@ -57,6 +57,10 @@ type BoardIndexer interface {
 type ThreadInfo interface {
 	Info(ctx context.Context, convID string) (drepo.ConversationInfo, error)
 	List(ctx context.Context) ([]drepo.ConversationInfo, error)
+	// Exists reports whether the room's stored record is still present —
+	// the cheap probe actor views use to mark a deleted room. It answers
+	// storage, not the decorated Info projection.
+	Exists(ctx context.Context, convID string) (bool, error)
 }
 
 // ThreadRoute is what a new project room starts on: an agent, a provider
@@ -264,6 +268,12 @@ type ActorView struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name"`
+	// Removed reports that a thread actor's room no longer exists — the
+	// name stays the write-time snapshot. Comment and activity actors of
+	// ticket detail reads resolve it: true when the room is definitively
+	// gone, false when it is still stored, and the field stays absent
+	// when the lookup could not decide. Other actors leave it unset.
+	Removed *bool `json:"removed,omitempty"`
 }
 
 // FileView is one comment attachment as callers read it.
@@ -503,6 +513,40 @@ func activityPageInfo(rows []entity.TicketActivity, page drepo.BoardPage) PageIn
 		out.NextCursor = rows[len(rows)-1].Seq
 	}
 	return out
+}
+
+// roomRemoved reports whether convID's stored room record is definitively
+// absent: true when gone, false when still stored. A lookup failure
+// answers nil — callers keep the snapshot and the wire omits the field —
+// and is logged, since "removed" is asserted only on a definitive miss.
+func (a *App) roomRemoved(ctx context.Context, convID string) *bool {
+	exists, err := a.convs.Exists(ctx, convID)
+	if err != nil {
+		a.log.Warn("board: could not check an actor's room", "room", convID, "err", err)
+		return nil
+	}
+	removed := !exists
+	return &removed
+}
+
+// markActorsRemoved flags thread actors whose room no longer exists. Each
+// distinct room id is probed once — conversation I/O, so callers run this
+// after the board lock is released — and owner actors or id-less actors
+// are never probed. An undecided lookup leaves Removed nil.
+func (a *App) markActorsRemoved(ctx context.Context, actors []*ActorView) {
+	probes := map[string][]*ActorView{}
+	for _, actor := range actors {
+		if actor == nil || actor.Kind != valueobject.BoardActorKindThread || actor.ID == "" {
+			continue
+		}
+		probes[actor.ID] = append(probes[actor.ID], actor)
+	}
+	for id, group := range probes {
+		removed := a.roomRemoved(ctx, id)
+		for _, actor := range group {
+			actor.Removed = removed
+		}
+	}
 }
 
 func (a *App) requireProject(ctx context.Context, projectID string) error {
@@ -805,71 +849,88 @@ func (a *App) Get(ctx context.Context, projectID, ref string, ownerSeen bool, q 
 	if limit > 500 {
 		limit = 500
 	}
-	a.mu.Lock()
 	seen := false
 	ticketID := ""
-	defer func() {
-		a.mu.Unlock()
-		if seen {
-			a.changed(projectID, ticketID)
+	out, err := func() (TicketDetail, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		t, err := a.resolveTicket(ctx, projectID, ref)
+		if err != nil {
+			return TicketDetail{}, err
 		}
-	}()
-	t, err := a.resolveTicket(ctx, projectID, ref)
-	if err != nil {
-		return TicketDetail{}, err
-	}
-	if ownerSeen && t.OwnerUnread() {
-		t.MarkSeenByOwner()
-		if err := a.repo.SaveTicket(ctx, t, nil); err != nil {
-			return TicketDetail{}, storedTicketError(err)
+		if ownerSeen && t.OwnerUnread() {
+			t.MarkSeenByOwner()
+			if err := a.repo.SaveTicket(ctx, t, nil); err != nil {
+				return TicketDetail{}, storedTicketError(err)
+			}
+			seen = true
+			ticketID = t.ID()
 		}
-		seen = true
-		ticketID = t.ID()
-	}
-	var comments []entity.TicketComment
-	var commentsPage drepo.BoardPage
-	forwardComments := q.CommentsAfter > 0
-	if forwardComments {
-		comments, commentsPage, err = a.repo.Comments(ctx, t.ID(), q.CommentsAfter, limit)
-	} else {
-		comments, commentsPage, err = a.repo.CommentsBefore(ctx, t.ID(), q.CommentsBefore, limit)
-	}
-	if err != nil {
-		return TicketDetail{}, err
-	}
-	activity, activityPage, err := a.repo.Activity(ctx, t.ID(), q.ActivityBefore, limit)
-	if err != nil {
-		return TicketDetail{}, err
-	}
-	watchers, err := a.repo.Watchers(ctx, t.ID())
-	if err != nil {
-		return TicketDetail{}, err
-	}
-	view, err := a.view(ctx, t)
-	if err != nil {
-		return TicketDetail{}, err
-	}
-	out := TicketDetail{
-		Ticket:   view,
-		Comments: make([]CommentView, len(comments)), Activity: make([]ActivityView, len(activity)),
-		CommentsPage: commentPageInfo(comments, commentsPage, forwardComments), ActivityPage: activityPageInfo(activity, activityPage),
-		Watchers: watchers,
-	}
-	located := func(files []FileView) {
-		for j := range files {
-			if attachment, err := a.files.Get(ctx, files[j].ID); err == nil {
-				files[j].Path = strings.TrimPrefix(attachment.URI(), "file://")
+		var comments []entity.TicketComment
+		var commentsPage drepo.BoardPage
+		forwardComments := q.CommentsAfter > 0
+		if forwardComments {
+			comments, commentsPage, err = a.repo.Comments(ctx, t.ID(), q.CommentsAfter, limit)
+		} else {
+			comments, commentsPage, err = a.repo.CommentsBefore(ctx, t.ID(), q.CommentsBefore, limit)
+		}
+		if err != nil {
+			return TicketDetail{}, err
+		}
+		activity, activityPage, err := a.repo.Activity(ctx, t.ID(), q.ActivityBefore, limit)
+		if err != nil {
+			return TicketDetail{}, err
+		}
+		watchers, err := a.repo.Watchers(ctx, t.ID())
+		if err != nil {
+			return TicketDetail{}, err
+		}
+		view, err := a.view(ctx, t)
+		if err != nil {
+			return TicketDetail{}, err
+		}
+		out := TicketDetail{
+			Ticket:   view,
+			Comments: make([]CommentView, len(comments)), Activity: make([]ActivityView, len(activity)),
+			CommentsPage: commentPageInfo(comments, commentsPage, forwardComments), ActivityPage: activityPageInfo(activity, activityPage),
+			Watchers: watchers,
+		}
+		located := func(files []FileView) {
+			for j := range files {
+				if attachment, err := a.files.Get(ctx, files[j].ID); err == nil {
+					files[j].Path = strings.TrimPrefix(attachment.URI(), "file://")
+				}
 			}
 		}
+		located(out.Ticket.Files)
+		for i := range comments {
+			out.Comments[i] = commentView(comments[i])
+			located(out.Comments[i].Files)
+		}
+		for i := range activity {
+			out.Activity[i] = activityView(activity[i])
+		}
+		return out, nil
+	}()
+	// The seen-mark committed inside the lock, so its notice fires even
+	// when a later read failed — the same ordering the old deferred unlock
+	// had.
+	if seen {
+		a.changed(projectID, ticketID)
 	}
-	located(out.Ticket.Files)
-	for i := range comments {
-		out.Comments[i] = commentView(comments[i])
-		located(out.Comments[i].Files)
+	if err != nil {
+		return TicketDetail{}, err
 	}
-	for i := range activity {
-		out.Activity[i] = activityView(activity[i])
+	// Actor room probes are conversation I/O: they run after the board lock
+	// is released so a slow room store never stalls board mutations.
+	actors := make([]*ActorView, 0, len(out.Comments)+len(out.Activity))
+	for i := range out.Comments {
+		actors = append(actors, &out.Comments[i].Author)
 	}
+	for i := range out.Activity {
+		actors = append(actors, &out.Activity[i].Actor)
+	}
+	a.markActorsRemoved(ctx, actors)
 	return out, nil
 }
 
@@ -1677,7 +1738,32 @@ func (a *App) GetComment(ctx context.Context, projectID, ref, commentID string) 
 	if err != nil {
 		return CommentView{}, storedCommentError(err)
 	}
-	return commentView(*comment), nil
+	view := commentView(*comment)
+	a.markActorsRemoved(ctx, []*ActorView{&view.Author})
+	return view, nil
+}
+
+// ActorStatus answers the same room-existence question the detail views
+// mark `removed` with, for the ids a client asks about directly: a
+// revalidation of actors on rows it loaded earlier. The map holds only the
+// ids whose existence was determined — true when the room is gone, false
+// when it is still stored — so a failed lookup leaves the caller's
+// previous answer in place rather than inventing one. Conversation I/O,
+// no board state, so no lock is taken.
+func (a *App) ActorStatus(ctx context.Context, projectID string, ids []string) (map[string]bool, error) {
+	if err := a.requireProject(ctx, projectID); err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		exists, err := a.convs.Exists(ctx, id)
+		if err != nil {
+			a.log.Warn("board: could not check an actor's room", "room", id, "err", err)
+			continue
+		}
+		out[id] = !exists
+	}
+	return out, nil
 }
 
 // checkFiles bounds and types incoming attachments before anything is

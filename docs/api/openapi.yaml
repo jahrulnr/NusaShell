@@ -797,7 +797,9 @@ paths:
         `{inputId, position}` on a new record, `200` with the same
         answer when the same inputId and payload arrive again, `409`
         on the same inputId with a different payload, `429`
-        `queue_full` at the acceptance caps, `410` on a deleted room.
+        `queue_full` at the acceptance caps, `410` on a deleted room
+        or on an inputId whose record was recalled — a recalled
+        acceptance is never re-acknowledged as deliverable.
         A new input never overtakes an older waiting or held record —
         it queues behind them and the drain delivers in sequence.
         Requires a same-origin `Origin` header.
@@ -821,7 +823,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "409": { $ref: "#/components/responses/Conflict" }
-        "410": { description: The conversation is gone. }
+        "410": { description: The conversation is gone, or the inputId's record was recalled. }
         "429": { $ref: "#/components/responses/QueueFull" }
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
@@ -2887,6 +2889,57 @@ paths:
         "413": { $ref: "#/components/responses/InputTooLarge" }
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/projects/{projectId}/tickets/actor-status:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: ticketActorStatus
+      tags: [board]
+      summary: Revalidate whether actor rooms still exist
+      description: |
+        The same existence answer the ticket detail's actor `removed` flag
+        carries, for conversation ids a client already holds on loaded
+        rows — a revalidation after a room deletion notice or a reconnect,
+        not a ticket read. `ids` names at most 100 distinct conversation
+        ids per call (duplicates collapse; more is a 400). The answer's
+        `removed` map holds only the ids whose lookup succeeded: `true`
+        when the room's stored record is gone, `false` when it is still
+        there — including a room that is stored but detached, which the
+        conversation reads hide. A failed lookup leaves its id absent, so
+        the caller keeps its previous answer; ids can be re-created, so a
+        later `false` supersedes an earlier `true`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  items: { type: string, minLength: 1 }
+                  maxItems: 100
+                  description: Conversation ids to check; duplicates count once.
+              additionalProperties: false
+      responses:
+        "200":
+          description: The determined ids and whether each room is gone.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed:
+                    type: object
+                    additionalProperties: { type: boolean }
+                    description: Conversation id → room gone. Only determined ids appear.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /api/projects/{projectId}/tickets/{ref}:
     parameters:
@@ -14699,6 +14752,7 @@ components:
         kind: { type: string, enum: [owner, thread], description: Who acted — the owner or a thread. }
         id: { type: string, description: Empty for the owner. }
         name: { type: string, description: Display name; a thread's `@label`. }
+        removed: { type: boolean, description: "Thread actors on ticket detail and single-comment reads: `true` when the room's stored record no longer exists (`name` stays the write-time snapshot of a deleted room), `false` when it is still stored. The key is absent when the lookup could not decide and on every other actor and read; POST tickets/actor-status revalidates the same fact for loaded rows." }
     BoardFile:
       type: object
       required: [id, name, mediaType, size]

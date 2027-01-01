@@ -73,6 +73,11 @@ var (
 	// ErrInputConflict refuses an inputId reused with a different
 	// payload.
 	ErrInputConflict = errors.New("entity: input id accepted with a different payload")
+	// ErrInputRecalled refuses an inputId whose acceptance the owner
+	// already withdrew: a same-payload retry finds no standing
+	// acceptance to dedupe against, and answering it as accepted would
+	// promise delivery nothing will ever make.
+	ErrInputRecalled = errors.New("entity: input id was recalled")
 	// ErrQueueFull refuses an acceptance that would exceed the room
 	// generation's item or byte cap.
 	ErrQueueFull = errors.New("entity: room input queue is full")
@@ -191,6 +196,16 @@ func (i AcceptedInput) DueForHold(now time.Time) bool {
 // Terminal reports whether the record reached persisted or recalled.
 func (i AcceptedInput) Terminal() bool {
 	return i.status == enum.InputStatusPersisted || i.status == enum.InputStatusRecalled
+}
+
+// Dedupable reports whether a same-payload retry under this record's
+// inputId may answer it as the standing acceptance. Every status but
+// recalled still names input that waits, runs, or already ran — the
+// idempotent answer those callers rely on. Recalled is the owner's
+// withdrawal: nothing will ever deliver it, so the retry is refused
+// rather than acknowledged.
+func (i AcceptedInput) Dedupable() bool {
+	return i.status != enum.InputStatusRecalled
 }
 
 // Claim moves waiting → claimed for the one worker that took it.

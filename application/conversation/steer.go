@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -112,13 +113,48 @@ func (app *ConversationApp) steerHeld(convID string, rec entity.AcceptedInput) b
 // AcceptSteer is the journal's view of SteerInput: the receipt is the one the
 // running job will claim and persist, so a hub record that keeps it sees the
 // same state the fold does. turnID names the exact live turn when the transport
-// has one. ok is false when nothing was buffered.
-func (app *ConversationApp) AcceptSteer(ctx context.Context, convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+// has one. ok is false when nothing was buffered; err carries the refusal's
+// cause — an input conflict, a full queue, a store failure — so the boundary
+// can answer what actually happened instead of one blanket "not steerable".
+func (app *ConversationApp) AcceptSteer(ctx context.Context, convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 	_, _, receipt, err := app.deliverSteer(ctx, convID, turnID, in)
-	if err != nil || receipt == nil {
-		return nil, false
+	if err != nil {
+		return nil, false, err
 	}
-	return receipt, true
+	if receipt == nil {
+		return nil, false, nil
+	}
+	return receipt, true, nil
+}
+
+// inputLock is one input id's serialization slot: the durable acceptance
+// and the mailbox registration are a single critical section against the
+// recall that withdraws both halves. refs counts holders and waiters so
+// the keyed entry can be dropped the moment the last one leaves.
+type inputLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockInput returns the release for inputID's slot. LoadOrStore and the
+// refcount move under inputLocksMu together, so an entry can never be
+// deleted from under a goroutine that already claimed it.
+func (app *ConversationApp) lockInput(inputID string) func() {
+	app.inputLocksMu.Lock()
+	v, _ := app.inputLocks.LoadOrStore(inputID, &inputLock{})
+	l := v.(*inputLock)
+	l.refs++
+	app.inputLocksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		app.inputLocksMu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			app.inputLocks.Delete(inputID)
+		}
+		app.inputLocksMu.Unlock()
+	}
 }
 
 // RecallInput withdraws one input by the id it was submitted under: the
@@ -134,27 +170,49 @@ func (app *ConversationApp) AcceptSteer(ctx context.Context, convID, turnID stri
 // record into a success. A mailbox copy that survives a committed recall
 // is harmless — the fold's claim refuses a recalled record and marks its
 // receipt recalled (inputWithdrawn), so the words are not delivered.
+//
+// The whole withdrawal runs under the input's lock — the same one
+// deliverSteer holds across its durable commit and mailbox registration —
+// so a recall can never land between those two halves of an acceptance
+// still in flight.
 func (app *ConversationApp) RecallInput(convID, turnID, inputID string) error {
 	if strings.TrimSpace(inputID) == "" {
 		return apperror.New(400, "inputId is required", nil)
 	}
+	unlock := app.lockInput(inputID)
+	defer unlock()
 	durable := false
 	if inputs := app.depsSnapshot().Inputs; inputs != nil {
-		err := inputs.Recall(context.Background(), inputID, time.Now())
-		// A record already consumed carries the domain's transition
-		// refusal, which has no status of its own — give it the
-		// already-consumed answer the surfaces route on, not a store
-		// failure.
-		if errors.Is(err, entity.ErrInputTransition) {
-			return apperror.New(409, "steering input already consumed", err)
+		// An input id names a record globally, so before any mutation prove
+		// the record is this room's — and this turn's when the caller named
+		// one. A recall that lost the race to a conflicting or foreign
+		// acceptance must not reach that record: same not-found as an id
+		// this room never held.
+		rec, err := inputs.Get(context.Background(), inputID)
+		switch {
+		case err != nil:
+			if apperror.As(err).StatusCode() != apperror.StatusNotFound {
+				return err
+			}
+		case rec.RoomID() != convID || (turnID != "" && rec.TargetTurnID() != turnID):
+			return apperror.NewNotFoundError("steering input "+inputID, nil)
+		default:
+			err := inputs.Recall(context.Background(), inputID, time.Now())
+			// A record already consumed carries the domain's transition
+			// refusal, which has no status of its own — give it the
+			// already-consumed answer the surfaces route on, not a store
+			// failure.
+			if errors.Is(err, entity.ErrInputTransition) {
+				return apperror.New(409, "steering input already consumed", err)
+			}
+			// A composition with a queue may still hold an input it never
+			// accepted — an event or handoff steer keeps the ephemeral path —
+			// so "no record" leaves the mailbox below as the only half.
+			if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {
+				return err
+			}
+			durable = err == nil
 		}
-		// A composition with a queue may still hold an input it never
-		// accepted — an event or handoff steer keeps the ephemeral path —
-		// so "no record" leaves the mailbox below as the only half.
-		if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {
-			return err
-		}
-		durable = err == nil
 	}
 	box, w := app.steeringFor(convID, turnID)
 	held := false
@@ -170,7 +228,7 @@ func (app *ConversationApp) RecallInput(convID, turnID, inputID string) error {
 	return apperror.NewNotFoundError("steering input "+inputID, nil)
 }
 
-func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID string, in valueobject.UserInput) (bool, *entity.Message, *appjob.SteeringReceipt, error) {
+func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID string, in valueobject.UserInput) (taken bool, line *entity.Message, ack *appjob.SteeringReceipt, err error) {
 	if strings.TrimSpace(in.Text) == "" && len(in.Attachments) == 0 {
 		return false, nil, nil, apperror.New(400, "empty steer", fmt.Errorf("steer has no text or uploads"))
 	}
@@ -201,14 +259,43 @@ func (app *ConversationApp) deliverSteer(ctx context.Context, convID, turnID str
 	durable := in.Event == nil && in.Handoff == nil
 	durableID := ""
 	inputs := app.depsSnapshot().Inputs
+	// The durable commit and the mailbox registration are one critical
+	// section against recall: without the lock a recall landing between
+	// them withdraws a record whose mailbox entry is still being made —
+	// the fold then drops words an ack already promised. RecallInput
+	// takes the same per-id lock, so the two halves can never interleave.
+	// An input whose id is not yet known cannot be recalled mid-flight —
+	// the acceptance mints it — so it needs no key; minting here only
+	// gives the lock something to name and changes nothing the acceptance
+	// would not have minted itself.
+	if durable && inputs != nil {
+		if in.InputID == "" {
+			id, idErr := valueobject.NewID("in", "")
+			if idErr != nil {
+				return false, nil, nil, apperror.New(500, "could not name the accepted input", idErr)
+			}
+			in.InputID = id.String()
+		}
+		defer app.lockInput(in.InputID)()
+	}
 	delivered := false
 	defer func() {
 		// Whatever kept the input out of the turn — a full or sealed
 		// mailbox, a lost race — withdraws the acceptance it never used,
 		// so the durable queue cannot deliver words the caller was told
-		// fell back.
+		// fell back. A withdrawal that itself fails leaves the record
+		// standing: the caller's answer — a refusal, a fallback — can no
+		// longer be trusted, so the store's failure is the answer, with
+		// the original verdict kept in the cause chain.
 		if !delivered && durableID != "" && inputs != nil {
-			_ = inputs.Recall(context.WithoutCancel(ctx), durableID, time.Now())
+			if rerr := inputs.Recall(context.WithoutCancel(ctx), durableID, time.Now()); rerr != nil {
+				werr := apperror.New(500, "could not withdraw the accepted input", rerr)
+				if err != nil {
+					err = errors.Join(werr, err)
+				} else {
+					err = werr
+				}
+			}
 		}
 	}()
 	if durable {

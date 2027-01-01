@@ -560,13 +560,18 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		func(convID string) bool {
 			return eng.conversations.Cancel(context.Background(), convID) == nil
 		},
-		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+		func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 			return eng.conversations.AcceptSteer(context.Background(), convID, turnID, in)
 		},
 		func(convID, turnID, inputID string) error {
 			return eng.conversations.RecallInput(convID, turnID, inputID)
 		},
 	)
+	// Every steering acknowledgement consults the durable record's
+	// authoritative status — the ack linearizes on it, outside the hub's
+	// lock (ADR-0006 §1). A composition without an input queue answers
+	// none and keeps the mailbox receipt as the whole verdict.
+	hub.UseSteerInputState(eng.conversations.SteerInputState)
 	// Rooms an interruption left behind find their continuation here —
 	// the sweep evaluates each stored interruption once, under the same
 	// predicate the idle path runs (ADR-0005 decision 6). It also

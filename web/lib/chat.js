@@ -174,12 +174,26 @@ const noteMessages = (messages) => { for (const m of messages || []) for (const 
 // rooms before any history read does.
 const noteFrame = (r, f) => { if (f.type?.startsWith('turn.tool_')) noteCall(r.live.segments.findLast((x) => x.kind === 'tool' && x.callId === f.payload?.callId)); };
 
+// PEER_SLOTS are the fusion peer records a room already loaded for its
+// tray: a lead's sidekick and critic, a side room's lead. A side room is
+// reached through its lead and never joins the lists above, but the peer
+// record carries the same label and title — a tool row naming the room
+// reads it here while the call still runs.
+const PEER_SLOTS = ['sidekick', 'critic', 'lead'];
+
 // knownRoom is what this tab knows of one room id: its label and title from a
-// loaded room (the open room, the recent list, a project's list), read in place,
-// and its handle among every id it has met (turn.js shortHandle).
+// loaded room (the open room, the recent list, a project's list, a fusion
+// peer's record), read in place, and its handle among every id it has met
+// (turn.js shortHandle).
 export function knownRoom(id) {
   const loaded = [state.rooms[id]?.info, state.convs.items.find((c) => c.id === id)];
   for (const list of Object.values(state.projectThreads)) loaded.push(list.find((c) => c.id === id));
+  for (const r of Object.values(state.rooms)) {
+    for (const slot of PEER_SLOTS) {
+      const peer = r[slot];
+      if (peer && peer.id === id) loaded.push(peer);
+    }
+  }
   const t = loaded.find((x) => x && (x.label || x.title)) || {};
   return { label: t.label || '', title: t.title || '', handle: shortHandle(id, seenRooms) };
 }
@@ -193,7 +207,7 @@ const releaseSteersInHistory = (r) => releaseSteers(r, (r.messages || []).map((m
 
 // orphanSteers marks the tray entries of a turn that is over: no frame of it
 // is coming any more, so an entry nothing released stops claiming it waits.
-const orphanSteers = (r, turnId) => { for (const s of r.steers) if (s.turnId === turnId) s.state = 'unknown'; };
+const orphanSteers = (r, turnId) => { for (const s of r.steers) if (s.turnId === turnId && !s.recalling) s.state = 'unknown'; };
 
 export function room(key) {
   if (!state.rooms[key]) { state.rooms[key] = blankRoom(key, key === FRESH ? null : key); if (key !== FRESH) noteRooms([key]); }
@@ -3250,7 +3264,14 @@ export function removeFile(r, key) {
 
 export function recallSteer(r, inputId) {
   if (!r.live) return;
-  command(r, 'recall', { type: 'turn.steer_recall', conversationId: r.id, turnId: r.live.turnId, payload: { inputId } });
+  const requestId = command(r, 'recall', { type: 'turn.steer_recall', conversationId: r.id, turnId: r.live.turnId, payload: { inputId } }, null, { inputId });
+  if (!requestId) return;
+  // The recall can outlive the turn: until its answer lands the row keeps
+  // its text, references, and files — a terminal snapshot that still says
+  // pending must not hand it off or drop it, because the withdrawal may
+  // commit after the journal sealed and only the direct reply restores.
+  const s = r.steers.find((x) => x.inputId === inputId);
+  if (s) { s.recalling = true; emit(); }
 }
 
 export function cancel(r) {
@@ -3570,7 +3591,7 @@ function reattach() {
         : 'Connection dropped before the server confirmed your message. Check the thread before resending.', 'error', 0);
       r.pendingOpen = null;
     }
-    for (const s of r.steers) if (s.state === 'sending') s.state = 'unknown';
+    for (const s of r.steers) if (s.state === 'sending' || s.recalling) s.state = 'unknown';
   }
   recovery.reconnected();
   if (state.route.view === 'chat') {
@@ -3717,7 +3738,15 @@ function onFrame(f) {
   const inputId = f.payload?.inputId;
   if (f.type === 'turn.steer_ack') {
     const s = r.steers.find((x) => x.inputId === inputId);
-    if (s) s.state = 'pending';
+    if (f.requestId) requests.delete(f.requestId);
+    if (f.payload?.disposition) {
+      // The turn already ended: the input lives on as a queue entry or a
+      // persisted line. The tray row goes — the queue and history refreshes
+      // show where it landed — and nothing restores a draft or resends.
+      if (s) r.steers = r.steers.filter((x) => x !== s);
+      loadInputs(r);
+      loadHistory(r);
+    } else if (s) s.state = 'pending';
   } else if (f.type === 'turn.steer_recalled') {
     const s = r.steers.find((x) => x.inputId === inputId);
     if (s) {
@@ -3895,6 +3924,18 @@ function onError(f) {
     if (req.kind === 'send') restoreDraft(r, req.text, mine?.references, mine?.files);
   } else if (req.kind === 'steer') {
     const s = r.steers.find((x) => x.inputId === f.requestId);
+    if (s && f.code === 'outcome_unknown') {
+      // The server could not prove the acceptance either way: the words
+      // stay on the tray as undelivered — never a draft, never a queue
+      // post, never a resend. The refreshes let the queue and history
+      // show whatever the record turned out to be.
+      s.state = 'unknown';
+      loadInputs(r);
+      loadHistory(r);
+      toast(f.message || 'The server rejected the command.', 'error');
+      emit();
+      return;
+    }
     if (s) r.steers = r.steers.filter((x) => x !== s);
     // Never accepted: one durable queue post, and no toast. The server
     // stored nothing and does not also queue. A refusal the post cannot
@@ -3904,6 +3945,21 @@ function onError(f) {
       text: s.text, references: s.references || [], files: s.files || [],
     })) return;
     if (s) restoreDraft(r, s.text, s.references, s.files);
+  } else if (req.kind === 'recall') {
+    const s = r.steers.find((x) => x.inputId === req.inputId);
+    if (s) {
+      s.recalling = false;
+      // The recall failed, so nothing was withdrawn — the record keeps
+      // its real status and delivers or not on its own. While its turn
+      // still lives the row stays pending and the recall can be retried;
+      // after terminal pending is a stale word, so the row leaves the
+      // tray the way a handed-off steer does and the queue and history
+      // show where the input landed. The failure never reads as a
+      // withdrawal.
+      if (!(r.live && !r.live.terminal && r.live.turnId === s.turnId)) {
+        r.steers = r.steers.filter((x) => x !== s);
+      }
+    }
   } else if (req.kind === 'watch') {
     if (r.live && !r.live.terminal) { r.live = null; r.infoPending = false; loadHistory(r); }
   }
@@ -4056,7 +4112,18 @@ async function onTerminal(r, f) {
   const handedOff = [];
   for (const s of [...(p.steering || [])].reverse()) {
     const mine = r.steers.find((x) => x.inputId === s.inputId);
-    if (!mine) continue;
+    // A recall still in flight owns its row until the answer lands: the
+    // snapshot's pending word predates the withdrawal, and handing the
+    // row off — or dropping it — would lose text a committed recall is
+    // about to restore.
+    if (!mine || mine.recalling) continue;
+    // An unproven acceptance keeps its tray row — the journal's word for
+    // it is unknown too, and neither a draft nor a resend may stand in
+    // for what the record might still deliver.
+    if (s.state === 'unknown' || mine.state === 'unknown') {
+      mine.state = 'unknown';
+      continue;
+    }
     if (s.state === 'recalled') restoreDraft(r, mine.text, mine.references, mine.files);
     else if (s.state === 'pending' || s.state === 'claimed') handedOff.push(mine);
     r.steers = r.steers.filter((x) => x !== mine);

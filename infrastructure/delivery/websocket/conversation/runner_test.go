@@ -32,9 +32,9 @@ func TestRunIsAWebVisibleTurn(t *testing.T) {
 	// The worker owns the input; the hub only forwards it. This records what
 	// the forward carried, which is the whole contract a caller sees.
 	var steered []string
-	h.UseJobControl(nil, func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool) {
+	h.UseJobControl(nil, func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error) {
 		steered = append(steered, in.Text)
-		return &appjob.SteeringReceipt{}, true
+		return &appjob.SteeringReceipt{}, true, nil
 	}, nil)
 	ws := dial(t, h)
 	finished := make(chan bool, 2)
@@ -54,8 +54,9 @@ func TestRunIsAWebVisibleTurn(t *testing.T) {
 	for f := readAnyFrame(t, ws); f.Type != "conversation.activity"; f = readAnyFrame(t, ws) {
 	}
 	waitUntil(t, func() bool { return h.Busy("c_ext") })
-	if !h.Steer("c_ext", valueobject.UserInput{Text: "also this"}) {
-		t.Fatal("a running external turn must take steering")
+	steeredOK, steerErr := h.Steer("c_ext", valueobject.UserInput{Text: "also this"})
+	if !steeredOK || steerErr != nil {
+		t.Fatalf("a running external turn must take steering: %v %v", steeredOK, steerErr)
 	}
 	if len(steered) != 1 || steered[0] != "also this" {
 		t.Fatalf("steering = %q", steered)
@@ -70,7 +71,8 @@ func TestRunIsAWebVisibleTurn(t *testing.T) {
 	if ext := <-finished; !ext {
 		t.Fatal("the finished hook must mark the turn external")
 	}
-	if h.Busy("c_ext") || h.Steer("c_ext", valueobject.UserInput{Text: "late"}) {
+	steeredLate, steerErr := h.Steer("c_ext", valueobject.UserInput{Text: "late"})
+	if h.Busy("c_ext") || steeredLate || steerErr != nil {
 		t.Fatal("a finished turn is neither busy nor steerable")
 	}
 

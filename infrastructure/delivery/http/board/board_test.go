@@ -36,6 +36,10 @@ func (r httpBoardRooms) Info(_ context.Context, id string) (drepo.ConversationIn
 	return r[id], nil
 }
 func (httpBoardRooms) List(context.Context) ([]drepo.ConversationInfo, error) { return nil, nil }
+func (r httpBoardRooms) Exists(_ context.Context, id string) (bool, error) {
+	_, ok := r[id]
+	return ok, nil
+}
 
 type boardHTTPSpawner struct {
 	calls []appboard.ThreadSpawn
@@ -1074,5 +1078,160 @@ func TestBoardHTTPGetComment(t *testing.T) {
 		if rec.Code != 404 {
 			t.Fatalf("get %s -> %d: %s", path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestBoardHTTPActorRemovedFlag(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	ctx := context.Background()
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	rec := doBoardRequest(t, fx.handler, "POST", base, "application/json", bytes.NewReader([]byte(`{"title":"Actor flags"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("create %d: %s", rec.Code, rec.Body.String())
+	}
+	// c_gone is absent from the rooms map — its stored record is gone;
+	// c_here exists. Both commented while alive; the read decides.
+	gone, err := fx.app.Comment(ctx, fx.projectID, valueobject.ThreadActor("c_gone", "sample", "Sample room"), "1", appboard.CommentInput{Body: "gone note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := fx.app.Comment(ctx, fx.projectID, valueobject.ThreadActor("c_here", "here", "Here room"), "1", appboard.CommentInput{Body: "live note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1", "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("detail %d: %s", rec.Code, rec.Body.String())
+	}
+	var detail struct {
+		Comments []struct {
+			ID     string `json:"id"`
+			Author struct {
+				Kind    string `json:"kind"`
+				ID      string `json:"id"`
+				Name    string `json:"name"`
+				Removed *bool  `json:"removed"`
+			} `json:"author"`
+		} `json:"comments"`
+		Activity []struct {
+			Actor struct {
+				Kind    string `json:"kind"`
+				Removed *bool  `json:"removed"`
+			} `json:"actor"`
+		} `json:"activity"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]bool{}
+	for _, c := range detail.Comments {
+		if c.Author.Removed == nil {
+			t.Fatalf("thread author %s carried no removed answer: %+v", c.Author.ID, c.Author)
+		}
+		byID[c.ID] = *c.Author.Removed
+		if c.Author.ID == "c_gone" && (!*c.Author.Removed || c.Author.Name != "@sample") {
+			t.Fatalf("gone author = %+v", c.Author)
+		}
+		if c.Author.ID == "c_here" && *c.Author.Removed {
+			t.Fatalf("live author flagged removed: %+v", c.Author)
+		}
+	}
+	if !byID[gone.ID] || byID[live.ID] {
+		t.Fatalf("removed flags = %v", byID)
+	}
+	// A definitive live answer emits removed:false; only unprobed actors —
+	// the owner's activity rows — leave the key off entirely.
+	if !strings.Contains(rec.Body.String(), `"removed":false`) {
+		t.Fatalf("definitive live answer lost removed:false: %s", rec.Body.String())
+	}
+	for _, a := range detail.Activity {
+		if a.Actor.Kind == "owner" && a.Actor.Removed != nil {
+			t.Fatalf("owner actor carried removed: %+v", a.Actor)
+		}
+	}
+
+	// The single-comment read resolves the same flag.
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1/comments/"+gone.ID, "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("comment get %d: %s", rec.Code, rec.Body.String())
+	}
+	var one struct {
+		Author struct {
+			Removed *bool `json:"removed"`
+		} `json:"author"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+		t.Fatal(err)
+	}
+	if one.Author.Removed == nil || !*one.Author.Removed {
+		t.Fatalf("single comment read lost removed: %s", rec.Body.String())
+	}
+	rec = doBoardRequest(t, fx.handler, "GET", base+"/1/comments/"+live.ID, "", nil)
+	if rec.Code != 200 {
+		t.Fatalf("live comment get %d: %s", rec.Code, rec.Body.String())
+	}
+	one.Author.Removed = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+		t.Fatal(err)
+	}
+	if one.Author.Removed == nil || *one.Author.Removed {
+		t.Fatalf("live single comment read lost removed:false: %s", rec.Body.String())
+	}
+}
+
+func TestBoardHTTPActorStatus(t *testing.T) {
+	fx := setupBoardHTTP(t)
+	base := "/api/projects/" + fx.projectID + "/tickets"
+	// c_here and c_other are stored rooms; c_gone is not. The repeated id
+	// collapses — the answer maps each determined id once.
+	rec := doBoardRequest(t, fx.handler, "POST", base+"/actor-status", "application/json",
+		bytes.NewReader([]byte(`{"ids":["c_here","c_gone","c_here","c_other"]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("actor-status %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Removed map[string]bool `json:"removed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"c_here": false, "c_other": false, "c_gone": true}
+	if len(out.Removed) != len(want) {
+		t.Fatalf("removed = %v, want %v", out.Removed, want)
+	}
+	for id, removed := range want {
+		if out.Removed[id] != removed {
+			t.Fatalf("removed[%q] = %v, want %v (all: %v)", id, out.Removed[id], removed, out.Removed)
+		}
+	}
+
+	// The cap counts distinct ids: 100 answers, 101 is a 400.
+	ids := make([]string, 101)
+	for i := range ids {
+		ids[i] = "c_" + strconv.Itoa(i)
+	}
+	body, err := json.Marshal(map[string]any{"ids": ids[:100]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doBoardRequest(t, fx.handler, "POST", base+"/actor-status", "application/json", bytes.NewReader(body))
+	if rec.Code != 200 {
+		t.Fatalf("100 ids %d: %s", rec.Code, rec.Body.String())
+	}
+	body, err = json.Marshal(map[string]any{"ids": ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doBoardRequest(t, fx.handler, "POST", base+"/actor-status", "application/json", bytes.NewReader(body))
+	if rec.Code != 400 {
+		t.Fatalf("101 ids %d: %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	// An unknown project never reaches the probe.
+	rec = doBoardRequest(t, fx.handler, "POST", "/api/projects/p_missing/tickets/actor-status", "application/json",
+		bytes.NewReader([]byte(`{"ids":["c_here"]}`)))
+	if rec.Code != 404 {
+		t.Fatalf("unknown project %d: %s, want 404", rec.Code, rec.Body.String())
 	}
 }

@@ -339,3 +339,145 @@ func TestReservedDrainLeavesTheRecordToItsSubmission(t *testing.T) {
 	settle(true)
 	waitInputState(t, app, id, enum.InputStatusPersisted, "")
 }
+
+// A steer acceptance whose turn died before its fold is still the
+// room's queue entry across a restart: the sweep claims and delivers it
+// once, under the original id — the same promise every waiting
+// acceptance keeps (ADR-0006 §3).
+func TestOrphanedSteerRecordDrainsOnceAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	app, _, _ := durableFixtureAt(t, dir, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_sterd", "gw1", "m1", "seed", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Same dead-process restart as the channel replay below: a live first
+	// app's idle drain would race the sweep on the shared store, so the
+	// process is gone before the acceptance is committed — the record the
+	// new process finds is the dead one's.
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := app.deps.Convs.RoomGeneration(ctx, "c_sterd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(appjob.SteerInputPayload(&valueobject.UserInput{Text: "orphaned steer words", InputID: "in_orphan"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := entity.NewAcceptedInput("in_orphan", "c_sterd", gen, "app", "turn-dead", "orphaned steer words", string(payload), nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := app.deps.Inputs.Accept(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordStatus(t, app, "in_orphan"); got != enum.InputStatusWaiting {
+		t.Fatalf("committed record = %s, want waiting", got)
+	}
+
+	restarted, _, _ := durableFixtureAt(t, dir, okHandler)
+	restarted.InputSweep(ctx)
+
+	waitForWithin(t, 20*time.Second, "the orphaned steer persisting after restart", func() bool {
+		got, err := restarted.deps.Inputs.Get(ctx, "in_orphan")
+		return err == nil && got.Status() == enum.InputStatusPersisted
+	})
+	rows := userRowsWithText(t, restarted, "c_sterd", "orphaned steer words")
+	if len(rows) != 1 || rows[0].InputID() != "in_orphan" {
+		t.Fatalf("orphaned steer lines = %+v, want exactly one carrying in_orphan", rows)
+	}
+	if got := recordStatus(t, restarted, "in_orphan"); got != enum.InputStatusPersisted {
+		t.Fatalf("record = %s, want persisted", got)
+	}
+}
+
+// The channel replay's other half across a restart: the stored chat
+// source rebuilds the channel origin, so the turn that delivers the
+// acceptance opens as a channel turn with the original sender's identity
+// — never an owner turn.
+func TestChannelSteerReplayRestoresOriginAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	app, _, _ := durableFixtureAt(t, dir, okHandler)
+	ctx := t.Context()
+	if _, err := app.Send(ctx, "c_chand", "gw1", "m1", "seed", nil, appjob.SendOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The restart is a dead process, not a second live app: while app1's
+	// workers run, its idle drain can claim the acceptance this test is
+	// about to commit — its nil Contacts refuses the channel replay and
+	// holds the record before the new process ever sweeps. The process is
+	// gone before the acceptance commits, so the record the new process
+	// finds is the dead one's.
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	chat := &valueobject.ChatSource{
+		Channel: "telegram",
+		Actor: &valueobject.ChannelActor{
+			ChatID:     "-100456",
+			Identities: []valueobject.ContactIdentity{{Channel: "telegram", ExternalID: "u2"}},
+		},
+		Sender: "U Two",
+	}
+	gen, err := app.deps.Convs.RoomGeneration(ctx, "c_chand")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(appjob.SteerInputPayload(&valueobject.UserInput{
+		Text: "channel words after restart", InputID: "in_chanr", Chat: chat, Origin: enum.TurnOriginChannel,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := entity.NewAcceptedInput("in_chanr", "c_chand", gen, "app", "turn-dead", "channel words after restart", string(payload), nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := app.deps.Inputs.Accept(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordStatus(t, app, "in_chanr"); got != enum.InputStatusWaiting {
+		t.Fatalf("committed record = %s, want waiting", got)
+	}
+
+	restarted, _, _ := durableFixtureAt(t, dir, okHandler)
+	contacts := &tightenedContacts{}
+	contacts.allow.Store(true)
+	WithContacts(contacts)(restarted)
+	capture := &turnOriginCapture{}
+	restarted.deps.TurnSurface = capture
+	restarted.InputSweep(ctx)
+
+	waitForWithin(t, 20*time.Second, "the channel steer persisting after restart", func() bool {
+		got, err := restarted.deps.Inputs.Get(ctx, "in_chanr")
+		return err == nil && got.Status() == enum.InputStatusPersisted
+	})
+
+	want := valueobject.TurnOrigin{Kind: enum.TurnOriginChannel, Name: "telegram"}
+	var opened []valueobject.TurnOrigin
+	for _, o := range capture.origins() {
+		if o.Kind == enum.TurnOriginChannel {
+			opened = append(opened, o)
+		}
+	}
+	if len(opened) != 1 || opened[0] != want {
+		t.Fatalf("channel turn origins after restart = %+v, want exactly one %v", opened, want)
+	}
+
+	rows := userRowsWithText(t, restarted, "c_chand", "channel words after restart")
+	if len(rows) != 1 {
+		t.Fatalf("channel steer lines = %d, want exactly one", len(rows))
+	}
+	line := rows[0]
+	if line.InputID() != "in_chanr" || line.Origin() != enum.TurnOriginChannel {
+		t.Fatalf("line inputId=%q origin=%q, want in_chanr channel", line.InputID(), line.Origin())
+	}
+	got := line.Chat()
+	if !got.Set() || got.Channel != "telegram" || got.Actor == nil ||
+		len(got.Actor.Identities) != 1 || got.Actor.Identities[0].ExternalID != "u2" || got.Sender != "U Two" {
+		t.Fatalf("line chat = %+v, want the original telegram sender", got)
+	}
+}

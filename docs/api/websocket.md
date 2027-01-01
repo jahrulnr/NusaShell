@@ -449,8 +449,10 @@ Common envelope fields:
 - Submits `content` into the **steering path of the exact `turnId`
   named** — never implicitly "the current turn". The turn must be a
   live turn the server declared `steerable` — a send, an edit, or a
-  resume, which all fold input at the same inference safe point; unknown,
-  finished, or foreign-conversation ids answer `error`/`not_found`.
+  resume, which all fold input at the same inference safe point; unknown
+  or foreign-conversation ids answer `error`/`not_found`, and a
+  finished turn answers from its retained journal or the durable
+  record (below) — never a fresh submit.
   When the room's worker owns the job the input is forwarded through
   the same job-control path a cross-room steer takes. The forward
   carries the full user input and this command's `requestId`; text
@@ -488,13 +490,67 @@ Common envelope fields:
   prompt in the same job.
 - **Idempotent dedup:** the same `requestId` + the same complete input
   against the same turn re-acks without a second submission — as an
-  unsequenced reply, not a new journaled frame; the same `requestId`
-  with *different* input is `invalid_argument`. The same input under
-  a *new* `requestId` is a distinct input — identical submissions are
-  never ambiguous because correlation is by `inputId`.
+  unsequenced reply, not a new journaled frame. A retry that lands
+  while the original submission is still being accepted waits for the
+  original's verdict and answers the same result under its own
+  `requestId` — it is never acked on the reservation alone, so a store
+  failure or a recall that won the race reaches every waiter alike.
+  The same `requestId` with *different* input — on this turn or any
+  other — is `invalid_argument` (`"steering requestId reused with
+  different input"`), answered immediately even mid-flight. The same
+  input under a *new* `requestId` is a distinct input — identical
+  submissions are never ambiguous because correlation is by `inputId`.
+  A `requestId` whose durable record was recalled answers
+  `error`/`gone` (`"steering input was recalled"`) instead of
+  re-acking: the acceptance is dead and is never delivered. Dedup
+  survives the turn's end while its journal is retained: a retry of a
+  known submission still answers the settled verdict — including the
+  fingerprint conflict — an id the retained journal never accepted
+  answers `not_found` (the journal itself is the proof, not a guess),
+  and the durable record is re-read on every
+  retry, so a recall or persistence that committed after the first
+  ack is the answer the retry hears. An `outcome_unknown` verdict is
+  not permanent either: the identical retry re-reads the record and
+  resolves to the ack, `gone`, or the still-unproven word — the
+  reservation is never resubmitted to the mailbox.
+- **The durable record decides every acknowledgement.** Before an
+  ack — the first or a retry's — the server reads the acceptance's
+  authoritative status: `waiting`, `held`, `claimed`, and `persisted`
+  all acknowledge; `recalled` answers `error`/`gone`; and a read that
+  cannot confirm — a store failure, or no record standing — answers
+  `error`/`outcome_unknown` (`"Could not confirm whether the steering
+  input was accepted."`). `outcome_unknown` is **not a refusal**: it
+  never enables the queue fallback and never restores the text as a
+  ready-to-send draft. The client keeps the submission on its tray in
+  a non-sendable unknown state, preserving the `inputId`, and refreshes
+  the accepted-input queue and history so whatever the record became
+  is visible. A status read is a snapshot — the ack linearizes at the
+  read, and a recall committing afterwards is a separate event the
+  next retry reports.
+- **Ack after the turn ends is a direct reply, never journaled.** When
+  the verdict lands after the turn went terminal, no `turn.steer_ack`
+  enters the sealed journal: the issuing socket gets an unsequenced
+  `turn.steer_ack` carrying `payload.disposition` — `"queued"` while
+  the durable record still waits on the room (`waiting`, `held`, or
+  `claimed`), `"persisted"` once its line committed. The client
+  removes the old turn's tray row by `inputId` and refreshes the
+  queue and history; it never restores a draft or sends again. A live
+  turn's ack omits `disposition` — the journaled frame is the record.
+- **A `requestId` the journal cannot place** — the turn's journal is
+  gone entirely, or the turn never existed — is never guessed from
+  the id: the durable record is the only authority left, and unless
+  it proves a recall the answer is `error`/`outcome_unknown`, never
+  `not_found` and never a fresh submit under a new id.
 - **Bounded:** at most 32 steering submissions per turn lifetime — past
   the cap the command is rejected before acceptance with
-  `error`/`queue_full`; nothing is silently truncated.
+  `error`/`queue_full`; nothing is silently truncated. The room's
+  durable queue caps answer the same `queue_full`. An acceptance the
+  store could not commit answers `error`/`internal`
+  (`"could not accept the steering input"`) only when the store
+  definitively holds no record for it — a rollback that failed or an
+  acceptance whose outcome cannot be proven answers
+  `error`/`outcome_unknown` instead, because `internal` would claim
+  nothing was stored when the truth is unproven.
 - An unconsumed input is `pending` and becomes the next turn. The
   client does not restore it to the draft. Draft return is only an
   explicit recall of that inputId.
@@ -503,9 +559,13 @@ Common envelope fields:
   was already gone), `invalid_argument` `"that turn does not take
   steering"` (declared not steerable, or the worker refused), and
   `queue_full` when the room's send queue still accepts. The server
-  stored nothing and does not also queue. A malformed payload
-  or a room queue that is also full stays an error — no queue action
-  answers those.
+  stored nothing and does not also queue. Every other refusal stays
+  an error — no queue action answers those: a malformed payload, the
+  `invalid_argument` `"steering requestId reused with different
+  input"` conflict, `gone` on a recalled input, `outcome_unknown`
+  (which keeps the words on the tray as undelivered instead),
+  `internal` on a proven store failure, or a room queue that is also
+  full.
 
 ### `turn.steer_recall` — withdraw a pending steering input
 
@@ -538,6 +598,31 @@ Common envelope fields:
   `inputId` along the same path that accepted the steer. Recalling
   a different input, or only the newest one, is not this command.
   A recalled input returns to the draft. Recall never queues it.
+- A recall that names an input whose acceptance is still in flight
+  waits for that verdict, then withdraws only what the turn actually
+  accepted. A forward that failed or conflicted owns no input — the
+  recall answers `not_found` (`"no steering input with that id"`)
+  and never reaches for the same id's record under another turn.
+- A recall on an acceptance whose verdict was `outcome_unknown`
+  re-reads the durable record — which also proves the input belongs
+  to this room and turn — before permitting the withdrawal: a
+  `waiting` or `held` record withdraws, an already `recalled` one
+  answers the idempotent `turn.steer_recalled`, a `claimed` or
+  `persisted` one answers `not_found`
+  (`"steering input already consumed"`), and a read that still cannot
+  answer refuses `error`/`internal`
+  (`"could not withdraw the input"`) — never a withdrawal it cannot
+  prove.
+- The withdrawal is the authority, not the journal's timing: a
+  recall that commits while its turn is still live but answers after
+  the turn went terminal replies with the unsequenced
+  `turn.steer_recalled` alone — nothing appends to the sealed
+  journal, and the answer is never `not_found` for a recall that
+  provably happened. The client keeps the input's text, references,
+  and files on the tray while the recall is in flight — a terminal
+  snapshot that still says `pending` does not hand the row off — and
+  the direct reply restores them exactly once; a recall that fails
+  or cannot be proven restores nothing.
 
 ### `turn.watch` — attach / reattach to a turn
 
@@ -711,7 +796,10 @@ verdict or a terminal frame's own `steering` array), a `pending` input
 becomes the next turn. The client does not restore it to the draft.
 Draft return is only an explicit recall. An input absent from an
 active snapshot is *unknown*; its receipt stays open for a later frame
-to resolve.
+to resolve. The same holds at a terminal: a submission whose
+acceptance is still in flight has no verdict yet, so the snapshot
+never names it — its absence is *unknown*, resolved by the command's
+own reply, never read as accepted or lost.
 
 ```json
 {
@@ -1480,11 +1568,15 @@ only the job's return ends the turn.
   omitted when absent (Agent honesty). Provider turns omit them.
 - `steering` — on send turns, the bounded terminal receipt snapshot:
   every input submitted to this turn's mailbox with its final state —
-  `persisted` (folded and committed), `pending` (unconsumed), or
-  `recalled`. Content never re-crosses — the client owns the text it
-  submitted; the snapshot only says what happened to it. An unconsumed
-  input is `pending` and becomes the next turn; the snapshot records
-  `pending` and does not carry the text again.
+  `persisted` (folded and committed), `pending` (unconsumed),
+  `recalled`, or `unknown` (the acceptance's status could not be
+  proven when its verdict settled). Content never
+  re-crosses — the client owns the text it submitted; the snapshot only
+  says what happened to it. An unconsumed input is `pending` and
+  becomes the next turn; the snapshot records `pending` and does not
+  carry the text again. An `unknown` input keeps its non-sendable tray
+  row — its outcome is unproven, so the client neither restores a
+  draft nor resends it.
 - `resyncRequired` — **always `true`** on an accepted turn's terminal
   frame. Live frames never carry persisted message ids, tool results, or
   rewritten history, so a client MUST re-read `GET

@@ -260,12 +260,21 @@ type Hub struct {
 	// and unsteerable through the hub — the same blind run they had before,
 	// never a crash. Steer carries the full input, including the command's
 	// request id, and returns the mailbox receipt the journal shares with
-	// the job. Recall withdraws that same id, answering the record's
-	// refusal — nil only when a withdrawal committed, an error otherwise:
-	// a consumed record is not a successful recall.
+	// the job; ok is false when nothing was buffered, and err is the
+	// delivery's own refusal — an input conflict, a full queue, a store
+	// failure — never folded into the unsteerable answer. Recall withdraws
+	// that same id, answering the record's refusal — nil only when a
+	// withdrawal committed, an error otherwise: a consumed record is not a
+	// successful recall.
 	jobControlCancel func(convID string) bool
-	jobControlSteer  func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool)
+	jobControlSteer  func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error)
 	jobControlRecall func(convID, turnID, inputID string) error
+	// jobControlInputState reads the durable acceptance's authoritative
+	// status for one steering input — the word every ack linearizes on.
+	// It answers outside h.mu (it is storage I/O), so the hub calls it
+	// only after releasing the lock. Nil leaves the ephemeral receipt
+	// path as the whole answer.
+	jobControlInputState func(convID, turnID, inputID string) appconversation.SteerInputState
 	// finished run after every turn ends (see OnFinished); events see
 	// every turn event (see OnEvent).
 	finished []*finishHook
@@ -308,13 +317,23 @@ func (h *Hub) UseUploads(u Uploads) { h.uploads = u }
 // UseJobControl wires the one-way bridge to the room workers that own every
 // live turn: cancel answers true only when a live worker took the interruption,
 // and steer answers true only when the job named by turnID — or, with no id,
-// the running one — accepted the input. Set once at composition time — see the
-// field comment for the direction rule.
-func (h *Hub) UseJobControl(cancel func(convID string) bool, steer func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool), recall func(convID, turnID, inputID string) error) {
+// the running one — accepted the input, with the delivery's own error when it
+// refused. Set once at composition time — see the field comment for the
+// direction rule.
+func (h *Hub) UseJobControl(cancel func(convID string) bool, steer func(convID, turnID string, in valueobject.UserInput) (*appjob.SteeringReceipt, bool, error), recall func(convID, turnID, inputID string) error) {
 	h.mu.Lock()
 	h.jobControlCancel = cancel
 	h.jobControlSteer = steer
 	h.jobControlRecall = recall
+	h.mu.Unlock()
+}
+
+// UseSteerInputState wires the durable-acceptance status read every
+// steering ack consults — the same one-way bridge direction as
+// UseJobControl. Set once at composition; nil keeps the receipt path.
+func (h *Hub) UseSteerInputState(fn func(convID, turnID, inputID string) appconversation.SteerInputState) {
+	h.mu.Lock()
+	h.jobControlInputState = fn
 	h.mu.Unlock()
 }
 

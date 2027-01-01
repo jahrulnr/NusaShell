@@ -294,8 +294,8 @@ func TestResumeTurnBindsItsMailboxBeforeItRuns(t *testing.T) {
 		box, _ := app.steeringFor("room", "t_resume")
 		return box != nil
 	})
-	receipt, ok := app.AcceptSteer(t.Context(), "room", "t_resume", valueobject.UserInput{Text: "also X", InputID: "st-1"})
-	if !ok || receipt == nil {
+	receipt, ok, err := app.AcceptSteer(t.Context(), "room", "t_resume", valueobject.UserInput{Text: "also X", InputID: "st-1"})
+	if err != nil || !ok || receipt == nil {
 		t.Fatal("the queued resume refused a steer naming its turn")
 	}
 
@@ -351,8 +351,8 @@ func TestSealedBoundSteeringFallsBackInsteadOfBuffering(t *testing.T) {
 	}
 	arrivals := app.LastArrival("room").Seq
 
-	if receipt, ok := app.AcceptSteer(t.Context(), "room", "turn-stale", valueobject.UserInput{Text: "late exact", InputID: "st-exact"}); ok || receipt != nil {
-		t.Fatalf("sealed exact-turn steer accepted receipt=%v ok=%v", receipt, ok)
+	if receipt, ok, err := app.AcceptSteer(t.Context(), "room", "turn-stale", valueobject.UserInput{Text: "late exact", InputID: "st-exact"}); err != nil || ok || receipt != nil {
+		t.Fatalf("sealed exact-turn steer accepted receipt=%v ok=%v err=%v", receipt, ok, err)
 	}
 	taken, record, err := app.SteerInput(t.Context(), "room", valueobject.UserInput{Text: "late room", InputID: "st-room"})
 	if err != nil {

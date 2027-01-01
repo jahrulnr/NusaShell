@@ -1404,6 +1404,91 @@ test('an explicit recall returns that steer to the draft', async () => {
   assert.equal(sentTurns().length, 1, 'a recall does not start a turn');
 });
 
+test('a recall committed as the turn ends still restores the draft — once, never a queue post', async () => {
+  const { r, cmd } = await openBusyThread();
+  const files = [{ key: 'k1', status: 'ready', id: 'u_1', name: 'shot.png', mediaType: 'image/png' }];
+  const refs = [{ kind: 'conversation', id: 'c_dog', label: '@dog', start: 12, end: 16 }];
+  r.draft = 'kept draft';
+  assert.equal(chat.submit(r, '  recall me @dog  ', refs, files, 't2'), true);
+  const steer = ws.sent.at(-1);
+  assert.equal(steer.type, 'turn.steer');
+  ws.serve({ type: 'turn.steer_ack', requestId: steer.requestId, conversationId: 'c_1', turnId: 't2', payload: { inputId: steer.requestId } });
+  await sleep(10);
+  assert.equal(r.steers[0]?.state, 'pending');
+
+  // The recall goes out; before its answer the turn ends — the snapshot
+  // still says pending, but the in-flight recall owns the row: handing
+  // it off would lose text the committed withdrawal is about to restore.
+  chat.recallSteer(r, steer.requestId);
+  const recallCmd = ws.sent.at(-1);
+  assert.equal(recallCmd.type, 'turn.steer_recall');
+  terminal(cmd, 'turn.completed', 'c_1', { userMessagePersisted: true, steering: [{ inputId: steer.requestId, state: 'pending' }] }, 't2');
+  await sleep(60);
+  assert.equal(r.steers.length, 1, 'the in-flight recall keeps its row — pending is stale');
+  assert.equal(r.draft, 'kept draft', 'no draft restore before the answer');
+  assert.equal(r.files.length, 0, 'the steered file stays on the row, not the draft');
+
+  // The withdrawal committed before the journal sealed: the direct
+  // reply restores the whole input — text, selection, file — exactly once.
+  ws.serve({ type: 'turn.steer_recalled', requestId: recallCmd.requestId, conversationId: 'c_1', turnId: 't2', payload: { inputId: steer.requestId } });
+  await sleep(20);
+  assert.equal(r.steers.length, 0);
+  assert.equal(r.draft, 'recall me @dog\nkept draft');
+  assert.equal(r.files.length, 1);
+  assert.equal(r.files[0].id, 'u_1');
+  const dr = r.refs.find((x) => x.id === 'c_dog');
+  assert.ok(dr, 'the @dog selection restored');
+
+  // A second recalled frame finds no row — the restore happened once.
+  ws.serve({ type: 'turn.steer_recalled', requestId: recallCmd.requestId, conversationId: 'c_1', turnId: 't2', payload: { inputId: steer.requestId } });
+  await sleep(20);
+  assert.equal(r.draft.split('recall me @dog').length - 1, 1, 'restored exactly once');
+  assert.equal(inputCalls().length, 0, 'no queue post');
+  assert.equal(sentTurns().length, 1, 'no second send');
+});
+
+test('a failed recall after the turn ends drops the stale row — never a draft restore', async () => {
+  const { r, cmd } = await openBusyThread();
+  assert.equal(chat.submit(r, 'stay queued', [], [], 't2'), true);
+  const steer = ws.sent.at(-1);
+  ws.serve({ type: 'turn.steer_ack', requestId: steer.requestId, conversationId: 'c_1', turnId: 't2', payload: { inputId: steer.requestId } });
+  await sleep(10);
+  chat.recallSteer(r, steer.requestId);
+  const recallCmd = ws.sent.at(-1);
+  terminal(cmd, 'turn.completed', 'c_1', { userMessagePersisted: true, steering: [{ inputId: steer.requestId, state: 'pending' }] }, 't2');
+  await sleep(60);
+  assert.equal(r.steers.length, 1);
+
+  // The withdrawal could not be proven — the record keeps its real
+  // status and delivers or not on its own, so the stale pending row
+  // leaves without a draft restore and the failure stays an error.
+  ws.serve({ type: 'error', requestId: recallCmd.requestId, code: 'internal', message: 'could not withdraw the input' });
+  await sleep(20);
+  assert.equal(r.steers.length, 0);
+  assert.equal(r.draft, '', 'a failed recall restores nothing');
+  assert.equal(state.toasts.some((t) => t.kind === 'error'), true);
+});
+
+test('an unknown-outcome steer recalled once the record proves waiting restores the draft', async () => {
+  const { r } = await openBusyThread();
+  assert.equal(chat.submit(r, 'maybe there', [], [], 't2'), true);
+  const steer = ws.sent.at(-1);
+  ws.serve({ type: 'error', requestId: steer.requestId, code: 'outcome_unknown', message: 'Could not confirm whether the steering input was accepted.', conversationId: 'c_1', turnId: 't2' });
+  await sleep(20);
+  assert.equal(r.steers[0]?.state, 'unknown');
+
+  // The reservation was never a verdict: the recall re-reads the record —
+  // a waiting one permits the withdrawal, and the answer restores the
+  // input the unknown state was keeping.
+  chat.recallSteer(r, steer.requestId);
+  const recallCmd = ws.sent.at(-1);
+  assert.equal(recallCmd.type, 'turn.steer_recall');
+  ws.serve({ type: 'turn.steer_recalled', requestId: recallCmd.requestId, conversationId: 'c_1', turnId: 't2', payload: { inputId: steer.requestId } });
+  await sleep(20);
+  assert.equal(r.steers.length, 0);
+  assert.equal(r.draft, 'maybe there');
+});
+
 test('a steer the server never accepted becomes one durable queue post', async () => {
   const { r, cmd } = await openBusyThread();
   const files = [{ key: 'k1', status: 'ready', id: 'u_1', name: 'shot.png' }];
@@ -1419,6 +1504,28 @@ test('a steer the server never accepted becomes one durable queue post', async (
   assert.equal(inputCalls()[0].body.inputId.length > 0, true, 'the post carries a client-minted inputId');
   assert.equal(state.toasts.length, 0, 'that failover has no toast');
   assert.equal(sentTurns().length, 1, 'the queue post is not a turn.send');
+});
+
+test('a steer still in flight at the terminal keeps its tray row — a later storage error restores the draft', async () => {
+  const { r, cmd } = await openBusyThread();
+  const files = [{ key: 'k1', status: 'ready', id: 'u_1', name: 'shot.png', mediaType: 'image/png' }];
+  assert.equal(chat.submit(r, 'hold these words', [], files, 't2'), true);
+  const steer = ws.sent.at(-1);
+  // The terminal's receipt snapshot does not name the in-flight
+  // reservation — the server has no verdict for it yet, so the tray row
+  // stays and marks itself unknown rather than being dropped.
+  terminal(cmd, 'turn.completed', 'c_1', { userMessagePersisted: true, steering: [] }, 't2');
+  assert.equal(r.steers[0]?.state, 'unknown');
+  // The acceptance then fails in the store: nothing was accepted, so the
+  // whole input — text and files — returns to the draft.
+  ws.serve({ type: 'error', requestId: steer.requestId, code: 'internal', message: 'could not accept the steering input' });
+  await sleep(20);
+  assert.equal(r.steers.length, 0);
+  assert.ok(r.draft.includes('hold these words'), `draft = ${JSON.stringify(r.draft)}`);
+  assert.equal(r.files.length, 1);
+  assert.equal(r.files[0].id, 'u_1');
+  assert.equal(inputCalls().length, 0, 'internal is not a queue fallback');
+  assert.equal(sentTurns().length, 1, 'the restore is not a turn.send');
 });
 
 test('only a declared steerable turn is steered; kind send is not enough', async () => {
@@ -2976,6 +3083,38 @@ test('a sidekick answer for an id the lead no longer names is dropped', async ()
   release();
   await read;
   assert.notEqual(r.sidekick?.id, 'c_old');
+});
+
+// #540: a sidekick room is never listed, so a running sidekick tool call
+// could only name it by its id's tail until the answer landed. The peer
+// record the tray already fetched carries the label — knownRoom reads it.
+test('knownRoom names a fusion peer by its loaded record, explicit rooms first', async () => {
+  serveThread('c_lead4', { info: { fusionId: 'f1', sidekickId: 'c_side4' } }, {
+    'GET /api/conversations/c_side4': () => ({ id: 'c_side4', label: 'lead-sidekick', title: 'Side hands', sidekickOf: 'c_lead4' }),
+  });
+  chat.navigate('#/c/c_lead4');
+  await sleep(40);
+  const r = state.rooms.c_lead4;
+  const handle = chat.knownRoom('c_side4').handle;
+  assert.match(handle, /^@/);
+  // Before the peer read lands the room is known only by its handle.
+  assert.deepEqual(chat.knownRoom('c_side4'), { label: '', title: '', handle });
+  await chat.loadSide(r, 'sidekick');
+  assert.deepEqual(chat.knownRoom('c_side4'), { label: 'lead-sidekick', title: 'Side hands', handle });
+  // An unrelated id gets nothing from the peer record.
+  assert.equal(chat.knownRoom('c_other9').label, '');
+  assert.equal(chat.knownRoom('c_other9').title, '');
+  // A room this tab loaded itself still wins over a peer record for the
+  // same id.
+  const own = chat.room('c_side4');
+  own.info = { id: 'c_side4', label: 'own-label', title: 'Own title' };
+  assert.deepEqual(chat.knownRoom('c_side4'), { label: 'own-label', title: 'Own title', handle: chat.knownRoom('c_side4').handle });
+  delete state.rooms.c_side4;
+  // A side room's lead peer resolves the same way; the open lead room's own
+  // info would win, so the peer names a lead this tab never opened.
+  state.rooms.c_side5 = { id: 'c_side5', info: { id: 'c_side5', sidekickOf: 'c_lead4' }, lead: { id: 'c_leadX', label: 'lead-label', title: 'The lead' } };
+  assert.deepEqual(chat.knownRoom('c_leadX'), { label: 'lead-label', title: 'The lead', handle: chat.knownRoom('c_leadX').handle });
+  delete state.rooms.c_side5;
 });
 
 test('a resource.changed provider notice rereads the shared provider catalog', async () => {

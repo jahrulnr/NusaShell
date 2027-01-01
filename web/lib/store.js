@@ -28,6 +28,13 @@ export const state = {
   // projectThreads: project id → its threads, fetched when the project
   // has more than the main list paged in.
   projectThreads: {},
+  // actorStatus: conversation id → the server's latest word on whether
+  // the room still exists — an actor-status answer or a fresh ticket
+  // read's wire flag, whichever is newer. true = removed, false =
+  // confirmed stored — a false clears an earlier true, since ids can be
+  // re-created. Absent = unknown; actor rows then fall back to the wire's
+  // own `removed` flag on the row they render.
+  actorStatus: {},
   // automationRooms are the project-less automation rooms, paged through
   // the sidebar group. windowStart is the page window the group mounts.
   automationRooms: { status: 'idle', items: [], error: null, total: 0, hasMore: false, more: false, windowStart: 0 },
