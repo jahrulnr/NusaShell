@@ -204,6 +204,11 @@ func TestBuildOutput(t *testing.T) {
 	if a, b, ok := buildProgress("[12/300] Building"); !ok || a != 12 || b != 300 {
 		t.Error("ninja progress was not read")
 	}
+	for line, want := range map[string]bool{"  ggml-cpu.cpp": true, "  llama-vocab.cpp\r": true, "  Building Custom Rule D:/x/CMakeLists.txt": false, "D:\\x\\a.cpp(3,1): warning C4244: x": false} {
+		if sourceLine.MatchString(line) != want {
+			t.Errorf("%q counts as a file: %v", line, !want)
+		}
+	}
 	log := "[1/2] x\n/src/a.cpp:3:1: error: unknown type name 'x'\nninja: build stopped: subcommand failed."
 	if got := firstError(log); got != "/src/a.cpp:3:1: error: unknown type name 'x'" {
 		t.Errorf("cause = %q", got)
@@ -235,17 +240,20 @@ func TestRealSourceBuild(t *testing.T) {
 	}
 	rt := New(t.TempDir())
 	rt.lookPath = func() string { return "" }
-	last := int64(-1)
+	last, files := int64(0), ""
 	got, err := rt.BuildFromGit(context.Background(), os.Getenv("NUSASHELL_LLAMA_REF"), dservice.LlamaBuildCPU, func(p dservice.LlamaProgress) {
-		if p.Phase != dservice.LlamaPhaseBuild || p.Total == 0 {
+		if p.Phase != dservice.LlamaPhaseBuild {
 			t.Logf("%+v", p)
 		}
 		last = max(last, p.Done)
+		if strings.HasPrefix(p.Message, "Compiled ") {
+			files = p.Message
+		}
 	})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, BuildLog(err))
 	}
-	if !got.Usable() || got.Commit == "" || last <= 0 {
-		t.Fatalf("built %+v (last progress %d)", got, last)
+	if !got.Usable() || got.Commit == "" || (last == 0 && files == "") {
+		t.Fatalf("built %+v (last progress %d %q)", got, last, files)
 	}
 }

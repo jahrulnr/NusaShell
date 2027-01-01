@@ -181,9 +181,13 @@ func (r *Runtimes) BuildFromGit(ctx context.Context, ref string, build dservice.
 		}
 	}
 	jobs := buildJobs()
+	files := 0
 	_, err = r.step(ctx, src, "cmake", []string{"--build", out, "--config", "Release", "--target", "llama-server", "--parallel", strconv.Itoa(jobs)}, func(line string) {
 		if done, total, ok := buildProgress(line); ok {
 			report(dservice.LlamaProgress{Phase: dservice.LlamaPhaseBuild, Done: done, Total: total})
+		} else if sourceLine.MatchString(line) {
+			files++
+			report(dservice.LlamaProgress{Phase: dservice.LlamaPhaseBuild, Message: fmt.Sprintf("Compiled %d files", files)})
 		}
 	})
 	if err != nil {
@@ -236,6 +240,9 @@ func buildJobs() int {
 var (
 	makeProgress  = regexp.MustCompile(`^\[\s*(\d+)%\]`)
 	ninjaProgress = regexp.MustCompile(`^\[(\d+)/(\d+)\]`)
+	// sourceLine is how Visual Studio tells each file it compiles: the bare
+	// name. It gives no total.
+	sourceLine = regexp.MustCompile(`^\s*[\w.+-]+\.(?:c|cc|cpp|cxx)\s*$`)
 )
 
 func buildProgress(line string) (done, total int64, ok bool) {
