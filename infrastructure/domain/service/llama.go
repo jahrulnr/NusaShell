@@ -650,6 +650,7 @@ type LlamaGGUF struct {
 	ContextBytes int64 // memory for one token of context, 0 when unknown
 	Pooling      int   // -1 when the file names none
 	Decision     bool
+	Scores       bool // it has the head that scores a text
 	Projector    bool
 	AudioInput   bool
 	AudioOutput  bool
@@ -671,7 +672,7 @@ func (g LlamaGGUF) Kind(projector *LlamaGGUF) (LlamaKind, bool) {
 		return "", false
 	case g.Decision:
 		return LlamaDecision, true
-	case g.Pooling == poolingRank:
+	case g.Pooling == poolingRank, g.Scores:
 		return LlamaRerank, true
 	case g.Pooling > poolingNone:
 		return LlamaEmbedding, true

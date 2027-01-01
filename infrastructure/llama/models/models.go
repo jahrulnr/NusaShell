@@ -318,6 +318,10 @@ func (s *Store) inspect(m dservice.LlamaModel) (dservice.LlamaModel, error) {
 	if !ok {
 		return m, apperror.NewCoded(409, "not_a_model", "This file only adds pictures or sound to another model. Choose the model itself.", nil)
 	}
+	// A file that names no use at all is what it was found as.
+	if asked := m.Kind; kind == dservice.LlamaLLM && !main.ChatTemplate && projector == nil && (asked == dservice.LlamaEmbedding || asked == dservice.LlamaRerank) {
+		kind = asked
+	}
 	m.Kind, m.Architecture, m.TrainContext, m.Dimensions = kind, main.Architecture, main.Context, main.Dimensions
 	m.ContextBytes = main.ContextBytes
 	m.Vision = kind == dservice.LlamaLLM && projector != nil && projector.VisionInput

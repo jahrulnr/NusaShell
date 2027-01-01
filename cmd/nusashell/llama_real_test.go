@@ -84,8 +84,8 @@ func (noRoles) All() (map[string]appllama.Assignment, error) {
 }
 func (noRoles) Assign(string, string, string) error { return nil }
 
-// TestLocalModelsDoTheirJob installs llama.cpp and the first suggestion of
-// each helper, then asks each one through the adapter the app uses.
+// TestLocalModelsDoTheirJob installs llama.cpp and every suggestion for
+// a helper job, then asks each one through the adapter the app uses.
 func TestLocalModelsDoTheirJob(t *testing.T) {
 	needsInternet(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
@@ -100,8 +100,9 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 	rec := llamaProvider{providers}
 	srv := server.New(dir)
 	rt := runtimes.New(dir)
+	store := models.New(dir)
 	app := appllama.New(appllama.Deps{
-		Runtimes: rt, Models: models.New(dir), Server: srv, Hub: hub.New(""), Machine: machine.New(dir),
+		Runtimes: rt, Models: store, Server: srv, Hub: hub.New(""), Machine: machine.New(dir),
 		Provider: rec, Roles: noRoles{}, Neighbours: neighbour.Find, LocalFile: models.LocalFile,
 		NoDevice: func(err error) bool { return errors.Is(err, runtimes.ErrNoDevice) }, BuildLog: runtimes.BuildLog,
 		Settings: func() appllama.Settings { return appllama.Settings{Enabled: true, IdleMinutes: 5} },
@@ -140,14 +141,22 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 		t.Logf("%s in %s", repo, time.Since(began).Round(time.Second))
 		return j.Target
 	}
-	first := func(t *testing.T, kind dservice.LlamaKind) string {
+	// each runs fn with every suggestion of a kind, installed and named by
+	// its own file as what it is suggested for.
+	each := func(t *testing.T, kind dservice.LlamaKind, fn func(t *testing.T, id string)) {
+		t.Helper()
 		for _, p := range dservice.LlamaPicks {
-			if p.Kind == kind {
-				return install(t, p.Repo, p.Quant, kind)
+			if p.Kind != kind {
+				continue
 			}
+			t.Run(p.Label, func(t *testing.T) {
+				id := install(t, p.Repo, p.Quant, kind)
+				if m, _ := store.Get(id); m.Kind != kind {
+					t.Errorf("its file says it is for %s", m.Kind)
+				}
+				fn(t, id)
+			})
 		}
-		t.Fatalf("nothing suggested for %s", kind)
-		return ""
 	}
 	// target is the provider and model an adapter is called with.
 	target := func(t *testing.T, id string) (*aggregate.Provider, entity.Model) {
@@ -177,8 +186,8 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 	}
 	t.Logf("machine: %+v", st.Machine)
 
-	t.Run("embedding", func(t *testing.T) {
-		prov, m := target(t, first(t, dservice.LlamaEmbedding))
+	each(t, dservice.LlamaEmbedding, func(t *testing.T, id string) {
+		prov, m := target(t, id)
 		embed := coreembedding.New(media)
 		q, err := embed.Embed(ctx, prov, key, m, []string{"cara memasak nasi goreng"}, dservice.EmbedQuery)
 		if err != nil {
@@ -193,8 +202,8 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 			t.Errorf("the recipe is %.3f away, the printer %.3f", near, far)
 		}
 	})
-	t.Run("rerank", func(t *testing.T) {
-		prov, m := target(t, first(t, dservice.LlamaRerank))
+	each(t, dservice.LlamaRerank, func(t *testing.T, id string) {
+		prov, m := target(t, id)
 		got, err := corererank.New(media).Rerank(ctx, prov, key, m, "What is the capital of Indonesia?", []string{"Cats sleep most of the day.", "Jakarta is the capital of Indonesia.", strings.Repeat("Rice is grown in many places. ", 1200)})
 		if err != nil {
 			t.Fatal(err)
@@ -203,8 +212,8 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 			t.Errorf("scores %v", got)
 		}
 	})
-	t.Run("decision", func(t *testing.T) {
-		prov, m := target(t, first(t, dservice.LlamaDecision))
+	each(t, dservice.LlamaDecision, func(t *testing.T, id string) {
+		prov, m := target(t, id)
 		got, err := coredecision.New(media).Choose(ctx, prov, key, m, valueobject.ChoiceQuestion{
 			State:        []valueobject.DecisionMessage{{Role: enum.RoleUser, Content: "My order never arrived and I want my money back!"}},
 			Instructions: "Choose what the customer wants.",
@@ -214,16 +223,24 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 			t.Errorf("%+v, %v", got, err)
 		}
 	})
-	t.Run("speech and back", func(t *testing.T) {
-		prov, m := target(t, first(t, dservice.LlamaTTS))
-		audio, err := corespeech.New(media).Speak(ctx, prov, key, m, dservice.SpeechRequest{Text: "The weather in Jakarta is warm today."})
+	var audio dservice.Media
+	each(t, dservice.LlamaTTS, func(t *testing.T, id string) {
+		prov, m := target(t, id)
+		var err error
+		audio, err = corespeech.New(media).Speak(ctx, prov, key, m, dservice.SpeechRequest{Text: "The weather in Jakarta is warm today."})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(audio.Data) < 10_000 {
 			t.Fatalf("%d bytes of %s", len(audio.Data), audio.MediaType)
 		}
-		prov, m = target(t, first(t, dservice.LlamaSTT))
+	})
+	// It hears what the voice above said.
+	each(t, dservice.LlamaSTT, func(t *testing.T, id string) {
+		if audio.Data == nil {
+			t.Skip("nothing was spoken")
+		}
+		prov, m := target(t, id)
 		text, err := coretranscription.New(media).Transcribe(ctx, prov, key, m, dservice.TranscriptionRequest{Audio: audio})
 		if err != nil {
 			t.Fatal(err)

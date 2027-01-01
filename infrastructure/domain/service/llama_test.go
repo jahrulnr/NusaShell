@@ -156,6 +156,8 @@ func TestKindFromGGUF(t *testing.T) {
 		"chat":                 {LlamaGGUF{Pooling: -1}, nil, LlamaLLM, true},
 		"embedding":            {LlamaGGUF{Pooling: 1}, nil, LlamaEmbedding, true},
 		"rerank":               {LlamaGGUF{Pooling: 4}, nil, LlamaRerank, true},
+		"rerank, unsaid":       {LlamaGGUF{Pooling: 1, Scores: true}, nil, LlamaRerank, true},
+		"decision with a head": {LlamaGGUF{Pooling: -1, Decision: true, Scores: true}, nil, LlamaDecision, true},
 		"decision":             {LlamaGGUF{Pooling: 1, Decision: true}, nil, LlamaDecision, true},
 		"listener":             {LlamaGGUF{Pooling: -1}, &LlamaGGUF{Projector: true, AudioInput: true}, LlamaSTT, true},
 		"chat that also hears": {LlamaGGUF{Pooling: -1}, &LlamaGGUF{Projector: true, AudioInput: true, VisionInput: true}, LlamaLLM, true},

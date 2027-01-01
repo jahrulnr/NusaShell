@@ -71,7 +71,7 @@ func Read(r io.Reader) (dservice.LlamaGGUF, error) {
 	if d.err == nil && (version < 2 || version > 3) {
 		return out, fmt.Errorf("the file is GGUF version %d, which is not supported", version)
 	}
-	d.u64() // tensor count
+	tensors := d.u64()
 	keys := d.u64()
 	if d.err != nil || keys > maxKeys {
 		return out, fmt.Errorf("the model file is damaged")
@@ -102,6 +102,7 @@ func Read(r io.Reader) (dservice.LlamaGGUF, error) {
 			return out, fmt.Errorf("the model file is damaged: %w", d.err)
 		}
 	}
+	out.Scores = d.scores(tensors)
 	arch := words["general.architecture"]
 	out.Architecture = arch
 	out.Name = strings.TrimSpace(words["general.name"])
@@ -125,6 +126,28 @@ func Read(r io.Reader) (dservice.LlamaGGUF, error) {
 		out.VisionInput = numbers["clip.has_vision_encoder"] != 0
 	}
 	return out, nil
+}
+
+// scores looks through the names of the model's parts for the head that
+// turns a text into a score. Rerankers have one, also where the file forgot
+// to say that it is one. A list that cannot be read answers no: the values
+// above are complete without it.
+func (d *decoder) scores(tensors uint64) bool {
+	if tensors > maxKeys {
+		return false
+	}
+	for range tensors {
+		name := d.str(maxKeyLen)
+		dims := d.u32()
+		if d.err != nil || dims > 8 {
+			return false
+		}
+		d.skip(int64(dims)*8 + 4 + 8) // its shape, type, and place
+		if name == "cls.weight" || name == "cls.output.weight" {
+			return d.err == nil
+		}
+	}
+	return false
 }
 
 // contextBytes is what one token of context takes: a key and a value, two

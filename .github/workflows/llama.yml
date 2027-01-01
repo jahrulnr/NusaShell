@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 # Local models against the real llama.cpp and the real Hugging Face, on each
-# system NusaShell runs on. They download about 2 GB, so they stay out of the
+# system NusaShell runs on. They download about 3 GB, so they stay out of the
 # main checks and run only when something they cover changes.
 jobs:
   models:

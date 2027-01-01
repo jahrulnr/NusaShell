@@ -10,7 +10,8 @@ import (
 // file writes a GGUF header with the given metadata.
 type file struct {
 	bytes.Buffer
-	keys uint64
+	keys    uint64
+	tensors []string
 }
 
 func (f *file) put(v any) { _ = binary.Write(&f.Buffer, binary.LittleEndian, v) }
@@ -36,9 +37,14 @@ func (f *file) done() *bytes.Reader {
 	var out bytes.Buffer
 	out.WriteString("GGUF")
 	_ = binary.Write(&out, binary.LittleEndian, uint32(3))
-	_ = binary.Write(&out, binary.LittleEndian, uint64(0))
+	_ = binary.Write(&out, binary.LittleEndian, uint64(len(f.tensors)))
 	_ = binary.Write(&out, binary.LittleEndian, f.keys)
 	out.Write(f.Bytes())
+	for _, name := range f.tensors {
+		_ = binary.Write(&out, binary.LittleEndian, uint64(len(name)))
+		out.WriteString(name)
+		_ = binary.Write(&out, binary.LittleEndian, []uint32{2, 384, 0, 1, 0, 8, 0, 0}) // two sizes, a type, a place
+	}
 	return bytes.NewReader(out.Bytes())
 }
 
@@ -82,6 +88,16 @@ func TestReadsEmbeddingDecisionAndProjectorFiles(t *testing.T) {
 	dec.word("modern-bert.decision.type", "choice")
 	if got, err := Read(dec.done()); err != nil || !got.Decision {
 		t.Fatalf("decision: %+v, %v", got, err)
+	}
+	var rank file
+	rank.word("general.architecture", "modern-bert")
+	rank.tensors = []string{"token_embd.weight", "cls.weight", "cls.output.weight"}
+	if got, err := Read(rank.done()); err != nil || !got.Scores {
+		t.Fatalf("reranker: %+v, %v", got, err)
+	}
+	rank.tensors = []string{"token_embd.weight", "blk.0.attn_q.weight"}
+	if got, err := Read(rank.done()); err != nil || got.Scores {
+		t.Fatalf("no reranker: %+v, %v", got, err)
 	}
 	var proj file
 	proj.word("general.architecture", "clip")
