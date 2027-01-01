@@ -28,6 +28,15 @@ expect_lacks() { # name haystack needle
   case "$2" in *"$3"*) bad "$1 — unexpected [$3] in output: $2" ;; *) ok "$1" ;; esac
 }
 file_text() { cat "$1" 2>/dev/null || true; }
+# start_worker keeps a process running from the given path, its pid in
+# $runner. A copied bash does it: a coreutils sleep may be one multi-call
+# binary that refuses to run under another name.
+start_worker() { # path
+  cp "$BASH" "$1"
+  [ -p "$WORK/hold" ] || mkfifo "$WORK/hold"
+  "$1" -c 'read -r -t 60 _ <>"$1"' _ "$WORK/hold" &
+  runner=$!
+}
 
 # --- fixtures -------------------------------------------------------------
 
@@ -1204,9 +1213,7 @@ LINK_DATA=$WORK/data-link
 out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "XDG_DATA_HOME=$LINK_DATA" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
 expect_eq "appimage symlink data dir: install exit 0" 0 "$code"
 expect_has "appimage symlink data dir: app unpacked behind the link" "$(file_text "$WORK/data-real/nusashell-desktop/nusashell-desktop")" "NusaShell-Desktop 0.10.0"
-cp "$(command -v sleep)" "$WORK/data-real/nusashell-desktop/worker"
-"$LINK_DATA/nusashell-desktop/worker" 60 &
-runner=$!
+start_worker "$LINK_DATA/nusashell-desktop/worker"
 reset_logs
 out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" "XDG_DATA_HOME=$LINK_DATA" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
 kill "$runner" 2>/dev/null
@@ -1261,9 +1268,7 @@ echo "== Linux without apt: refusals after Core keep Core and the old Desktop ==
 # F1: a process of this user runs from inside the app dir.
 reset_ai
 ai_install_old
-cp "$(command -v sleep)" "$AI_APP/worker"
-"$AI_APP/worker" 60 &
-runner=$!
+start_worker "$AI_APP/worker"
 out=$(env "${BASE_ENV[@]}" "${APP_ENV[@]}" "DISPLAY=:99" bash "$INSTALL" --desktop --no-service 2>&1); code=$?
 kill "$runner" 2>/dev/null
 wait "$runner" 2>/dev/null
