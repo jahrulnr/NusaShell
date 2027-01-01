@@ -389,7 +389,9 @@ not-found view (`MissingView`).
   folds into one row and adds almost no height; after `FILL_PAGES` in a row it
   waits for the reader to move up again, and the button is only the fallback.
   `Transcript` holds the line through every height change above it, so its
-  scroller turns the browser's own anchoring off.
+  scroller turns the browser's own anchoring off. It checks on each resize and
+  on each scroll event: while the reader scrolls, a held row drawn at its real
+  height has moved the line before its resize is reported.
 - **Browser panel.** The tab strip always lists the server's tabs, even
   one, and keeps the active tab in view; closing the last ends the
   session. A tab shows its site's icon from the server (`tab.icon`), never

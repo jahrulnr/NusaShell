@@ -1379,17 +1379,22 @@ export function Transcript({ room, scroller, away, onAnchorLost }) {
       const held = awayRef.current && reading?.find((x) => x.node.isConnected);
       const moved = held ? placeIn(el, held.node) - held.at : 0;
       if (Math.abs(moved) >= 1) {
-        el.scrollTop += moved;
-        top = el.scrollTop;
+        // Less content above can leave the scroll past the new end, and the
+        // browser has then already cut it back: count from where it was.
+        const cut = moved < 0 && el.scrollTop < top && el.scrollTop >= el.scrollHeight - el.clientHeight - 1;
+        el.scrollTop = (cut ? top : el.scrollTop) + moved;
       }
+      top = el.scrollTop;
       reading = readingLine(el);
     };
     const reach = () => { pagesLeft.current = FILL_PAGES; pull.current(); };
     const onScroll = () => {
       // keep() names its own writes, so a smaller scrollTop is the reader.
       if (el.scrollTop < top) reach();
-      top = el.scrollTop;
-      reading = readingLine(el);
+      // A row drawn since the last frame has moved the line before its resize
+      // is reported: this event comes first. Put the line back here, or the
+      // new reading takes the moved place as the one to hold.
+      keep.current();
       if (!anchorQueued) { anchorQueued = true; requestAnimationFrame(writeAnchor); }
     };
     // A transcript too short to scroll still gets the gesture.

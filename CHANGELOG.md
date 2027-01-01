@@ -129,6 +129,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- **Scrolling up through a thread no longer jerks back.** The first time older messages came into reach, each message went from a guessed height to its real one, and the correction was lost while you kept scrolling, so the text stopped or slid down under you. The line you read now moves only as far as you scroll, in Desktop and in the browser.
 - **Adding an MCP server no longer costs an agent the conversation.** An agent that cannot restore its session was given a new one, with only a recap, each time a server was added. It now keeps the session.
 - **A removed MCP server leaves the agent's session.** Agents that only add servers when a session resumes, such as OpenCode, kept one you had turned off until they stopped. NusaShell now closes the session first and resumes it with the new list.
 - **A file in the current folder no longer swallows a command.** In a folder with a file called `config`, `nusashell config show` lost its first word, and `nusashell version` started the server next to a file called `version`, or `VERSION` on macOS and Windows. The command now wins in every folder.

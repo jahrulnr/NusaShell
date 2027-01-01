@@ -153,10 +153,13 @@ test('earlier pages load by themselves while the top is near, a few per move, in
   } finally { unmount(host); }
 });
 
-test('the line being read stays put when a held row above it is drawn at its real height', async () => {
-  const r = chat.room('c_keep');
+// readerRoom lays three rows out in a 200px viewport over the DOM shim. Like a
+// browser, it cuts the scroll back when the content ends above it. lineTop is
+// where message n stands on the screen.
+function readerRoom(id, heights) {
+  const r = chat.room(id);
   Object.assign(r, {
-    messages: [0, 1, 2].map((i) => ({ id: 'k' + i, role: 'user', content: 'message ' + i })),
+    messages: [0, 1, 2].map((i) => ({ id: id + i, role: 'user', content: 'message ' + i })),
     info: { runtime: 'harness' }, infoStatus: 'ready', queue: [],
   });
   Object.assign(r.hist, { status: 'ready', more: false, start: 0 });
@@ -167,33 +170,99 @@ test('the line being read stays put when a held row above it is drawn at its rea
   const inner = doc.createElement('div');
   scroller.appendChild(inner);
   doc.body.appendChild(scroller);
-  const heights = [900, 100, 100];
+  const total = () => heights.reduce((a, b) => a + b, 0);
+  const place = (i) => heights.slice(0, i).reduce((a, b) => a + b, 0);
   const draw = (away) => render(html`<${Transcript} room=${r} scroller=${{ current: scroller }} away=${away} />`, inner);
+  return {
+    scroller,
+    draw,
+    // open starts at the bottom, following, then leaves it for start.
+    async open(start) {
+      let at = Infinity;
+      draw(false);
+      await tick();
+      const cut = () => { at = Math.max(0, Math.min(at, total() - 200)); return at; };
+      Object.defineProperties(scroller, {
+        scrollTop: { configurable: true, get: cut, set: (v) => { at = v; cut(); } },
+        scrollHeight: { configurable: true, get: total },
+        clientHeight: { configurable: true, get: () => 200 },
+      });
+      scroller.getBoundingClientRect = () => ({ top: 0, bottom: 200, height: 200 });
+      [...inner.querySelectorAll('[data-row-key]')].forEach((row, i) => {
+        row.getBoundingClientRect = () => {
+          const top = place(i) - scroller.scrollTop;
+          return { top, bottom: top + heights[i], height: heights[i] };
+        };
+      });
+      scroller.dispatchEvent({ type: 'scroll' });
+      draw(true);
+      scroller.scrollTop = start;
+      scroller.dispatchEvent({ type: 'scroll' });
+    },
+    lineTop: (i) => place(i) - scroller.scrollTop,
+    resized: () => resized(),
+    scrolled: () => scroller.dispatchEvent({ type: 'scroll' }),
+    close() {
+      render(null, inner);
+      scroller.remove();
+      globalThis.ResizeObserver = Real;
+    },
+  };
+}
+
+test('the line being read stays put when a held row above it is drawn at its real height', async () => {
+  const heights = [900, 100, 400];
+  const view = readerRoom('c_keep', heights);
+  const { scroller } = view;
   try {
-    draw(true);
-    await tick();
-    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 200, height: 200 });
-    [...inner.querySelectorAll('[data-row-key]')].forEach((row, i) => {
-      row.getBoundingClientRect = () => {
-        const top = heights.slice(0, i).reduce((a, b) => a + b, 0) - scroller.scrollTop;
-        return { top, bottom: top + heights[i], height: heights[i] };
-      };
-    });
-    scroller.scrollTop = 900;
-    scroller.dispatchEvent({ type: 'scroll' });
+    await view.open(900);
     heights[0] = 300;
-    resized();
+    view.resized();
     assert.equal(scroller.scrollTop, 300, 'message 1 is still at the top edge');
 
-    draw(false);
+    view.draw(false);
     heights[0] = 500;
-    resized();
+    view.resized();
     assert.equal(scroller.scrollTop, 300, 'a reader at the bottom is left to follow');
-  } finally {
-    render(null, inner);
-    scroller.remove();
-    globalThis.ResizeObserver = Real;
-  }
+  } finally { view.close(); }
+});
+
+test('a row drawn while the reader scrolls does not pull the line with it', async () => {
+  const heights = [900, 400, 600];
+  const view = readerRoom('c_moving', heights);
+  const { scroller } = view;
+  try {
+    await view.open(1200);
+    const before = view.lineTop(1);
+    // One frame of a scroll: the reader moves up 40px, the row above is drawn
+    // 300px shorter than it was held, and the scroll event comes before the
+    // resize is reported.
+    scroller.scrollTop -= 40;
+    heights[0] = 600;
+    view.scrolled();
+    assert.equal(view.lineTop(1), before + 40, 'the line moved by what the reader scrolled');
+    view.resized();
+    assert.equal(view.lineTop(1), before + 40, 'the resize that follows moves nothing more');
+
+    scroller.scrollTop -= 40;
+    heights[0] = 850;
+    view.scrolled();
+    assert.equal(view.lineTop(1), before + 80, 'a row that turns out taller is answered the same way');
+  } finally { view.close(); }
+});
+
+test('the line stays put when the content gets too short for the scroll', async () => {
+  const heights = [900, 400, 100];
+  const view = readerRoom('c_cut', heights);
+  try {
+    // 100px above the bottom; the row above then loses 300px, and the browser
+    // cuts the scroll back by 200 of them.
+    await view.open(1100);
+    const before = view.lineTop(1);
+    heights[0] = 600;
+    view.scrolled();
+    assert.equal(view.lineTop(1), before);
+  } finally { view.close(); }
 });
 
 test('an open thread collapses to the deleting state while its delete is in flight', async () => {
