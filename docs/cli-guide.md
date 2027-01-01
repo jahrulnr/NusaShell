@@ -1714,11 +1714,13 @@ not take it for its own; an agent that
 missed turns starts a fresh session with a recap of the conversation. The
 recap labels each reply with the runtime and model that wrote it, lists
 its tool calls one line each without output, dates every message, and says
-how many older ones it left out. It also names a JSONL snapshot of the
-whole thread, `tool-output/transcript.jsonl` in the room's folder, rewritten
-for each fresh session so the room keeps one — sealed history and tool
-outputs included, one message per line, the same shape `export` writes —
-which the agent searches with its own tools when it needs the evidence.
+how many older ones it left out. It also names `history/` in the room's
+folder, which has the whole thread: short Markdown files for the dialogue
+and each compaction's summary, and JSONL files with every tool call's input
+and output. NusaShell brings it up to date before each agent turn, and the
+agent searches it with its own `grep`, `sed`, or `jq` when it needs
+something from earlier; [Persistence](./persistence.md#the-history-folder)
+lists the files.
 
 ### Conversations on disk
 

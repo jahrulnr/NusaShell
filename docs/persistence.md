@@ -46,10 +46,10 @@ conventions:
 │       ├── stream.jsonl        pre-publication crash evidence for a streaming turn (absent when nothing is pending)
 │       ├── pending-selection.json  a pick parked for the next turn (absent when nothing waits)
 │       ├── completions.json    unread async finishes and known occurrence keys
-│       └── tool-output/        created on exec; full-output files only when result exceeds budget,
+│       ├── tool-output/        created on exec; full-output files only when result exceeds budget,
 │                               media a tool made, a copy of each media file the model was shown
-│                               (--tmp--shot.png for /tmp/shot.png),
-│                               and transcript.jsonl — the snapshot a fresh agent session is pointed at
+│                               (--tmp--shot.png for /tmp/shot.png)
+│       └── history/            the thread as files an ACP agent can search (see "The history folder")
 ├── logs/
 │   ├── active.jsonl            current diagnostic log
 │   ├── 0.jsonl.gz, 1.jsonl.gz … compressed rotated archives
@@ -568,9 +568,44 @@ the model.
 ### `Delete`
 
 `Delete` (`delete.go`) is `os.RemoveAll` on the conversation directory —
-meta, live tail, every sealed segment, and `tool-output/` spill files go together.
+meta, live tail, every sealed segment, `history/`, and `tool-output/` spill files go together.
 Spill files are retained until the user deletes the conversation. A missing
 directory is a 404.
+
+### The history folder
+
+`history/` holds the thread in a form that an ACP agent can search with its
+own `grep`, `sed`, and `jq`. The message store stays the only source: the
+folder is derived from it, and NusaShell never reads it back.
+
+| File | Holds |
+|---|---|
+| `index.md` | which file covers which messages, and commands to search them |
+| `part-NNN.md` | the dialogue, short: a `## seq N` heading per message, one line per tool call |
+| `part-NNN.jsonl` | the same messages in full, one object per message and one per tool call |
+| `checkpoint-NNN.md` | the summary one NusaShell compaction wrote |
+| `files/` | a text, tool input, or tool output over 2,000 bytes, whole |
+| `.state.json` | which messages each part covers, so the next write can go on from there |
+
+A text over 2,000 bytes is cut in the `.jsonl` line, which then names the
+file that has it whole, so one search hit stays small. An output that a tool
+already saved under `tool-output/` is named there and not copied. A part ends
+at a compaction, or at 96 KB of `.md` or 1 MB of `.jsonl`.
+
+- **Written** before each prompt of the owner's ACP turn, up to the message
+  that starts the turn. Only the newest part and the index are rewritten; a
+  compaction that renumbers messages rebuilds the folder. A turn of a contact
+  or under Always ask writes nothing and is told of no folder.
+- **Named** in the agent session's standing instructions, and in the recap a
+  fresh session gets. An agent that takes the instructions as its system
+  prompt keeps them when it compacts its own context; one that does not gets
+  them again after it reports a compaction.
+- **Removed** when a message is edited or the thread is cleared, so words
+  that left the thread leave the folder; the next agent turn writes it again.
+  A branch, a duplicate, and a backup do not carry it.
+
+An agent's own compaction writes no `checkpoint-NNN.md`, because NusaShell
+does not store that summary. The dialogue around it is in the parts.
 
 ### Two read paths
 
@@ -1111,7 +1146,7 @@ written outside the storage lease.
 | `providers/<id>.json` | `0600` | same |
 | `conversations/<id>/` and its files | `0755` / `0644` | conversation content, no refs |
 | `conversations/<id>/tool-output/*.log` | `0600` | conversation-owned full tool output |
-| `conversations/<id>/tool-output/transcript.jsonl` | `0600` | the thread's history with tool outputs, replaced whole on each write |
+| `conversations/<id>/history/` and its files | `0700` / `0600` | the thread's messages with tool inputs and outputs, for its own ACP agent |
 | `logs/active.jsonl` | `0600` | may carry opted-in payloads |
 | `logs/server-YYYY-MM-DD.log` | `0600` | server's own log, one file per local day |
 | `secrets.db` | `0600` under `0700` parent | key material, sealed |
