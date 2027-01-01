@@ -1,4 +1,4 @@
-package reposshworkspace
+package reporemoteworkspace
 
 import (
 	"encoding/base64"

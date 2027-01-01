@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	reposshkeys "github.com/jahrulnr/nusashell/infrastructure/repository/sshkeys"
+	"github.com/jahrulnr/nusashell/infrastructure/service/remote"
 	"github.com/jahrulnr/nusashell/infrastructure/service/ssh"
 	"github.com/jahrulnr/nusashell/infrastructure/service/ssh/sshtest"
 )
@@ -43,7 +45,17 @@ func remoteRunner(t *testing.T) (*sshtest.Server, Remote) {
 	t.Cleanup(pool.Close)
 	store := NewSessionStore(LocalEnvironment{})
 	t.Cleanup(store.TerminateAll)
-	return s, Remote{Store: store, Connect: func(ctx context.Context) (*ssh.Conn, error) { return pool.Conn(ctx, target) }}
+	return s, Remote{Store: store, Via: "SSH", Start: func(ctx context.Context, cmd remote.Command) (remote.Process, error) {
+		conn, err := pool.Conn(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		p, err := conn.Start(ctx, cmd)
+		if err != nil {
+			return nil, err
+		}
+		return p, nil
+	}}
 }
 
 func waitGone(t *testing.T, pid int) {
@@ -245,7 +257,7 @@ func TestRemoteRunCancelUnconfirmedKill(t *testing.T) {
 func TestRemoteRunCancelMarkerHeldWarns(t *testing.T) {
 	s, r := remoteRunner(t)
 	// Warm the pool so the lag applies to the run, not to learn's probe.
-	if _, err := r.Connect(t.Context()); err != nil {
+	if _, err := r.Run(t.Context(), ":", "", nil, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	s.Lag = 15 * time.Second

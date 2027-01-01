@@ -8,11 +8,13 @@ import (
 	"sync"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	reporemoteworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/remoteworkspace"
 	reposkill "github.com/jahrulnr/nusashell/infrastructure/repository/skill"
 	reposshtarget "github.com/jahrulnr/nusashell/infrastructure/repository/sshtarget"
-	reposshworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/sshworkspace"
+	"github.com/jahrulnr/nusashell/infrastructure/service/remote"
 	servicessh "github.com/jahrulnr/nusashell/infrastructure/service/ssh"
 	toolfile "github.com/jahrulnr/nusashell/infrastructure/service/tool/file"
 	toolmedia "github.com/jahrulnr/nusashell/infrastructure/service/tool/media"
@@ -55,18 +57,27 @@ func (e sshEnvironments) driver(ctx context.Context, targetID string) (appjob.En
 	if root == "" {
 		root = sshHome
 	}
-	workspace := reposshworkspace.WithOwnerFiles(
-		reposshworkspace.Remote{
+	workspace := reporemoteworkspace.WithOwnerFiles(
+		reporemoteworkspace.Remote{
+			Scheme:  "ssh",
 			Target:  target.ID(),
 			Windows: func() bool { return e.pool.Windows(target.ID()) },
-			Connect: func(ctx context.Context) (reposshworkspace.Connection, error) {
-				return e.pool.Conn(ctx, target)
+			Connect: func(ctx context.Context) (reporemoteworkspace.Connection, error) {
+				return e.connect(ctx, target)
 			},
 		},
 		e.local.WorkspaceStore,
 		filepath.Join(e.storageDir, "uploads"), filepath.Join(e.storageDir, "conversations"))
-	commands := toolexec.Remote{Store: e.terminals, Connect: func(ctx context.Context) (*servicessh.Conn, error) {
-		return e.pool.Conn(ctx, target)
+	commands := toolexec.Remote{Store: e.terminals, Via: "SSH", Start: func(ctx context.Context, cmd remote.Command) (remote.Process, error) {
+		conn, err := e.pool.Conn(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		p, err := conn.Start(ctx, cmd)
+		if err != nil {
+			return nil, err
+		}
+		return p, nil
 	}}
 	making := e.making
 	making.Workspace, making.Root = workspace, root
@@ -117,6 +128,14 @@ func (e sshEnvironments) driver(ctx context.Context, targetID string) (appjob.En
 	return bundle, nil
 }
 
+func (e sshEnvironments) connect(ctx context.Context, target aggregate.SSHTarget) (reporemoteworkspace.Connection, error) {
+	conn, err := e.pool.Conn(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return reporemoteworkspace.OverSSH(conn), nil
+}
+
 // skillCatalog is the target's skill overlay over the local catalog,
 // cached per target so the remote scan's TTL cache serves every turn on
 // the machine. Its workspace port resolves the target on every connect,
@@ -128,15 +147,16 @@ func (e sshEnvironments) skillCatalog(targetID string) drepo.Skills {
 	if cached, ok := e.skillCatalogs.Load(targetID); ok {
 		return cached.(*reposkill.Remote)
 	}
-	catalog := reposkill.NewRemote(e.local.SkillCatalog, reposshworkspace.Remote{
+	catalog := reposkill.NewRemote(e.local.SkillCatalog, reporemoteworkspace.Remote{
+		Scheme:  "ssh",
 		Target:  targetID,
 		Windows: func() bool { return e.pool.Windows(targetID) },
-		Connect: func(ctx context.Context) (reposshworkspace.Connection, error) {
+		Connect: func(ctx context.Context) (reporemoteworkspace.Connection, error) {
 			target, err := e.targets.Get(ctx, targetID)
 			if err != nil {
 				return nil, err
 			}
-			return e.pool.Conn(ctx, target)
+			return e.connect(ctx, target)
 		},
 	})
 	actual, _ := e.skillCatalogs.LoadOrStore(targetID, catalog)

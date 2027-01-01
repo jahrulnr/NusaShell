@@ -1,11 +1,10 @@
-// Package reposshworkspace implements the workspace port on a remote
-// machine: files over SFTP, and one remote command to list a tree, since
-// walking it over SFTP costs a round trip per folder. Every path is the
-// remote machine's own.
-package reposshworkspace
+// Package reporemoteworkspace implements the workspace port on another
+// machine: files over whatever reaches it (SFTP, or Docker's API), and one
+// remote command to list a tree, since walking it file by file costs a round
+// trip per folder. Every path is the other machine's own.
+package reporemoteworkspace
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,16 +14,29 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pkg/sftp"
-
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"github.com/jahrulnr/nusashell/infrastructure/system/patharg"
 )
 
+// Files is the machine's file system. Names are absolute.
+type Files interface {
+	Stat(name string) (fs.FileInfo, error)
+	Lstat(name string) (fs.FileInfo, error)
+	ReadDir(name string) ([]fs.FileInfo, error)
+	Open(name string) (io.ReadCloser, error)
+	// Create opens name for writing, truncated. setMode gives it mode also
+	// when it exists; a new file always gets it.
+	Create(name string, mode fs.FileMode, setMode bool) (io.WriteCloser, error)
+	Mkdir(name string, mode fs.FileMode) error
+}
+
+// ErrNotDir is a path that goes through a file.
+var ErrNotDir = errors.New("a part of the path is not a folder")
+
 // Connection is the target's live connection.
 type Connection interface {
-	SFTP() (*sftp.Client, error)
+	Files() (Files, error)
 	Home() string
 	// Windows reports whether the target is a Windows OpenSSH host.
 	Windows() bool
@@ -43,7 +55,9 @@ type Remote struct {
 	// that cannot connect read it. Expand always connects first, so the
 	// dialect is known for every call after it.
 	Windows func() bool
-	// Target names the machine in the reference of a file on it.
+	// Scheme and Target name the machine in the reference of a file on it:
+	// "ssh" and the target's id, "docker" and the container's.
+	Scheme string
 	Target string
 }
 
@@ -91,7 +105,7 @@ func (r Remote) Open(ctx context.Context, dir string) (drepo.WorkspaceSession, e
 	if !info.IsDir() {
 		return nil, fmt.Errorf("workspace %q is not a folder", dir)
 	}
-	return &session{conn: conn, files: files, dir: dir, real: real, target: r.Target}, nil
+	return &session{conn: conn, files: files, dir: dir, real: real, uri: r.Scheme + "://" + r.Target}, nil
 }
 
 // OpenAnchor opens the deepest existing folder at or above name.
@@ -136,12 +150,7 @@ func atRoot(dir string, windows bool) bool {
 	return windows && len(dir) == 3 && valueobject.IsSFTPDrivePath(dir)
 }
 
-// notDir reports SFTP's plain failure: a server has no code for "a parent
-// of this path is a file", so a climb goes past it.
-func notDir(err error) bool {
-	e, ok := errors.AsType[*sftp.StatusError](err)
-	return ok && e.FxCode() == sftp.ErrSSHFxFailure
-}
+func notDir(err error) bool { return errors.Is(err, ErrNotDir) }
 
 func (r Remote) OpenHost(ctx context.Context, name string) (io.ReadCloser, fs.FileInfo, error) {
 	conn, files, err := r.files(ctx)
@@ -163,26 +172,27 @@ func (r Remote) HostURI(name string) string {
 	if r.Windows != nil && r.Windows() {
 		name = valueobject.WindowsToSFTP(name)
 	}
-	return "ssh://" + r.Target + path.Clean("/"+name)
+	return r.Scheme + "://" + r.Target + path.Clean("/"+name)
 }
 
-func (r Remote) files(ctx context.Context) (Connection, *sftp.Client, error) {
+func (r Remote) files(ctx context.Context) (Connection, Files, error) {
 	conn, err := r.Connect(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	files, err := conn.SFTP()
+	files, err := conn.Files()
 	return conn, files, err
 }
 
-// session is one folder's files. SFTP has no confined open, so every name
-// is resolved on the machine and refused when it leads outside the folder.
+// session is one folder's files. Neither SFTP nor Docker has a confined
+// open, so every name is resolved on the machine and refused when it leads
+// outside the folder.
 type session struct {
-	conn   Connection
-	files  *sftp.Client
-	dir    string
-	real   string
-	target string
+	conn  Connection
+	files Files
+	dir   string
+	real  string
+	uri   string // the machine's part of a reference
 }
 
 // at answers the full path of name after checking that it, or its deepest
@@ -235,7 +245,7 @@ func (s *session) OpenRegular(name string) (io.ReadCloser, fs.FileInfo, error) {
 
 // openRegular stats before it opens: opening a FIFO on the remote side
 // would park the file channel every thread on the target shares.
-func openRegular(files *sftp.Client, full string) (io.ReadCloser, fs.FileInfo, error) {
+func openRegular(files Files, full string) (io.ReadCloser, fs.FileInfo, error) {
 	info, err := files.Stat(full)
 	if err != nil {
 		return nil, nil, err
@@ -265,7 +275,7 @@ func (s *session) CreateFile(name string) (io.WriteCloser, error) {
 
 // create opens name for writing, truncated. mode applies to a new file,
 // and to an existing one when clamp asks.
-func (s *session) create(name string, mode fs.FileMode, clamp bool) (*sftp.File, error) {
+func (s *session) create(name string, mode fs.FileMode, clamp bool) (io.WriteCloser, error) {
 	full, err := s.at(name)
 	if err != nil {
 		return nil, err
@@ -278,17 +288,7 @@ func (s *session) create(name string, mode fs.FileMode, clamp bool) (*sftp.File,
 	if err == nil && !info.Mode().IsRegular() {
 		return nil, errors.New("path is not a regular file")
 	}
-	f, err := s.files.Create(full)
-	if err != nil {
-		return nil, err
-	}
-	if fresh || clamp {
-		if err := f.Chmod(mode); err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-	}
-	return f, nil
+	return s.files.Create(full, mode, fresh || clamp)
 }
 
 func (s *session) WriteFile(name string, data []byte, perm fs.FileMode) error {
@@ -296,7 +296,7 @@ func (s *session) WriteFile(name string, data []byte, perm fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.ReadFrom(bytes.NewReader(data)); err != nil {
+	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -324,13 +324,10 @@ func (s *session) MkdirAll(name string, perm fs.FileMode) error {
 		missing = append(missing, dir)
 	}
 	for _, dir := range slices.Backward(missing) {
-		if err := s.files.Mkdir(dir); err != nil {
+		if err := s.files.Mkdir(dir, perm); err != nil {
 			if info, statErr := s.files.Stat(dir); statErr == nil && info.IsDir() {
 				continue // made by someone else meanwhile
 			}
-			return err
-		}
-		if err := s.files.Chmod(dir, perm); err != nil {
 			return err
 		}
 	}
@@ -338,7 +335,7 @@ func (s *session) MkdirAll(name string, perm fs.FileMode) error {
 }
 
 func (s *session) AttachmentURI(name string) string {
-	return "ssh://" + s.target + path.Join(s.dir, name)
+	return s.uri + path.Join(s.dir, name)
 }
 
 // tree is the session as an fs.FS.
