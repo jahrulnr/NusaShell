@@ -39,9 +39,7 @@ func imageTag(templateID string) string {
 
 type inspected struct {
 	State struct {
-		Running   bool
-		OOMKilled bool
-		StartedAt time.Time
+		Running bool
 	}
 	Mounts []struct{ Name string }
 }
@@ -58,7 +56,7 @@ func (e *Engine) Presence(ctx context.Context, rec aggregate.DockerContainer) (d
 	var in inspected
 	switch err := c.call(ctx, http.MethodGet, "/containers/"+containerName(rec.ID())+"/json", nil, nil, &in); {
 	case err == nil:
-		out = dservice.DockerPresence{Container: true, Running: in.State.Running, OOM: in.State.OOMKilled, StartedAt: in.State.StartedAt}
+		out = dservice.DockerPresence{Container: true, Running: in.State.Running}
 	case statusOf(err) != http.StatusNotFound:
 		return out, err
 	}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"strconv"
-	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 )
@@ -128,9 +127,6 @@ type DockerPresence struct {
 	Container bool
 	Running   bool
 	Volume    bool
-	// OOM: the last thing that ended there ran out of memory.
-	OOM       bool
-	StartedAt time.Time
 }
 
 // DockerUsage is the disk our own things take, in bytes.
