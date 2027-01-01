@@ -7,6 +7,7 @@ import { bossHeartbeat, isBusy, loadBoss } from '../lib/chat.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
 import { cx, Spinner, ErrorBlock, relTime } from './ui.js';
+import { sideLabel } from './pickers.js';
 
 const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -19,6 +20,14 @@ export function intervalLabel(d) {
   if (h && h !== '0') parts.push(h + 'h');
   if (m && m !== '0') parts.push(m + 'm');
   return parts.join(' ') || d;
+}
+
+// heartbeatModel names what the next heartbeat runs on, in the server's answer:
+// '' while the status does not say.
+export function heartbeatModel(s) {
+  const b = s.boss?.heartbeat?.binding;
+  if (!b) return '';
+  return (b.fusionId && s.fusions.items.find((f) => f.id === b.fusionId)?.name) || sideLabel(s, b);
 }
 
 const OUTCOME = {
@@ -56,6 +65,7 @@ export function BossStrip({ room: r }) {
     </div>`;
   }
   const hb = b.heartbeat || {};
+  const model = heartbeatModel(s);
   const urgent = (b.incidents || []).filter((i) => i.severity === 'urgent');
   const routine = (b.incidents || []).filter((i) => i.severity !== 'urgent');
   // Only a report that did not arrive needs the owner; sent ones are noise.
@@ -87,9 +97,12 @@ export function BossStrip({ room: r }) {
           ? html`<span>Heartbeat every ${intervalLabel(hb.interval)}</span>`
           : html`<span class="text-faint">Heartbeat off</span>`}
       </span>
-      ${hb.lastAt && html`<span class="text-faint" title=${new Date(hb.lastAt).toLocaleString()}>
+      ${hb.on && hb.needsModel && html`<span data-heartbeat-needs-model class="inline-flex items-center gap-1.5 text-warn">
+        <${Icon} name="alert" size=${12} /> Waiting for a model: pick one for NusaBoss below</span>`}
+      ${hb.on && model && html`<span data-heartbeat-model class="min-w-0 max-w-36 truncate text-faint" title=${`${model} · ${hb.binding.default ? 'your default for new threads' : 'runs the heartbeat'}`}>${model}</span>`}
+      ${hb.lastAt && html`<span class="text-faint" title=${hb.lastError || new Date(hb.lastAt).toLocaleString()}>
         Last ${relTime(hb.lastAt)} ago · ${OUTCOME[hb.lastOutcome] || hb.lastOutcome}</span>`}
-      ${hb.on && hb.nextAt && html`<span class="text-faint">Next ${clock(hb.nextAt)}</span>`}
+      ${hb.on && hb.nextAt && !hb.needsModel && html`<span class="text-faint">Next ${clock(hb.nextAt)}</span>`}
       <span class="ml-auto flex items-center gap-1">
         <button type="button" onClick=${check} disabled=${checking || isBusy(r)}
           title=${isBusy(r) ? 'NusaBoss is working — a check now would be skipped' : 'Run one heartbeat check now'}
@@ -97,9 +110,9 @@ export function BossStrip({ room: r }) {
           ${checking ? html`<${Spinner} size=${12} />` : html`<${Icon} name="refresh" size=${12} />`} Check now
         </button>
         ${b.watchRoomId && html`<a href=${'#/c/' + encodeURIComponent(b.watchRoomId)} data-watch-room-link
-          title="Heartbeat runs — every check NusaBoss ran, in its own room"
+          title="Heartbeat runs — every check NusaBoss ran, in its own room" aria-label="Heartbeat runs"
           class="inline-flex items-center gap-1 h-7 px-2 rounded-md text-faint hover:text-fg hover:bg-hover">
-          <${Icon} name="pulse" size=${13} /> <span class="hidden sm:inline">Heartbeat runs</span>
+          <${Icon} name="pulse" size=${13} /> <span class="hidden sm:inline">Runs</span>
         </a>`}
         <a href="#/settings/boss" title="NusaBoss settings" aria-label="NusaBoss settings"
           class="inline-flex items-center justify-center size-7 rounded-md text-faint hover:text-fg hover:bg-hover">

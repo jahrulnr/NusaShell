@@ -327,6 +327,29 @@ func (c *Conversation) copyBinding(src Conversation) error {
 	return fmt.Errorf("unknown runtime %q", src.Runtime())
 }
 
+// ErrRoomBound refuses another room's binding on a room that has its own.
+var ErrRoomBound = errors.New("this thread already has a model of its own")
+
+// AdoptBinding gives a room that never picked a runtime all that src runs on:
+// its runtime and model with the effort, upstream, and session options that
+// ride them, and the fusion src leads. It copies the binding whole, so a kind
+// copyBinding learns is a kind a room can adopt. Afterwards the two rooms are
+// independent.
+func (c *Conversation) AdoptBinding(src Conversation) error {
+	if !c.Unbound() {
+		return ErrRoomBound
+	}
+	if src.Unbound() {
+		return nil
+	}
+	if err := c.copyBinding(src); err != nil {
+		return err
+	}
+	c.modelID = src.modelID
+	c.effort, c.upstream = src.effort, src.upstream
+	return c.SetFusion(src.LedFusion())
+}
+
 // Append adds a message to the conversation history.
 func (c *Conversation) Append(m entity.Message) {
 	c.messages = append(c.messages, m)

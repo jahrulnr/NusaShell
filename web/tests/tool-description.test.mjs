@@ -59,8 +59,9 @@ test('the row renders the server description and hides the local summary', () =>
     const label = host.querySelector('button[aria-expanded]').textContent.replace(/\s+/g, ' ').trim();
     assert.ok(label.includes('Run the unit tests'), `row label = ${label}`);
     assert.equal(label.includes('go test ./...'), false, 'the local detail is not repeated under the description');
-    const described = [...host.querySelectorAll('span')].find((el) => el.getAttribute('title') === 'Run the unit tests');
-    assert.ok(described, 'the description is the row label with its own title');
+    // No tooltip: it covered the chat with what the row already says, and the
+    // whole command is in the card one click away.
+    assert.equal(host.querySelector('.tool-row [title="Run the unit tests"]'), null);
   } finally {
     render(null, host);
     host.remove();

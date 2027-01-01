@@ -97,7 +97,7 @@ export async function finishKeySignIn({ pathname, search, api, replaceState, toa
   if (storage && setupSignInPending(storage) === cb.providerId) {
     storage.removeItem(SETUP_SIGN_IN_KEY);
     storeSetupSignInResult(storage, cb.providerId, result);
-    replaceState('/');
+    replaceState('/#/');
     toast(keySignInNoticeFor(result));
     return true;
   }

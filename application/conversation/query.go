@@ -2,6 +2,7 @@ package appconversation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -495,6 +496,33 @@ func (app *ConversationApp) Annotate(ctx context.Context, convID string, a Annot
 		return parked, nil
 	case <-ctx.Done():
 		return parked, apperror.New(408, "update request canceled", ctx.Err())
+	}
+}
+
+// AdoptBinding gives convID all that srcID runs on, while convID has no binding
+// of its own, and answers whether it took it. It is queued on the room's worker
+// like any annotation, so an owner's pick that lands first wins. A room whose
+// turn runs is left alone: that turn is settling its binding.
+func (app *ConversationApp) AdoptBinding(ctx context.Context, convID, srcID string) (bool, error) {
+	if app.running(convID) {
+		return false, nil
+	}
+	res := make(chan error, 1)
+	j := &appjob.Annotate{Ctx: ctx, BindingOf: srcID}
+	j.Result = res
+	app.post(convID, j)
+	select {
+	case err := <-res:
+		if errors.Is(err, aggregate.ErrRoomBound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		app.notifyChanged(convID)
+		return true, nil
+	case <-ctx.Done():
+		return false, apperror.New(408, "update request canceled", ctx.Err())
 	}
 }
 
