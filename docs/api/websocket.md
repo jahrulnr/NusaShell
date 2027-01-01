@@ -91,7 +91,8 @@ upgrade — it does not define frames.
   `offline.install` is the same kind of broadcast for the offline speech
   install's progress — see [Offline install](#offline-install).
   `computer.install` is the same kind of broadcast for the Optimus
-  install's progress — see [Computer install](#computer-install). These
+  install's progress — see [Computer install](#computer-install), and
+  `llama.update` for the local models — see [Local models](#local-models). These
   notices do not make a tab observe the
   turn's stream; it sees persisted state through HTTP reads.
 - **Reloading a room.** `GET /api/conversations/{id}` and each item of
@@ -1083,6 +1084,39 @@ frame has `phase` `done` or `failed`; `failed` carries `error`.
 `done` or `failed`. `bytesFetched`/`bytesTotal` count within `download`;
 `bytesTotal` `0` means the size is not known yet. `message` is the
 installer's own progress text; `error` is set only on `failed`.
+
+### Local models
+
+`llama.update` — a server-level notice **broadcast to every connected
+socket** when something about the local models changes. It carries no
+`conversationId`, no `seq`, and is never journaled; a tab that missed
+frames reads `GET /api/llama`.
+
+```json
+{
+  "type": "llama.update",
+  "payload": {
+    "job": {
+      "id": "3",
+      "kind": "model",
+      "target": "bekko-embedding-v1-a8m-q8_0",
+      "label": "Bekko Embedding",
+      "phase": "download",
+      "done": 41943040,
+      "total": 118637888
+    }
+  }
+}
+```
+
+With `job`, the payload is that job's progress. `kind` is `runtime`,
+`source` (a build from git), or `model`; `phase` is `queued`, `prepare`, `download`, `verify`,
+`extract`, `check`, `fetch`, or `build`, then `done`, `failed`, or
+`stopped`. `done` and `total` count within the phase, in bytes or build
+steps; `total` `0` means the size is not known. `failed` carries `error`,
+mostly a stable `code`, and for a build the end of its output in `log`. An
+empty payload means the server, a version, or a model changed: read the
+state again.
 
 ### Heartbeat
 

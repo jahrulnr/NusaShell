@@ -55,6 +55,10 @@ On a fresh install, Settings → Models → Utility offers an OpenRouter connect
 
 In Settings → Web search, a Google Cloud key adds the opt-in `developerknowledge`, `googlebooks`, and `factcheck` sources. Enable the APIs in the key's project first. Named text sources apply only to the built-in metasearch; choose that backend to use them. Tavily's default `auto` uses `TAVILY_API_KEY` when present; explicit `off` still wins.
 
+## Local models
+
+Settings → llama.cpp installs llama.cpp and GGUF models from Hugging Face and runs them with one server; the setup wizard offers the same. There is no CLI verb for it: installing is the owner's click, or `POST /api/llama/models` on request. The installed models are the provider `nusashell-llama` ("This computer (llama.cpp)"), which appears once the server is healthy and cannot be edited or deleted by hand. `nusashell config set llama.enabled false` stops the server and keeps the models; `llama.idle_minutes` and `llama.max_loaded` bound the memory. When a call says local models are off or the server is down, read the Runtime tab or `GET /api/llama/log` before changing anything. A llama-server the owner runs, usually on port 8080, is an ordinary provider and not this one.
+
 ## Direct media and utility calls
 
 `describe`, `embedding`, `rerank`, and `create` each run one model call through the running server, for the owner at a terminal or for a script. Inside a thread, use the media tools (`media_models`, `generate_image`, and the rest), not these commands.

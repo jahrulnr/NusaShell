@@ -19,7 +19,7 @@ This tutorial takes you from a fresh machine to the NusaShell home screen. After
   (Docker 28 or newer) or `--security-opt unmask=/sys/fs/cgroup` (Podman).
   Without it, files, chat, and hosted models still work. See
   [workload limits](../adapters.md#exec-terminal-execution).
-- A provider account and API key if you plan to use a hosted model, or a local model endpoint such as Ollama. You can also start with an installed ACP agent instead.
+- A provider account and API key if you plan to use a hosted model, or a local model endpoint such as Ollama. You can also start with an installed ACP agent, or let NusaShell [run a model on this computer](local-models.md).
 
 ## Install a release
 
