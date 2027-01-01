@@ -39,13 +39,14 @@ const folderWatchers = new Set();
 // transfer, delete, or editor save is never swallowed by an upload; the
 // queue's end sends a final signal that is the throttled uploads'
 // trailing edge, so the last upload always shows.
-export function noteFolderChanged(dirs, { final = false, skip = null, upload = false } = {}) {
+// container names the one the folders are in, '' for this computer.
+export function noteFolderChanged(dirs, { final = false, skip = null, upload = false, container = '' } = {}) {
   const set = new Set((dirs || []).filter(Boolean));
   if (!set.size) return;
   const now = Date.now();
   for (const w of [...folderWatchers]) {
     if (skip && w.owner === skip) continue;
-    if (!set.has(w.path())) continue;
+    if (w.container !== container || !set.has(w.path())) continue;
     if (upload && !final && now - w.at < 1000) continue;
     w.at = now;
     w.refresh();
@@ -57,7 +58,7 @@ export function noteFolderChanged(dirs, { final = false, skip = null, upload = f
 // windowed list reports its end; refresh() quietly rereads from offset 0
 // up to the loaded row count and swaps once; loadAll() pages to the end
 // for select-all.
-export function createFileListing() {
+export function createFileListing(container = '') {
   const listeners = new Set();
   const pending = new Set();
   let disposed = false;
@@ -74,7 +75,7 @@ export function createFileListing() {
     pending.add(ac);
     try {
       return await api.list(st.path || st.asked, {
-        q: st.query, hidden: st.hidden, offset, limit, signal: ac.signal,
+        q: st.query, hidden: st.hidden, offset, limit, signal: ac.signal, container,
       });
     } finally {
       pending.delete(ac);
@@ -259,6 +260,7 @@ export function createFileListing() {
   const watcher = {
     owner: handle, at: 0,
     path: () => (st.status === 'ready' ? st.path : st.status === 'error' ? st.asked : ''),
+    container,
     refresh: () => { void refresh(); },
   };
   folderWatchers.add(watcher);
@@ -269,7 +271,7 @@ export function createFileListing() {
 // ---------- clipboard (shared by every room's pane) ----------
 
 const fileUi = {
-  clipboard: { action: '', paths: [], kinds: {}, from: '' },
+  clipboard: { action: '', paths: [], kinds: {}, from: '', container: '' },
   uploads: { items: [], active: false },
   // action is the transfer or delete in flight — { verb, count, ac } —
   // what the work bar's Cancel aborts.
@@ -282,12 +284,12 @@ export const subscribeFiles = (fn) => { uiListeners.add(fn); return () => uiList
 // reference or Preact can skip the render and the bars never update.
 export const filesSnapshot = () => ({ ...fileUi });
 
-export function setClipboard(action, paths, kinds = {}, from = '') {
-  fileUi.clipboard = { action, paths: [...paths], kinds: { ...kinds }, from };
+export function setClipboard(action, paths, kinds = {}, from = '', container = '') {
+  fileUi.clipboard = { action, paths: [...paths], kinds: { ...kinds }, from, container };
   notifyUi();
 }
 export function clearClipboard() {
-  fileUi.clipboard = { action: '', paths: [], kinds: {}, from: '' };
+  fileUi.clipboard = { action: '', paths: [], kinds: {}, from: '', container: '' };
   notifyUi();
 }
 // dropClipboardPaths forgets clipboard entries the server says are gone.
@@ -419,7 +421,7 @@ function conflictInfo({ kind, paths, dir, kinds, more }) {
 // upgrades it for this and every remaining chunk.
 // Answers { done, failed, cancelled, usedConflict } or throws the
 // request-level ApiError that is not a conflict.
-async function transferChunked(action, paths, dir, kinds, signal) {
+async function transferChunked(action, paths, dir, kinds, signal, container) {
   const done = [];
   let failed = null;
   let cancelled = false;
@@ -429,7 +431,7 @@ async function transferChunked(action, paths, dir, kinds, signal) {
     const chunk = paths.slice(i, i + CHUNK);
     for (;;) {
       try {
-        const res = await api.transferEntries(action, chunk, dir, answer || 'fail', { signal });
+        const res = await api.transferEntries(action, chunk, dir, answer || 'fail', { signal, container });
         done.push(...(res.done || []));
         failed = res.failed || null;
         break;
@@ -470,7 +472,7 @@ const reportTransfer = ({ done, failed }, total) => {
 // only the entries whose path actually changed, and never after a
 // conflict answer renamed or replaced something, where undo cannot
 // promise the old names back.
-export async function moveEntries({ action, paths, dir, srcDir, kinds }) {
+export async function moveEntries({ action, paths, dir, srcDir, kinds, container = '' }) {
   if (action === 'move' && srcDir && srcDir === dir) {
     return { done: [], failed: null, cancelled: false, noOp: true };
   }
@@ -479,14 +481,14 @@ export async function moveEntries({ action, paths, dir, srcDir, kinds }) {
   setAction(action === 'copy' ? 'copy' : 'move', paths.length, ac);
   let res;
   try {
-    res = await transferChunked(action, paths, dir, kinds, ac.signal);
+    res = await transferChunked(action, paths, dir, kinds, ac.signal, container);
   } catch (e) {
     clearAction();
-    noteFolderChanged([srcDir, dir].filter(Boolean));
+    noteFolderChanged([srcDir, dir].filter(Boolean), { container });
     throw e;
   }
   clearAction();
-  noteFolderChanged([srcDir, dir].filter(Boolean));
+  noteFolderChanged([srcDir, dir].filter(Boolean), { container });
   if (res.cancelled) return res;
   reportTransfer(res, paths.length);
   if (action === 'move') {
@@ -499,8 +501,8 @@ export async function moveEntries({ action, paths, dir, srcDir, kinds }) {
       toast(`Moved ${label} to “${dirName(dir)}”.`, 'info', 8000, {
         label: 'Undo',
         run: () => {
-          void transferChunked('move', back, srcDir, null, null)
-            .then((u) => { reportTransfer(u, back.length); noteFolderChanged([srcDir, dir].filter(Boolean)); })
+          void transferChunked('move', back, srcDir, null, null, container)
+            .then((u) => { reportTransfer(u, back.length); noteFolderChanged([srcDir, dir].filter(Boolean), { container }); })
             .catch((e) => toast(fileErrorText(e), 'error'));
         },
       });
@@ -514,11 +516,17 @@ export async function moveEntries({ action, paths, dir, srcDir, kinds }) {
 // order and done is a prefix, so what a partial move leaves starts at
 // the first source that did not land — the failed path stays unless it
 // is gone for good, and a copy drops a source that answers not_found.
-export async function pasteClipboard(dir) {
+// A container and this computer are two machines: nothing is pasted from one
+// into the other.
+export async function pasteClipboard(dir, container = '') {
   const c = fileUi.clipboard;
   if (!c.paths.length) return null;
+  if (c.container !== container) {
+    toast('These files are on another machine. Download them there and upload them here.', 'error');
+    return null;
+  }
   const action = c.action === 'move' ? 'move' : 'copy';
-  const res = await moveEntries({ action, paths: c.paths, dir, srcDir: c.from || dir, kinds: c.kinds });
+  const res = await moveEntries({ action, paths: c.paths, dir, srcDir: c.from || dir, kinds: c.kinds, container });
   // A cancelled or refused move still drops what landed: done is a
   // prefix of the asked paths, so the clipboard keeps exactly the rest.
   if (!res || res.noOp) return res;
@@ -546,7 +554,7 @@ export async function pasteClipboard(dir) {
 // deletePass trashes paths — or removes them for good when permanent —
 // in chunks, stopping at the first failure. It reports, it does not
 // toast: the caller speaks once for the whole action.
-async function deletePass(paths, permanent, signal) {
+async function deletePass(paths, permanent, signal, container) {
   const done = [];
   let failed = null;
   let cancelled = false;
@@ -554,7 +562,7 @@ async function deletePass(paths, permanent, signal) {
     if (signal?.aborted) { cancelled = true; break; }
     const chunk = paths.slice(i, i + CHUNK);
     try {
-      const res = await api.deleteEntries(chunk, permanent, { signal });
+      const res = await api.deleteEntries(chunk, permanent, { signal, container });
       done.push(...(res.done || []));
       failed = res.failed || null;
     } catch (e) {
@@ -569,11 +577,11 @@ async function deletePass(paths, permanent, signal) {
 // the permanent question for what is left; gone paths leave the
 // clipboard. Only done paths and not_found failures count as gone — a
 // refused or failed path stays. One report, one folder-change signal.
-export async function deleteFiles(paths, { permanent = false } = {}) {
+export async function deleteFiles(paths, { permanent = false, container = '' } = {}) {
   if (busyAction()) return { done: [], failed: null, cancelled: true, refused: true };
   const ac = new AbortController();
   setAction('delete', paths.length, ac);
-  const res = await deletePass(paths, permanent, ac.signal);
+  const res = await deletePass(paths, permanent, ac.signal, container);
   if (!res.cancelled && !permanent && res.failed?.code === 'trash_unavailable') {
     const landed = new Set(res.done.map((d) => d.path));
     const left = paths.filter((p) => !landed.has(p));
@@ -588,7 +596,7 @@ export async function deleteFiles(paths, { permanent = false } = {}) {
       res.cancelled = true;
       res.failed = null;
     } else if (ok && left.length) {
-      const res2 = await deletePass(left, true, ac.signal);
+      const res2 = await deletePass(left, true, ac.signal, container);
       res.done.push(...res2.done);
       res.failed = res2.failed;
       res.cancelled = res2.cancelled;
@@ -597,7 +605,7 @@ export async function deleteFiles(paths, { permanent = false } = {}) {
     }
   }
   clearAction();
-  noteFolderChanged([...new Set(paths.map(dirOf))]);
+  noteFolderChanged([...new Set(paths.map(dirOf))], { container });
   // Done paths and not_found failures are gone either way — a cancelled
   // action still drops them from the clipboard.
   const gone = res.done.map((d) => d.path);
@@ -636,11 +644,11 @@ const notifyProgress = () => {
 
 // enqueueUploads queues { name, file } pairs into dir — one call is one
 // batch, which is what "do the same for the rest" scopes to.
-export function enqueueUploads(dir, files) {
+export function enqueueUploads(dir, files, container = '') {
   const batch = ++uploadBatch;
   let id = 0;
   for (const f of files) {
-    uploads.items.push({ id: ++id, batch, dir, name: f.name, file: f.file, progress: 0, status: 'queued', ac: null });
+    uploads.items.push({ id: ++id, batch, dir, container, name: f.name, file: f.file, progress: 0, status: 'queued', ac: null });
   }
   notifyUi();
   void pumpUploads();
@@ -650,7 +658,7 @@ async function pumpUploads() {
   if (uploads.active) return;
   uploads.active = true;
   notifyUi();
-  const touched = new Set();
+  const touched = new Map(); // container → folders
   // remembered is the conflict answer "do the same for the rest" gave —
   // it applies only inside the batch that was dropped together.
   let remembered = null;
@@ -672,13 +680,14 @@ async function pumpUploads() {
         try {
           await api.uploadEntry(item.dir, item.name, choice, item.file, {
             onProgress: (p) => { item.progress = p; notifyProgress(); },
-            signal: item.ac.signal,
+            signal: item.ac.signal, container: item.container,
           });
           uploads.items = uploads.items.filter((i) => i !== item);
-          touched.add(item.dir);
+          if (!touched.has(item.container)) touched.set(item.container, new Set());
+          touched.get(item.container).add(item.dir);
           // Only upload landings throttle; every other folder signal
           // goes out at once.
-          noteFolderChanged([item.dir], { upload: true });
+          noteFolderChanged([item.dir], { upload: true, container: item.container });
           notifyUi();
           done = true;
           break;
@@ -721,7 +730,7 @@ async function pumpUploads() {
     uploads.active = false;
     for (const i of uploads.items) i.ac?.abort();
     notifyUi();
-    noteFolderChanged([...touched], { final: true });
+    for (const [container, dirs] of touched) noteFolderChanged([...dirs], { final: true, container });
   }
 }
 

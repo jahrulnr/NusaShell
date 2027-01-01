@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -110,6 +111,8 @@ func ownerTermPlaceKey(p Place) string {
 	switch {
 	case p.ConversationID != "":
 		return "c:" + p.ConversationID
+	case p.Environment == enum.EnvironmentDocker:
+		return "d:" + p.TargetID
 	case p.ProjectID != "":
 		return "p:" + p.ProjectID
 	default:
@@ -393,10 +396,15 @@ type TerminalRoster struct {
 // TerminalSessions lists the place's owner terminals and the caps for
 // the pane.
 func (app *ConversationApp) TerminalSessions(ctx context.Context, p Place) (*TerminalRoster, error) {
-	if p.ConversationID != "" {
-		if _, err := app.depsSnapshot().Convs.Load(ctx, p.ConversationID); err != nil {
-			return nil, err
-		}
+	b, err := placeBinding(ctx, app.depsSnapshot(), p)
+	if err != nil {
+		return nil, err
+	}
+	// What keeps this computer from running a shell says nothing about a
+	// container.
+	var blocked *dservice.WorkloadBlock
+	if b.environment == enum.EnvironmentLocal {
+		blocked = app.workloadBlocked()
 	}
 	reg := app.terms()
 	place := ownerTermPlaceKey(p)
@@ -414,7 +422,7 @@ func (app *ConversationApp) TerminalSessions(ctx context.Context, p Place) (*Ter
 		PlaceMax:  dservice.OwnerTerminalMaxPerPlace,
 		TotalUsed: total,
 		TotalMax:  dservice.OwnerTerminalMaxTotal,
-		Blocked:   app.workloadBlocked(),
+		Blocked:   blocked,
 	}, nil
 }
 

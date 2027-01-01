@@ -344,14 +344,14 @@ export function FilePreview() {
     const params = new URLSearchParams(query);
     const conv = /\/api\/conversations\/([^/]+)\/files$/.exec(base)?.[1] || params.get('conversationId') || '';
     const path = p.edit?.path || params.get('path') || '';
-    if (!conv || !path) return null;
+    if (!conv || !path || p.edit?.container) return null;
     // state.rooms, not room(): a lookup must not mint a room for a
     // conversation the owner never opened.
     const r = state.rooms[conv];
     return r?.id ? { room: r, path } : null;
   })();
   const body = editing && p.edit?.path
-    ? html`<${TextEditor} path=${p.edit.path} name=${p.name} ctl=${editCtl}
+    ? html`<${TextEditor} path=${p.edit.path} container=${p.edit.container || ''} name=${p.name} ctl=${editCtl}
         onExit=${() => setEditKey(null)} onSaved=${(t) => setSavedText({ key: p.key, text: t })}
         onEditState=${onEditState} />`
     : st.status === 'loading'

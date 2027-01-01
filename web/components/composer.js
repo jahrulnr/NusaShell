@@ -639,7 +639,9 @@ export function Composer({ room }) {
   const machineRemoved = selNow.environment === 'ssh' && !!selNow.environmentTargetId
     && s.sshTargets?.status === 'ready'
     && !(s.sshTargets.items || []).some((t) => t.id === selNow.environmentTargetId);
-  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0) && !uploading && !(studioMissing && !native) && !localRefused && !machineRemoved;
+  const containerDeleted = selNow.environment === 'docker' && !!selNow.environmentTargetId
+    && s.dockerContainers?.status === 'ready' && !containerOf(selNow.environmentTargetId);
+  const canSend = (hasText || readyFiles.length > 0 || r.quotes.length > 0) && !uploading && !(studioMissing && !native) && !localRefused && !machineRemoved && !containerDeleted;
   // "@" and "/" open the reference picker at the caret; Tab picks, Escape
   // closes it until the caret leaves that word.
   const cmds = useCommands(r);
@@ -964,8 +966,10 @@ export function Composer({ room }) {
   // keep the project-or-folder line.
   const machine = selNow.environment === 'ssh'
     ? (s.sshTargets?.items || []).find((t) => t.id === selNow.environmentTargetId) : null;
+  const inside = selNow.environment === 'docker' ? containerOf(selNow.environmentTargetId)?.name || 'Container' : '';
   const placeText = projectId
-    ? 'Project: ' + projectName
+    ? 'Project: ' + projectName + (inside ? ' · ' + inside : '')
+    : inside ? inside
     : selNow.environment === 'ssh'
       ? (machine?.name || 'SSH machine') + ' · ' + (workspace || machine?.workspace || '~')
       : 'No project' + (workspace ? ' · ' + workspace : '');
@@ -988,8 +992,8 @@ export function Composer({ room }) {
           : navigate('#/settings/providers')}>
         ${hasLocalTextModel(s) ? 'Choose a model' : 'Add a provider'}</button>
     </div>`}
-    ${machineRemoved && html`<div class="mb-1.5 px-1 flex items-start gap-2 text-sm text-muted">
-      <span class="flex-1 min-w-0 break-words">The machine this thread works on was removed.</span>
+    ${(machineRemoved || containerDeleted) && html`<div class="mb-1.5 px-1 flex items-start gap-2 text-sm text-muted">
+      <span class="flex-1 min-w-0 break-words">${containerDeleted ? 'The container this thread works in was deleted.' : 'The machine this thread works on was removed.'}</span>
       <button type="button" class="shrink-0 text-accent hover:underline"
         onClick=${() => { r.pickWorkspace = true; emit(); }}>Pick another</button>
     </div>`}

@@ -18,7 +18,8 @@ import { LabelChip, LinksMenu } from './links.js';
 import { useBrowser } from './browser.js';
 import { SidePane, paneTabs } from './sidepane.js';
 import { useGitRepos } from '../lib/git.js';
-import { placeParams, paneProjectId, remotePlace } from '../lib/place.js';
+import { containerOf, offComputer } from '../lib/docker.js';
+import { placeContainer, placeParams, paneProjectId, remotePlace } from '../lib/place.js';
 import { SelectionBar } from './selectionbar.js';
 import { WindowControls } from './window-controls.js';
 
@@ -34,9 +35,10 @@ export function MenuButton() {
 // is not offered yet — that is a wait, not a removal.
 function PaneToggle({ room: r, pane, setPane }) {
   const remote = remotePlace(r);
-  const repos = useGitRepos(placeParams(r), !remote);
+  const inside = !!placeContainer(r);
+  const repos = useGitRepos(placeParams(r), !remote && (!inside || pane === 'git'));
   const pid = paneProjectId(r);
-  const offered = paneTabs(pid, repos, remote);
+  const offered = paneTabs(pid, repos, remote, inside);
   const known = offered.some((t) => t.id === r.paneLast) || (r.paneLast === 'board' && pid === undefined);
   const last = r.paneLast && known ? r.paneLast : 'browser';
   return html`<${IconButton} icon="panelRight" size=${15} label="Toggle right panel" title="Right panel"
@@ -61,8 +63,9 @@ export function Header({ room: r, pane, setPane }) {
   const sel = selection(r);
   const machine = sel.environment === 'ssh'
     ? (state.sshTargets?.items || []).find((t) => t.id === sel.environmentTargetId) : null;
-  const machinePlace = sel.environment === 'ssh'
-    ? `${machine?.name || 'SSH machine'} · ${ws || machine?.workspace || '~'}` : '';
+  const container = sel.environment === 'docker' ? containerOf(sel.environmentTargetId) : null;
+  const machinePlace = sel.environment === 'docker' ? `${container?.name || 'Container'} · ${container?.settings.folder || ''}`
+    : sel.environment === 'ssh' ? `${machine?.name || 'SSH machine'} · ${ws || machine?.workspace || '~'}` : '';
   // Compact in this menu is the native action. An agent-reported compact is
   // a turn the composer sends; this button does not run it.
   const compact = useCommands(r).find((c) => c.name === 'compact' && c.native);
@@ -100,9 +103,9 @@ export function Header({ room: r, pane, setPane }) {
       ${r.info?.localModels?.only && html`<span class="inline-flex items-center gap-1 h-5 px-1.5 rounded-md bg-accent/15 text-accent text-2xs font-semibold shrink-0 max-w-28 sm:max-w-none"
         title="Commands, web tools, the browser, MCP servers, and chat channels can still send data out. What was sent before is not recalled."
         aria-label="Local models only"><${Icon} name="shield" size=${11} class="shrink-0" /><span class="truncate">Local models only</span></span>`}
-      ${sel.environment === 'ssh'
+      ${offComputer(sel.environment)
         ? html`<span class="hidden sm:flex items-center gap-1.5 text-sm text-faint min-w-0" title=${machinePlace}>
-          <${Icon} name="server" size=${14} /><span class="truncate max-w-56">${machinePlace}</span>
+          <${Icon} name=${sel.environment === 'docker' ? 'box' : 'server'} size=${14} /><span class="truncate max-w-56">${machinePlace}</span>
         </span>`
         : ws && html`<span class="hidden sm:flex items-center gap-1.5 text-sm text-faint min-w-0" title=${ws}>
           <${Icon} name="folder" size=${14} /><span class="truncate max-w-56">${ws.split('/').pop()}</span>

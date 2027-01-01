@@ -21,19 +21,19 @@ const toLF = (text) => String(text || '').replace(/\r\n?/g, '\n');
 
 // fsSource is the default: the app's own file API, digest named revision
 // at the seam.
-const fsSource = (path) => ({
+const fsSource = (path, container) => ({
   read: async () => {
-    const t = await api.readText(path);
+    const t = await api.readText(path, container);
     return { text: t.text || '', revision: t.digest || '' };
   },
   write: async (text, revision) => {
-    const r = await api.writeText(path, text, revision);
+    const r = await api.writeText(path, text, revision, container);
     return { text: r?.text ?? text, revision: r?.digest || '' };
   },
 });
 
-export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState, source: sourceProp, confirm, onConflict, unloadGuard = true }) {
-  const source = useMemo(() => sourceProp || fsSource(path), [path, sourceProp]);
+export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState, source: sourceProp, confirm, onConflict, unloadGuard = true, container = '' }) {
+  const source = useMemo(() => sourceProp || fsSource(path, container), [path, container, sourceProp]);
   const ask = confirm || askConfirm;
   const [st, setSt] = useState({ status: 'loading' });
   const [value, setValue] = useState('');
@@ -75,7 +75,7 @@ export function TextEditor({ path, name, ctl, onExit, onSaved, onEditState, sour
     orig.current = { text: res?.text ?? merged, revision: res?.revision ?? '' };
     setSaved(true);
     onSaved?.(merged);
-    if (!sourceProp) noteFolderChanged([dirOf(path)]);
+    if (!sourceProp) noteFolderChanged([dirOf(path)], { container });
   };
 
   const fail = (e) => {

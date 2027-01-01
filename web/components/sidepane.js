@@ -14,7 +14,7 @@ import { BoardPane } from './board.js';
 import { GitPane } from './git.js';
 import { FilesPane } from './filespane.js';
 import { hasMissingGit, repoChoices, useGitRepos } from '../lib/git.js';
-import { placeParams, paneProjectId, remotePlace } from '../lib/place.js';
+import { placeContainer, placeParams, paneProjectId, remotePlace } from '../lib/place.js';
 import { loadInfo } from '../lib/chat.js';
 
 const TABS = [
@@ -55,9 +55,10 @@ export function useRoots(r, needed) {
 // and Git when the server reports a repository, the host is missing Git, or
 // the server's scan was cut short — the truncated empty state still needs
 // its tab. A remote place drops the tabs that only this computer can serve.
+// A container always offers Git: looking for a repository would start it.
 const LOCAL_PANE_TABS = new Set(['files', 'git', 'terminal']);
-export function paneTabs(projectId, repos, remote = false) {
-  const git = !remote && (repoChoices(repos?.roots).length > 0 || hasMissingGit(repos?.roots) || Boolean(repos?.truncated));
+export function paneTabs(projectId, repos, remote = false, inside = false) {
+  const git = !remote && (inside || repoChoices(repos?.roots).length > 0 || hasMissingGit(repos?.roots) || Boolean(repos?.truncated));
   return TABS.filter((t) => (!remote || !LOCAL_PANE_TABS.has(t.id))
     && (t.id !== 'board' || projectId) && (t.id !== 'git' || git));
 }
@@ -75,8 +76,9 @@ function TabButton({ tab, active, onClick, children }) {
 
 export function PaneButtons({ pane, setPane, room: r }) {
   const pid = paneProjectId(r);
-  const repos = useGitRepos(placeParams(r), !remotePlace(r));
-  return html`${paneTabs(pid, repos, remotePlace(r)).slice(1).map((t) => html`<${IconButton} key=${t.id} icon=${t.icon} label=${t.label} active=${pane === t.id}
+  const inside = !!placeContainer(r);
+  const repos = useGitRepos(placeParams(r), !remotePlace(r) && !inside);
+  return html`${paneTabs(pid, repos, remotePlace(r), inside).slice(1).map((t) => html`<${IconButton} key=${t.id} icon=${t.icon} label=${t.label} active=${pane === t.id}
     aria-pressed=${pane === t.id} onClick=${() => setPane(pane === t.id ? null : t.id)} />`)}`;
 }
 
@@ -87,9 +89,10 @@ export function SidePane({ room: r, browser, pane, setPane }) {
   const scope = scopeKey(r);
   const pid = paneProjectId(r);
   const remote = remotePlace(r);
-  const repos = useGitRepos(place, !remote);
+  const container = placeContainer(r);
+  const repos = useGitRepos(place, !remote && (!container || pane === 'git'));
   const tabs = mounted.scope === scope ? mounted.tabs : {};
-  const shown = paneTabs(pid, repos, remote);
+  const shown = paneTabs(pid, repos, remote, !!container);
   // A pane open on a tab this place no longer offers — the room moved to a
   // machine, or the folder it read went away — switches to the first tab
   // still offered, or closes when none is.
@@ -138,9 +141,9 @@ export function SidePane({ room: r, browser, pane, setPane }) {
           </div>`}
     </div>`}
     ${offeredPane === 'browser' && html`<${BrowserPanel} room=${r} browser=${browser} />`}
-    ${(tabs.files || offeredPane === 'files') && html`<div key=${'files' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} active=${offeredPane === 'files'} /></div>`}
-    ${(tabs.git || offeredPane === 'git') && html`<div key=${'git' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} roots=${roots} /></div>`}
+    ${(tabs.files || offeredPane === 'files') && html`<div key=${'files' + scope + container} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'files' ? 'flex' : 'hidden')}><${FilesPane} room=${r} place=${place} roots=${roots} container=${container} active=${offeredPane === 'files'} /></div>`}
+    ${(tabs.git || offeredPane === 'git') && html`<div key=${'git' + scope + container} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'git' ? 'flex' : 'hidden')}><${GitPane} place=${place} room=${r} roots=${roots} /></div>`}
     ${(tabs.board || offeredPane === 'board') && html`<div key=${'board' + pid} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'board' ? 'flex' : 'hidden')}><${BoardPane} room=${r} projectId=${pid} open=${r.boardOpen} active=${offeredPane === 'board'} /></div>`}
-    ${(tabs.terminal || offeredPane === 'terminal') && html`<div key=${'terminal' + scope} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${offeredPane === 'terminal'} /></div>`}
+    ${(tabs.terminal || offeredPane === 'terminal') && html`<div key=${'terminal' + scope + container} class=${cx('flex-1 min-h-0 flex-col', offeredPane === 'terminal' ? 'flex' : 'hidden')}><${TerminalPane} room=${r} place=${place} roots=${roots} active=${offeredPane === 'terminal'} /></div>`}
   </aside>`;
 }

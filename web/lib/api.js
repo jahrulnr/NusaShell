@@ -678,36 +678,38 @@ export const api = {
   browse: (path, { workspaceFiles = false } = {}) => request('GET', '/api/fs/browse' + q({ path, workspaceFiles: workspaceFiles ? 'true' : undefined })),
   readCodeWorkspace: (path) => request('GET', '/api/fs/code-workspace' + q({ path })),
   writeCodeWorkspace: (body) => request('PUT', '/api/fs/code-workspace', { body }),
+  // The Files pane's calls take a container's id to work in it instead of on
+  // this computer.
   // list answers one page of a directory for the Files pane: q and hidden
   // are server filters, offset/limit the page (the server caps limit at
   // 1000). A caller checking that a path still lists passes limit 1.
-  list: (path, { q: query = '', hidden, offset = 0, limit = 500, signal } = {}) =>
-    request('GET', '/api/fs/list' + q({ path, q: query, hidden: hidden ? 1 : undefined, offset, limit }), { signal }),
+  list: (path, { q: query = '', hidden, offset = 0, limit = 500, signal, container } = {}) =>
+    request('GET', '/api/fs/list' + q({ container, path, q: query, hidden: hidden ? 1 : undefined, offset, limit }), { signal }),
   // The file actions. createEntry/renameEntry answer one entry; transfer
   // and delete answer { done, failed } and run long on big trees, so they
   // get the long budget. uploadEntry streams raw bytes through XHR — the
   // fetch wrapper has no upload progress and aborts by timeout, which an
   // upload must not have.
-  createEntry: (dir, name, kind) => request('POST', '/api/fs/entries', { body: { dir, name, kind } }),
-  renameEntry: (path, name) => request('POST', '/api/fs/rename', { body: { path, name } }),
+  createEntry: (dir, name, kind, container) => request('POST', '/api/fs/entries' + q({ container }), { body: { dir, name, kind } }),
+  renameEntry: (path, name, container) => request('POST', '/api/fs/rename' + q({ container }), { body: { path, name } }),
   // Transfer and delete have no client timeout — a large tree can take
   // longer than any fixed budget; the caller's AbortController behind a
   // Cancel button is the only stop.
-  transferEntries: (action, paths, dir, onConflict, { signal } = {}) => request('POST', '/api/fs/transfer',
+  transferEntries: (action, paths, dir, onConflict, { signal, container } = {}) => request('POST', '/api/fs/transfer' + q({ container }),
     { body: { action, paths, dir, onConflict }, signal, timeout: null }),
-  deleteEntries: (paths, permanent = false, { signal } = {}) => request('POST', '/api/fs/delete',
+  deleteEntries: (paths, permanent = false, { signal, container } = {}) => request('POST', '/api/fs/delete' + q({ container }),
     { body: { paths, permanent }, signal, timeout: null }),
   // readText/writeText are the editor's pair: write carries the digest
   // readText answered, and the server refuses with file_changed when the
   // file moved on disk.
-  readText: (path) => request('GET', '/api/fs/text' + q({ path })),
-  writeText: (path, text, digest) => request('PUT', '/api/fs/text', { body: { path, text, digest } }),
-  uploadEntry: (dir, name, onConflict, file, { onProgress, signal } = {}) => new Promise((resolve, reject) => {
+  readText: (path, container) => request('GET', '/api/fs/text' + q({ container, path })),
+  writeText: (path, text, digest, container) => request('PUT', '/api/fs/text' + q({ container }), { body: { path, text, digest } }),
+  uploadEntry: (dir, name, onConflict, file, { onProgress, signal, container } = {}) => new Promise((resolve, reject) => {
     // A signal already aborted — a cancel that landed while a question
     // was open — must not send the file anyway.
     if (signal?.aborted) { reject(new DOMException('The upload was cancelled.', 'AbortError')); return; }
     const xhr = new XMLHttpRequest();
-    xhr.open('PUT', '/api/fs/upload' + q({ dir, name, onConflict }));
+    xhr.open('PUT', '/api/fs/upload' + q({ container, dir, name, onConflict }));
     if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
     const onAbort = () => xhr.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
