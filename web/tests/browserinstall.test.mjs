@@ -126,7 +126,7 @@ test('Check again re-reads the offer', async () => {
       loads++;
       return loads === 1
         ? { missing: true, searched: 'PATH (chromium)', platform: 'linux/amd64', methods: [{ id: 'pkg:apt', label: 'Install chromium with apt-get', detail: 'apt-get install chromium', needsRoot: true, canRun: false, commands: ['sudo apt-get install -y chromium'] }], guide: 'Run this as an administrator on the machine running NusaShell, then check again.' }
-        : { missing: false, execPath: '/usr/bin/chromium', platform: 'linux/amd64', methods: [] };
+        : { missing: false, execPath: '/usr/bin/chromium', verified: true, platform: 'linux/amd64', methods: [] };
     },
   });
   mount(html`<${BrowserSetup} />`);
@@ -134,6 +134,16 @@ test('Check again re-reads the offer', async () => {
   buttonByText(host, 'Check again').click();
   await until(() => host.textContent.includes('/usr/bin/chromium'), 'the usable state after the recheck');
   assert.equal(loads, 2);
+  assert.ok(!host.textContent.includes('not started yet'), 'a browser that started carries no doubt');
+});
+
+test('a browser that was only found does not read as working', async () => {
+  const path = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  mockApi({ 'GET /api/browser/install': { missing: false, execPath: path, verified: false, platform: 'windows/amd64', methods: [] } });
+  mount(html`<${BrowserSetup} />`);
+  await until(() => host.textContent.includes(path), 'the found browser');
+  assert.ok(norm(host.textContent).includes('Found, but not started yet.'), 'the page does not say that it is unproven');
+  assert.equal(host.querySelector('.bg-ok'), null, 'an unproven browser shows the working mark');
 });
 
 // The browser pane's start screen names the unusable browser instead of the

@@ -731,12 +731,16 @@ type BrowserUnusable struct {
 
 // BrowserInstallOffer says whether a browser executable resolves and, when
 // none does, what was searched and how to get one, most preferred first.
+// Verified says that NusaShell saw the one at ExecPath start; on macOS and
+// Windows a browser can be found without that, since asking it may open a
+// window, and then it is only known to be there.
 // Unusable names a browser that was found but cannot start, Guide and
 // Commands carry host-specific advice (the RHEL family's EPEL repository
 // is an administrator's choice, never something NusaShell adds).
 type BrowserInstallOffer struct {
 	Missing  bool                   `json:"missing"`
 	ExecPath string                 `json:"execPath,omitempty"`
+	Verified bool                   `json:"verified"`
 	Searched string                 `json:"searched,omitempty"`
 	Platform string                 `json:"platform"`
 	Proot    bool                   `json:"proot,omitempty"`

@@ -3,27 +3,17 @@
 package browser
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
-
-// startCheckTimeout bounds `<path> --version`. A browser that has not
-// answered in ten seconds proves nothing either way, so the timeout counts
-// the program as startable rather than failing a slow cold start.
-var startCheckTimeout = 10 * time.Second
 
 // glibcLoaderPath is the ELF interpreter the Chrome for Testing Linux build
 // asks the kernel for. A host without it (Alpine and its musl loader, for
@@ -43,68 +33,6 @@ func hasGlibcLoader() bool {
 // is built for the host's own libc).
 func downloadRunnable() bool {
 	return hasGlibcLoader()
-}
-
-type startKey struct {
-	path  string
-	mtime int64
-	size  int64
-}
-
-// startChecks caches only a pass, keyed by path, mtime and size: the
-// offer, the install and a launch attempt all ask about the same file. A
-// failure is never cached — what makes a browser fail (system libraries
-// installed a moment ago, a sibling file that appeared) changes neither
-// the binary's mtime nor its size, so "Check again" must ask again.
-var startChecks = struct {
-	mu   sync.Mutex
-	seen map[startKey]bool
-}{seen: map[startKey]bool{}}
-
-// startable reports whether path starts on this Linux host: `<path>
-// --version` runs and exits 0. A definite failure — the program could not
-// start at all (a missing loader, a binary built for another machine), or
-// it exited non-zero — answers ok=false with one plain line saying why; a
-// timeout answers ok=true.
-func startable(path string) (string, bool) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return "it cannot be read: " + system.OneLine(err.Error()), false
-	}
-	key := startKey{path: path, mtime: st.ModTime().UnixNano(), size: st.Size()}
-	startChecks.mu.Lock()
-	if startChecks.seen[key] {
-		startChecks.mu.Unlock()
-		return "", true
-	}
-	startChecks.mu.Unlock()
-	reason, ok := checkStart(path)
-	if ok {
-		startChecks.mu.Lock()
-		startChecks.seen[key] = true
-		startChecks.mu.Unlock()
-	}
-	return reason, ok
-}
-
-// checkStart runs the start check once.
-func checkStart(path string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), startCheckTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version")
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	// A child of the browser may hold the output pipe past the kill; the
-	// wait delay keeps the timeout a timeout.
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return "", true
-	}
-	if err == nil {
-		return "", true
-	}
-	return system.StartFailure(path, err, out.String()), false
 }
 
 // capabilityNames turns sonames into the package-capability names dnf and

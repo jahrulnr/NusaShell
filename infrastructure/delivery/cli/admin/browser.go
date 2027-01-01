@@ -58,9 +58,14 @@ func Browser(args []string, stdout, stderr io.Writer) int {
 	defer func() { _ = lease.Close() }()
 	m := servicebrowser.New(servicebrowser.Options{ExecPath: cfg.Browser.Exec, InstallDir: filepath.Join(cfg.Storage.Dir, "chrome")})
 	defer m.Shutdown()
-	offer := m.InstallOffer()
+	// Both commands answer whether a browser works here, so a found one is
+	// started, headless, where looking it up does not already do that.
+	offer := m.VerifyStart(context.Background())
 	if !offer.Missing {
 		fmt.Fprintln(stdout, "Browser executable:", offer.ExecPath)
+		if !offer.Verified {
+			fmt.Fprintln(stdout, "It did not answer in time, so it is not confirmed to work.")
+		}
 		return 0
 	}
 	if op == "status" {

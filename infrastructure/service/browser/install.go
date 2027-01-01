@@ -235,12 +235,20 @@ func planMethods(h installHost, installDir string) (methods []plannedMethod, gui
 }
 
 // InstallOffer reports the executable that resolves, or how to get one.
+// Verified says whether that one was seen to start: always on Linux, where the
+// lookup starts it, and elsewhere once a launch proved it.
 func (m *Manager) InstallOffer() dservice.BrowserInstallOffer {
+	recheckBroken()
+	return m.offer()
+}
+
+// offer is InstallOffer with what is already known about each browser.
+func (m *Manager) offer() dservice.BrowserInstallOffer {
 	offer := dservice.BrowserInstallOffer{Platform: runtime.GOOS + "/" + runtime.GOARCH, Proot: prootLike(), Methods: []dservice.BrowserInstallMethod{}}
 	p, searched, unusable, err := searchExec(m.opts.ExecPath, "browser.exec", m.opts.InstallDir)
 	if err == nil {
 		if reason, ok := startable(p); ok {
-			offer.ExecPath = p
+			offer.ExecPath, offer.Verified = p, startVerified(p)
 			return offer
 		} else {
 			unusable = append(unusable, unusableBrowser{Path: p, Reason: reason})
@@ -255,6 +263,20 @@ func (m *Manager) InstallOffer() dservice.BrowserInstallOffer {
 		offer.Methods = append(offer.Methods, p.method)
 	}
 	offer.Guide, offer.Commands = guide, guideCommands
+	return offer
+}
+
+// VerifyStart proves that the browser the offer named starts, and answers the
+// offer as it stands then: verified, or the next browser, or what is wrong.
+func (m *Manager) VerifyStart(ctx context.Context) dservice.BrowserInstallOffer {
+	offer := m.InstallOffer()
+	for !offer.Missing && !offer.Verified {
+		if _, ok := proveStart(ctx, offer.ExecPath); !ok && !startRefused(offer.ExecPath) {
+			// No definite answer: the offer stays, unverified.
+			return offer
+		}
+		offer = m.offer()
+	}
 	return offer
 }
 
@@ -318,7 +340,8 @@ func (m *Manager) Install(ctx context.Context, method string, log io.Writer) (st
 	if err != nil {
 		return "", fmt.Errorf("the install ran but no browser executable resolves: %w", err)
 	}
-	if reason, ok := startable(p); !ok {
+	fmt.Fprintf(log, "Starting %s to check it\n", p)
+	if reason, ok := proveStart(ctx, p); !ok {
 		return "", fmt.Errorf("the browser at %s cannot start: %s", p, reason)
 	}
 	fmt.Fprintf(log, "\nResolved executable: %s\n", p)

@@ -168,7 +168,8 @@ const reasonClause = (reason) => String(reason || '').replace(/\.+$/, '');
 
 // BrowserSetup shows the Chrome the threads' browser runs, or installs
 // one: the one dependency the binary cannot carry. A browser that was
-// found but cannot start is explained before the ways to install one, and
+// found but cannot start is explained before the ways to install one, one
+// the server has not seen start yet is shown as found and not as working, and
 // a method NusaShell cannot run on this host shows its commands for an
 // administrator instead of a button.
 export function BrowserSetup() {
@@ -197,8 +198,11 @@ export function BrowserSetup() {
       ${offer.status === 'loading' && html`<div class="px-4 py-3 flex items-center gap-2 text-muted text-sm"><${Spinner} size=${12} /> Looking for a browser…</div>`}
       ${offer.status === 'error' && html`<div class="p-3"><${ErrorBlock} title="Could not check the browser" message=${offer.error} onRetry=${load} /></div>`}
       ${offer.status === 'ready' && !offer.missing && html`<div class="flex items-center gap-3 px-4 py-3">
-        <span class="size-2 rounded-full bg-ok shrink-0"></span>
-        <div class="flex-1 min-w-0 text-sm font-mono truncate" title=${offer.execPath}>${offer.execPath}</div>
+        <span class=${`size-2 rounded-full shrink-0 ${offer.verified ? 'bg-ok' : 'border border-muted'}`}></span>
+        <div class="flex-1 min-w-0">
+          <div class="text-sm font-mono truncate" title=${offer.execPath}>${offer.execPath}</div>
+          ${!offer.verified && html`<p class="text-xs text-muted mt-0.5">Found, but not started yet. The first page a thread opens shows whether it works.</p>`}
+        </div>
       </div>`}
       ${offer.status === 'ready' && offer.missing && html`<div class="px-4 py-3 flex flex-col gap-3">
         ${unusable.length > 0

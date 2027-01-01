@@ -9146,7 +9146,7 @@ paths:
       operationId: installBrowser
       tags: [browser]
       summary: Install a browser
-      description: Runs one of the offered methods - Chrome for Testing into `<storage>/chrome`, or a package manager. It can take minutes. Success is what resolves afterwards, not the installer's exit status.
+      description: Runs one of the offered methods - Chrome for Testing into `<storage>/chrome`, or a package manager. It can take minutes. Success means the browser that resolves afterwards started, not the installer's exit status.
       requestBody:
         required: true
         content:
@@ -15926,16 +15926,17 @@ components:
         note: { type: string, description: 'With `commands`, what running them ends. Without them, what to change, such as the container option for `container_cgroup`.' }
     BrowserInstallOffer:
       type: object
-      required: [missing, platform, methods]
+      required: [missing, verified, platform, methods]
       properties:
-        missing: { type: boolean, description: True while no browser that starts resolves; a browser found but unusable is listed in `unusable` instead. }
+        missing: { type: boolean, description: True while no usable browser resolves; a browser found but unusable is listed in `unusable` instead. }
         execPath: { type: string }
+        verified: { type: boolean, description: "NusaShell saw the browser at `execPath` start. Always true on Linux, where looking it up starts it. On macOS and Windows a browser is found by its presence and stays unverified until an install, a thread, or `nusashell browser status` started it in this process." }
         searched: { type: string }
         platform: { type: string }
         proot: { type: boolean, description: The browser runs without its sandbox here. }
         unusable:
           type: array
-          description: A browser the search found that cannot start on this Linux host, with one plain line saying why.
+          description: A browser the search found that cannot start on this host, with one plain line saying why.
           items:
             type: object
             required: [path, reason]

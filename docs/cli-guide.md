@@ -1231,9 +1231,11 @@ Testing's headless shell into `<storage>/chrome` (no root), `pkg:<manager>`
 installs `chromium` with the system package manager. Settings → Tools →
 Browser offers the same. No server needs to run.
 
-On Linux a browser counts only when it starts (`<path> --version`): one that
-was found and cannot start is printed with the reason instead of being
-reported as the executable. A method that needs an administrator — root, or
+A browser counts only when it starts: one that was found and cannot start is
+printed with the reason instead of being reported as the executable. On Linux
+the check is `<path> --version`. On macOS and Windows that flag can open a
+window, so `status` and `install` start the browser headless on an empty
+profile instead; nothing is shown and your own browser is left alone. A method that needs an administrator — root, or
 sudo without a password — prints its commands instead of running, and
 `browser install` refuses it with the same commands. On the RHEL family
 chromium is an EPEL package: `status` names the repository and its commands,

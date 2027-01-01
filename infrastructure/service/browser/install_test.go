@@ -48,6 +48,9 @@ func TestInstallDownload(t *testing.T) {
 	lookPath = func(string) (string, error) { return "", exec.ErrNotFound } // nothing on PATH
 	t.Cleanup(func() { cftIndex, lookPath = oldIndex, oldLook })
 
+	// The download is a script: where the proof is a launch, this stands in.
+	scriptedLaunch(t, func(string) (string, bool) { return "", true })
+
 	dir := filepath.Join(t.TempDir(), "chrome")
 	m := New(Options{InstallDir: dir})
 	defer m.Shutdown()
@@ -74,4 +77,28 @@ func TestInstallDownload(t *testing.T) {
 	if offer := m.InstallOffer(); offer.Missing || offer.ExecPath != want {
 		t.Fatalf("after install = %+v", offer)
 	}
+}
+
+// serveShellDownload makes the Chrome for Testing index and its headless shell
+// download answer from this test.
+func serveShellDownload(t *testing.T, plat string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	h := &zip.FileHeader{Name: "chrome-headless-shell-" + plat + "/chrome-headless-shell", Method: zip.Deflate}
+	h.SetMode(0o755)
+	w, _ := zw.CreateHeader(h)
+	_, _ = io.WriteString(w, goodBrowser)
+	_ = zw.Close()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/index.json" {
+			_, _ = io.WriteString(w, `{"channels":{"Stable":{"downloads":{"chrome-headless-shell":[{"platform":"`+plat+`","url":"`+srv.URL+`/shell.zip"}]}}}}`)
+			return
+		}
+		_, _ = w.Write(buf.Bytes())
+	}))
+	old := cftIndex
+	cftIndex = srv.URL + "/index.json"
+	t.Cleanup(func() { cftIndex = old; srv.Close() })
 }

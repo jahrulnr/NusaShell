@@ -649,8 +649,15 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 		// The owner named this executable; when the start check has a plain
 		// reason, say that instead of only the launch error. The check
 		// never blocks a configured browser — the launch already failed.
-		if configured != "" {
-			if reason, ok := startable(path); !ok {
+		// Where a lookup cannot ask a browser, this is also how the next one
+		// learns to move past it; there the check is a launch of its own, so
+		// it does not follow one that ran out of time.
+		ask := configured != ""
+		if !versionCheckSafe {
+			ask = launchCtx.Err() == nil
+		}
+		if ask {
+			if reason, ok := proveStart(launchCtx, path); !ok {
 				msg = fmt.Sprintf("the browser at %s cannot start: %s", path, strings.TrimRight(reason, "."))
 				err = fmt.Errorf("%s: %w", reason, err)
 			}
@@ -659,6 +666,9 @@ func (m *Manager) launch(ctx context.Context, profile string, settings valueobje
 			msg += "; " + hint
 		}
 		return nil, apperror.New(503, msg, err)
+	}
+	if key, err := startKeyOf(path); err == nil {
+		recordStart(key, "")
 	}
 	m.log.Info("browser started", "exec", path, "profile", profile,
 		"took", time.Since(start).Round(time.Millisecond))
@@ -751,8 +761,8 @@ func (m *Manager) reap() {
 	}
 }
 
-// unusableBrowser is a candidate the search found that could not start on
-// this Linux host, with one plain line saying why.
+// unusableBrowser is a candidate the search found that cannot start on this
+// host, with one plain line saying why.
 type unusableBrowser struct {
 	Path   string
 	Reason string
@@ -769,7 +779,7 @@ func resolveExec(configured, source, installDir string) (path, searched string, 
 }
 
 // searchExec is resolveExec plus the candidates it skipped because they
-// could not start on this Linux host. A configured browser is never
+// cannot start on this host. A configured browser is never
 // skipped — it is the owner's pick, and the offer reports it unusable —
 // while the automatic search moves on to the next candidate, so a working
 // browser later in the order still wins over a broken one earlier.

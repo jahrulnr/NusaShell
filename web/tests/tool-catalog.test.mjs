@@ -288,7 +288,7 @@ test('the three sections pick their tab and all highlight Tools in the nav', asy
   mockApi({
     'GET /api/tools': { data: CATALOG },
     'GET /api/mcp-servers': { data: [] },
-    'GET /api/browser/install': { missing: false, execPath: '/usr/bin/chromium', methods: [], searched: '/usr/bin' },
+    'GET /api/browser/install': { missing: false, execPath: '/usr/bin/chromium', verified: true, methods: [], searched: '/usr/bin' },
     'GET /api/browser/profiles': { data: [] },
     'GET /api/browser/logins': { data: [] },
   });
