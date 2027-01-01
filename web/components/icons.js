@@ -91,6 +91,7 @@ const P = {
   volume: 'M4 10v4h4l5 4V6l-5 4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11',
   music: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
   minus: 'M5 12h14',
+  chip: 'M6 6h12v12H6zM10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4',
   fit: 'M10 4H4v6M14 4h6v6M10 20H4v-6M14 20h6v-6',
   volumeOff: 'M4 10v4h4l5 4V6l-5 4zM17 9l4 6M21 9l-4 6',
   expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',

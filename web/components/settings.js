@@ -37,6 +37,7 @@ import { McpServers, BrowserSetup, BrowserAgentPages, BrowserLogins } from './mc
 import { BrowserProfiles } from './browserprofiles.js';
 import { ToolCatalog } from './toolcatalog.js';
 import { Models } from './models.js';
+import { Llama } from './llama.js';
 import { Fusions } from './fusions.js';
 import { searchSettings } from './settings-index.js';
 import { Personas } from './personas.js';
@@ -58,6 +59,7 @@ export const SECTION_GROUPS = [
   { label: 'Runtimes', items: [
     { id: 'providers', label: 'Providers', icon: 'server', desc: 'Model APIs, account sign-ins, and ACP agents', also: ['oauth', 'agents'] },
     { id: 'models', label: 'Models', icon: 'spark', desc: 'Text, image, video, audio roles' },
+    { id: 'llama', label: 'llama.cpp', icon: 'chip', desc: 'Models that run on this computer' },
     { id: 'fusions', label: 'Fusions', icon: 'link', desc: 'Lead and sidekick pairs' },
   ] },
   { label: 'Capabilities', items: [
@@ -227,6 +229,7 @@ export function SettingsView() {
       <div class=${cx('mx-auto w-full px-4 sm:px-6 py-6 sm:py-8', section === 'skills' ? 'max-w-[76rem]' : 'max-w-3xl')}>
         ${(section === 'providers' || section === 'oauth' || section === 'agents') && html`<${ProvidersPage} tab=${section} arg=${s.route.arg} />`}
         ${section === 'models' && html`<${Models} arg=${s.route.arg} />`}
+        ${section === 'llama' && html`<${Llama} arg=${s.route.arg} />`}
         ${section === 'fusions' && html`<${Fusions} arg=${s.route.arg} />`}
         ${section === 'channels' && html`<${Channels} />`}
         ${section === 'contacts' && html`<${Contacts} />`}
@@ -721,7 +724,7 @@ function ProviderDialog({ provider, onClose }) {
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'Add provider' : `Edit ${provider?.name || provider?.id || ''}`}
     contentClass="h-[min(85dvh,900px)]" bodyClass="flex flex-col"
     footer=${html`
-      ${!isNew && html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`}
+      ${!isNew && !provider?.managed && html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`}
       <${Button} kind="ghost" disabled=${!!busy} onClick=${onClose}>Cancel</${Button}>
       <${Button} kind="primary" busy=${busy === 'save'} disabled=${!valid || !!busy} onClick=${save}>${isNew ? 'Add provider' : 'Save'}</${Button}>`}>
     <form noValidate class="flex flex-col flex-1 min-h-0 gap-4" onSubmit=${(e) => { e.preventDefault(); if (valid) save(); }}>
@@ -732,6 +735,7 @@ function ProviderDialog({ provider, onClose }) {
       </div>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
       <div data-section="provider" class=${section === 'provider' ? 'flex-1 min-h-0 flex flex-col gap-4 overflow-y-auto' : 'hidden'}>
+        ${provider?.managed && html`<p class="rounded-lg border border-line bg-raised px-3 py-2 text-sm text-muted">NusaShell runs this provider itself. Its address, key, and models follow <a href="#/settings/llama/runtime" class="text-accent hover:underline">llama.cpp</a>.</p>`}
         <div class="grid sm:grid-cols-2 gap-3">
           <${Field} label="ID" error=${isNew && f.id && !idOk ? 'Letters, digits, dot, dash, underscore.' : undefined}>
             <${TextInput} value=${f.id} disabled=${!isNew} onInput=${(e) => set('id')(e.target.value)} placeholder="openrouter" autofocus=${isNew} />
@@ -744,7 +748,7 @@ function ProviderDialog({ provider, onClose }) {
           <${Select} label="API style" value=${f.style} options=${API_STYLES} onChange=${set('style')} />
         </label>
         <${Field} label="Endpoint">
-          <${TextInput} value=${f.endpoint} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
+          <${TextInput} value=${f.endpoint} disabled=${!!provider?.managed} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
         </${Field}>
         <label class="flex flex-col gap-1.5 text-sm"><span class="text-muted">Aggregator</span>
           <${Select} label="Aggregator" value=${f.aggregator} options=${AGGREGATORS} onChange=${set('aggregator')} />
@@ -767,7 +771,7 @@ function ProviderDialog({ provider, onClose }) {
             </div>
             <span class="text-xs text-faint">The identity comes from this machine's cloud credentials or the vaulted service account — there is no key to paste here.</span>
           </div>
-        ` : html`
+        ` : !provider?.managed && html`
           <div class="flex flex-col gap-1.5 text-sm">
             <div class="flex items-center justify-between"><span class="text-muted">API key</span>${!isNew && html`<span class=${cx('text-xs', badge.cls)}>${badge.text}</span>`}</div>
             <${TextInput} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
