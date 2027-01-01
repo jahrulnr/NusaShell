@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
@@ -31,6 +32,37 @@ func (e *transportPhaseError) Unwrap() error { return e.err }
 // request timeout because streaming reasoning may make progress for minutes.
 func NewHTTPClient(connectTimeout, headerTimeout time.Duration) *http.Client {
 	return &http.Client{Transport: newTransport(connectTimeout, headerTimeout, nil)}
+}
+
+// NewModelClient is NewHTTPClient for calls to a model, which may run on
+// this computer and then needs longer for its first word.
+func NewModelClient(connectTimeout, headerTimeout time.Duration) *http.Client {
+	remote := newTransport(connectTimeout, headerTimeout, nil)
+	if headerTimeout <= 0 || headerTimeout >= localHeaderTimeout {
+		return &http.Client{Transport: remote}
+	}
+	return &http.Client{Transport: byDistance{remote: remote, local: newTransport(connectTimeout, localHeaderTimeout, nil)}}
+}
+
+// localHeaderTimeout is how long a server on this computer may take before
+// it answers. It loads the model first and then reads the whole prompt,
+// which takes minutes on a processor and is work, not silence on a line.
+const localHeaderTimeout = 15 * time.Minute
+
+// byDistance sends a request to this computer through a more patient
+// transport than one that crosses a network.
+type byDistance struct{ remote, local *http.Transport }
+
+func (t byDistance) RoundTrip(req *http.Request) (*http.Response, error) {
+	if aggregate.EndpointOnThisMachine(req.URL.String()) {
+		return t.local.RoundTrip(req)
+	}
+	return t.remote.RoundTrip(req)
+}
+
+func (t byDistance) CloseIdleConnections() {
+	t.remote.CloseIdleConnections()
+	t.local.CloseIdleConnections()
 }
 
 func newTransport(connectTimeout, headerTimeout time.Duration, dial dialContextFunc) *http.Transport {

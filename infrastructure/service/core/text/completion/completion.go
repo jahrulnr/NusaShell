@@ -53,7 +53,7 @@ func New(opts coretext.Options) *Service {
 	svcCfg.Normalize()
 	client := opts.Client
 	if client == nil {
-		client = coretext.NewHTTPClient(time.Duration(svcCfg.ConnectTimeout), time.Duration(svcCfg.HeaderTimeout))
+		client = coretext.NewModelClient(time.Duration(svcCfg.ConnectTimeout), time.Duration(svcCfg.HeaderTimeout))
 	}
 	idle := time.Duration(svcCfg.IdleTimeout)
 	return &Service{

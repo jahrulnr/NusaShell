@@ -18,10 +18,15 @@ func ModelCatalogContains(models []entity.Model, id string) bool {
 // ModelListedInPicker applies the selection floor to a catalog entry: the
 // model must serve a chat turn (entity.Model.ServesChat) and, when its
 // window is declared, meet MinListedContextWindow. Unknown windows stay
-// visible — many catalogs omit the declaration.
+// visible — many catalogs omit the declaration. A model the owner
+// installed on this computer always shows: they chose it, and the memory of
+// this computer sets its window, not a catalog.
 func ModelListedInPicker(m entity.Model) bool {
 	if !m.ServesChat() {
 		return false
+	}
+	if m.OptionalContent()[hintManaged] != "" {
+		return true
 	}
 	w := m.ContextWindow()
 	return w == 0 || w >= MinListedContextWindow

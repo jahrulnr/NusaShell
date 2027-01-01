@@ -95,6 +95,15 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 		}
 		thresholds = t
 	}
+	if Managed(in.ID) {
+		stored, err := app.providers.Inspect(ctx, in.ID)
+		if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			return err
+		}
+		if err := keepManaged(&in, stored.Provider); err != nil {
+			return err
+		}
+	}
 	prov, err := aggregate.NewProvider(in.ID, in.Name, in.Endpoint, in.Style)
 	if err != nil {
 		return apperror.New(400, "invalid provider", err)

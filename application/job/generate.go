@@ -51,6 +51,12 @@ func (d Deps) GenerateText(ctx context.Context, convID, providerID, modelID, sys
 	if err != nil {
 		return GeneratedText{}, err
 	}
+	// A single answer from a model this app runs on this computer goes
+	// without the thinking a small model spends minutes on, unless the owner
+	// set a level on the model.
+	if prov.ID() == dservice.LlamaProviderID && model.Effort().IsUnset() {
+		model.SetEffort(enum.EffortNone)
+	}
 	scratch.SetSystemPrompt(system)
 	msg, err := entity.NewMessage(enum.RoleUser, user)
 	if err != nil {
