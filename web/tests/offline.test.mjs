@@ -34,11 +34,11 @@ const MODELS = [
 const status = (stt = {}, tts = {}) => ({
   platform: 'linux/amd64',
   stt: {
-    supported: true, engineInstalled: false, models: MODELS, selectedModel: 'ggml-small',
+    supported: true, engineInstalled: false, engineUsable: false, enginePath: '', engineReason: '', models: MODELS, selectedModel: 'ggml-small',
     language: 'auto', ready: false, installing: false, ...stt,
   },
   tts: {
-    supported: true, engineInstalled: false, pythonFound: true, pythonVersion: '3.12.8',
+    supported: true, engineInstalled: false, engineUsable: false, engineReason: '', pythonFound: true, pythonVersion: '3.12.8',
     voices: [], selectedVoice: '', ready: false, installing: false, ...tts,
   },
 });
@@ -88,6 +88,57 @@ test('an unsupported platform says so and offers no buttons', async () => {
   await until(() => text().includes('Not available on this system.'), 'the unavailable detail never rendered');
   assert.equal(button('Install offline speech-to-text'), undefined);
   assert.equal(button('Remove offline speech-to-text'), undefined);
+  unmount(host);
+});
+
+test('an engine that cannot start says why and offers Reinstall, not Installed', async () => {
+  const models = MODELS.map((m) => ({ ...m, installed: m.id === 'ggml-small' }));
+  const host = await mount({
+    'GET /api/media/offline': status({
+      engineInstalled: true, enginePath: '/data/whisper/linux-amd64/whisper-cli',
+      engineReason: 'missing system libraries: libgomp.so.1', models,
+    }),
+    'POST /api/media/offline/stt/install': [202, { kind: 'stt' }],
+  });
+  await until(() => text().includes('The speech engine at /data/whisper/linux-amd64/whisper-cli cannot run: missing system libraries: libgomp.so.1.'),
+    'the reason never rendered');
+  assert.ok(button('Remove offline speech-to-text'), 'a broken install can still be removed');
+  button('Reinstall offline speech-to-text').click();
+  await until(() => calls.some((c) => c.method === 'POST' && c.url === '/api/media/offline/stt/install'), 'Reinstall never posted');
+  unmount(host);
+});
+
+test('without a one-click engine the owner’s own engine decides', async () => {
+  // It works: only a model is missing, and that can be installed.
+  let host = await mount({ 'GET /api/media/offline': status({ supported: false, engineUsable: true, enginePath: '/opt/homebrew/bin/whisper-cli' }) });
+  await until(() => text().includes('Using the speech engine at /opt/homebrew/bin/whisper-cli. Install a model to finish.'), 'the manual engine was not named');
+  assert.ok(button('Install offline speech-to-text'), 'the model install is missing');
+  unmount(host);
+  // It works and the model is there: installed, not "not available".
+  const models = MODELS.map((m) => ({ ...m, installed: m.id === 'ggml-small' }));
+  host = await mount({ 'GET /api/media/offline': status({ supported: false, engineUsable: true, enginePath: '/opt/homebrew/bin/whisper-cli', models, ready: true }) });
+  await until(() => text().includes('Installed'), 'a ready manual engine never read Installed');
+  assert.ok(!text().includes('Not available on this system.'), 'a ready engine was called unavailable');
+  unmount(host);
+  // It does not start: the reason, and nothing NusaShell could install.
+  host = await mount({ 'GET /api/media/offline': status({ supported: false, enginePath: '/opt/homebrew/bin/whisper-cli', engineReason: 'a library it needs did not load: @rpath/libwhisper.1.dylib' }) });
+  await until(() => text().includes('cannot run: a library it needs did not load: @rpath/libwhisper.1.dylib.'), 'the reason never rendered');
+  assert.equal(button('Reinstall offline speech-to-text'), undefined, 'there is no engine to reinstall here');
+  assert.equal(button('Install Whisper base — light'), undefined, 'a model install would be refused');
+  unmount(host);
+});
+
+test('voice tile: an engine that cannot start says why; an unpicked voice still reads Installed', async () => {
+  const voices = VOICES.map((v) => ({ ...v, installed: v.licence === null }));
+  let host = await mount({ 'GET /api/media/offline': status({}, { engineInstalled: true, engineReason: 'needs /data/piper/venv/bin/python, which is no longer there', voices }) });
+  await until(() => ttsTile()?.textContent.includes('The installed voice engine cannot run: needs /data/piper/venv/bin/python, which is no longer there.'),
+    'the reason never rendered');
+  assert.ok(button('Reinstall offline text-to-speech'), 'Reinstall is missing');
+  assert.ok(button('Remove offline text-to-speech'), 'Remove is missing');
+  unmount(host);
+  host = await mount({ 'GET /api/media/offline': status({}, { engineInstalled: true, engineUsable: true, voices }) });
+  const detail = () => [...(ttsTile()?.querySelectorAll('p') || [])].find((p) => p.className.includes('mt-0.5'));
+  await until(() => detail()?.textContent.trim() === 'Installed', 'an installed voice nobody picked reads as not installed');
   unmount(host);
 });
 

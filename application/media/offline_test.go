@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,8 +17,10 @@ import (
 // fakeInstaller is the disk side of one offline kind, scripted per test.
 type fakeInstaller struct {
 	mu            sync.Mutex
-	engine        bool // managed engine copy on disk
-	resolvable    bool // a call could find an engine (managed, WHISPER_BIN, PATH)
+	engine        bool   // managed engine copy on disk
+	resolvable    bool   // a call could find an engine (managed, WHISPER_BIN, PATH)
+	engineReason  string // why the engine found does not start
+	piperReason   string // why piper does not start
 	models        map[string]bool
 	installErr    error
 	installFn     func(ctx context.Context, model dservice.OfflineSpeechModel, report func(dservice.OfflineInstallProgress))
@@ -37,7 +40,19 @@ type fakeInstaller struct {
 
 func (f *fakeInstaller) EngineInstalled() bool { return f.engine }
 
-func (f *fakeInstaller) EngineResolvable() bool { return f.resolvable }
+func (f *fakeInstaller) Engine() dservice.OfflineEngine {
+	if !f.resolvable {
+		return dservice.OfflineEngine{}
+	}
+	return dservice.OfflineEngine{Path: "/fake/whisper-cli", Reason: f.engineReason}
+}
+
+func (f *fakeInstaller) PiperEngine() dservice.OfflineEngine {
+	if !f.piper {
+		return dservice.OfflineEngine{}
+	}
+	return dservice.OfflineEngine{Path: "/fake/piper", Reason: f.piperReason}
+}
 
 func (f *fakeInstaller) ModelInstalled(id string) bool { return f.models[id] }
 
@@ -164,8 +179,6 @@ type fakeSynthesizer struct {
 	data  []byte
 }
 
-func (f *fakeSynthesizer) Available() bool { return true }
-
 func (f *fakeSynthesizer) Synthesize(_ context.Context, req dservice.OfflineSynthesisRequest) error {
 	f.mu.Lock()
 	f.calls++
@@ -212,6 +225,36 @@ func TestSpeakOfflineNotReady(t *testing.T) {
 	}
 	if synth.calls != 0 {
 		t.Fatalf("synthesizer called %d times while not ready", synth.calls)
+	}
+}
+
+// A piper that is on disk and does not start is not a voice: the status, the
+// source rule, and the call all say why instead of trying it.
+func TestBrokenPiperIsNotReady(t *testing.T) {
+	voice := dservice.OfflineTTSVoices()[0].ID
+	synth := &fakeSynthesizer{data: []byte("RIFF")}
+	inst := &fakeInstaller{piper: true, piperReason: "No module named 'onnxruntime'", voices: map[string]bool{voice: true}}
+	o := speakOfflineForTest(inst, voice, synth)
+
+	st, err := o.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.TTS.Ready || !st.TTS.EngineInstalled || st.TTS.Engine.Usable() || st.TTS.Engine.Reason != inst.piperReason {
+		t.Fatalf("status = %+v", st.TTS)
+	}
+	if ok, reason := o.SpeakReady(); ok || reason != inst.piperReason {
+		t.Fatalf("SpeakReady = %v %q", ok, reason)
+	}
+	if _, err := o.SpeakOffline(context.Background(), dservice.SpeechRequest{Text: "x"}); !errors.Is(err, errOfflineNotReady) || !strings.Contains(err.Error(), "onnxruntime") {
+		t.Fatalf("err = %v", err)
+	}
+	if synth.calls != 0 {
+		t.Fatal("a broken piper was run")
+	}
+	// No selected voice: nothing is set, so nothing is broken either.
+	if ok, reason := speakOfflineForTest(inst, "", synth).SpeakReady(); ok || reason != "" {
+		t.Fatalf("no selection: %v %q", ok, reason)
 	}
 }
 
@@ -373,6 +416,20 @@ func TestOfflineStatusNotReadyWhenSelectedMissing(t *testing.T) {
 	st, _ := o.Status(context.Background())
 	if st.STT.Ready {
 		t.Fatal("ready with the selected model absent")
+	}
+}
+
+// An engine whose files are there but that does not start is installed, never
+// ready.
+func TestOfflineStatusBrokenEngine(t *testing.T) {
+	o := newOfflineForTest(&fakeInstaller{engine: true, resolvable: true, engineReason: "missing system libraries: libgomp.so.1",
+		models: map[string]bool{"ggml-small": true}}, OfflineSettings{Model: "ggml-small"}, &eventLog{})
+	st, err := o.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.STT.Ready || !st.STT.EngineInstalled || st.STT.Engine.Usable() || st.STT.Engine.Reason == "" {
+		t.Fatalf("status = %+v", st.STT)
 	}
 }
 

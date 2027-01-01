@@ -263,8 +263,8 @@ func (o *offlineFor) SpeakOffline(context.Context, dservice.SpeechRequest) (dser
 	return dservice.Media{MediaType: "audio/mpeg", Data: []byte("offline")}, nil
 }
 
-func (o *offlineFor) SpeakReady() bool { return true }
-func (o *offlineFor) VoiceID() string  { return "id_ID-news" }
+func (o *offlineFor) SpeakReady() (bool, string) { return true, "" }
+func (o *offlineFor) VoiceID() string            { return "id_ID-news" }
 
 func TestSpeakForReportsOfflineIdentity(t *testing.T) {
 	offline := &offlineFor{}

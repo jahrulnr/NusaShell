@@ -19,13 +19,12 @@ import (
 	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // isolatePath keeps lookup from finding a real whisper-cli on the
 // developer's login PATH — the managed copy under test must be the only
 // engine. The fixture deliberately uses the process PATH; production's
-// login-PATH lookup is covered by TestEngineResolvableFindsALoginOnlyEngine.
+// login-PATH lookup is covered by TestEngineFindsALoginOnlyEngine.
 func isolatePath(t *testing.T) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
@@ -64,6 +63,12 @@ func engineAssetName(t *testing.T) (name, kind string) {
 // fakeRelease serves one tar.gz holding whisper-cli at a nested path, the
 // layout the real b4938 archives use.
 func fakeRelease(t *testing.T, mux *http.ServeMux) {
+	fakeReleaseWith(t, mux, "#!/bin/sh\necho fake whisper\n")
+}
+
+// fakeReleaseWith is fakeRelease holding body as its whisper-cli.
+func fakeReleaseWith(t *testing.T, mux *http.ServeMux, script string) {
+	t.Helper()
 	name, kind := engineAssetName(t)
 	if kind != "tar.gz" {
 		t.Skip("test builds a tar.gz; this platform ships a zip")
@@ -71,7 +76,7 @@ func fakeRelease(t *testing.T, mux *http.ServeMux) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	body := []byte("#!/bin/sh\necho fake whisper\n")
+	body := []byte(script)
 	if err := tw.WriteHeader(&tar.Header{Name: "whisper.cpp-" + whisperReleaseTag + "/" + engineExecutableName(), Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +109,7 @@ func newFakeServers(t *testing.T, modelPayload []byte) (*Installer, func()) {
 	return in, srv.Close
 }
 
-func TestEngineResolvableFindsALoginOnlyEngine(t *testing.T) {
+func TestEngineFindsALoginOnlyEngine(t *testing.T) {
 	home := t.TempDir()
 	bin := filepath.Join(home, ".local", "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -116,11 +121,8 @@ func TestEngineResolvableFindsALoginOnlyEngine(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("WHISPER_BIN", "")
-	old := lookPath
-	lookPath = system.LookPath
-	t.Cleanup(func() { lookPath = old })
-	if !New(t.TempDir(), "", "").EngineResolvable() {
-		t.Fatal("login-only whisper-cli did not resolve")
+	if engine := New(t.TempDir(), "", "").Engine(); !engine.Usable() || engine.Path != filepath.Join(bin, "whisper-cli") {
+		t.Fatalf("login-only whisper-cli = %+v", engine)
 	}
 }
 
@@ -353,7 +355,7 @@ func TestEngineInstalledIsManagedOnly(t *testing.T) {
 	if in.EngineInstalled() {
 		t.Fatal("PATH/WHISPER_BIN engine reported as installed")
 	}
-	if !in.EngineResolvable() {
+	if !in.Engine().Usable() {
 		t.Fatal("PATH/WHISPER_BIN engine must still resolve for a call")
 	}
 	_ = bin
@@ -387,7 +389,100 @@ func TestRemoveLeavesOutsideEngine(t *testing.T) {
 	if _, err := os.Stat(bin); err != nil {
 		t.Fatalf("Remove touched the PATH binary: %v", err)
 	}
-	if !in.EngineResolvable() {
+	if !in.Engine().Usable() {
 		t.Fatal("engine must still resolve after Remove")
+	}
+}
+
+// needsGomp is a whisper-cli on a host without the OpenMP runtime.
+const needsGomp = "#!/bin/sh\necho 'whisper-cli: error while loading shared libraries: libgomp.so.1: cannot open shared object file: No such file or directory' >&2\nexit 127\n"
+
+// An engine this host cannot run is never published, and the model is not
+// downloaded for it. The next install starts clean and succeeds once the
+// cause is gone.
+func TestInstallRefusesAnEngineThatCannotStart(t *testing.T) {
+	isolatePath(t)
+	payload := []byte("model-bytes")
+	script, modelFetched := needsGomp, false
+	// The archive is rebuilt per request, so the retry can serve a good one.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ggml-test.bin" {
+			modelFetched = true
+			_, _ = w.Write(payload)
+			return
+		}
+		mux := http.NewServeMux()
+		fakeReleaseWith(t, mux, script)
+		mux.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	engineAssetName(t)
+	in := New(t.TempDir(), srv.URL, srv.URL)
+
+	err := in.Install(t.Context(), testModel(payload), nil)
+	if err == nil || !strings.Contains(err.Error(), "cannot start on this system: missing system libraries: libgomp.so.1") {
+		t.Fatalf("err = %v", err)
+	}
+	if in.EngineInstalled() || in.Engine().Path != "" || modelFetched {
+		t.Fatalf("a broken engine was kept: installed %v, engine %+v, model fetched %v", in.EngineInstalled(), in.Engine(), modelFetched)
+	}
+	if left, _ := filepath.Glob(filepath.Join(in.dataDir, "whisper", ".engine-*")); len(left) != 0 {
+		t.Fatalf("stage left behind: %v", left)
+	}
+	script = "#!/bin/sh\nexit 0\n"
+	if err := in.Install(t.Context(), testModel(payload), nil); err != nil || !in.Engine().Usable() {
+		t.Fatalf("retry: %v, engine %+v", err, in.Engine())
+	}
+}
+
+// A managed engine that stopped starting is reported, and Install replaces it
+// although its file is there.
+func TestInstallReplacesABrokenManagedEngine(t *testing.T) {
+	isolatePath(t)
+	payload := []byte("model-bytes")
+	in, closeFn := newFakeServers(t, payload)
+	defer closeFn()
+	if err := in.Install(t.Context(), testModel(payload), nil); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(in.engineDir(), engineExecutableName())
+	if err := os.WriteFile(bin, []byte(needsGomp), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The model is still good, so the repair must not fetch it again.
+	in.modelsBase = "http://127.0.0.1:1"
+	if engine := in.Engine(); engine.Usable() || engine.Path != bin || !in.EngineInstalled() {
+		t.Fatalf("damaged engine = %+v, installed %v", engine, in.EngineInstalled())
+	}
+	if err := in.Install(t.Context(), testModel(payload), nil); err != nil {
+		t.Fatal(err)
+	}
+	if engine := in.Engine(); !engine.Usable() {
+		t.Fatalf("after the repair = %+v", engine)
+	}
+}
+
+// WHISPER_BIN outranks the managed copy, so a managed download cannot repair
+// it: the install says so before it fetches anything.
+func TestInstallNamesABrokenOverride(t *testing.T) {
+	isolatePath(t)
+	payload := []byte("model-bytes")
+	in, closeFn := newFakeServers(t, payload)
+	defer closeFn()
+	bin := filepath.Join(t.TempDir(), "my-whisper")
+	if err := os.WriteFile(bin, []byte(needsGomp), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{
+		bin:             "WHISPER_BIN names " + bin + ", which cannot start: missing system libraries: libgomp.so.1",
+		bin + "-absent": "WHISPER_BIN names " + bin + "-absent, which was not found",
+	} {
+		t.Setenv("WHISPER_BIN", value)
+		if err := in.Install(t.Context(), testModel(payload), nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		if in.EngineInstalled() {
+			t.Fatal("an engine nothing would run was installed")
+		}
 	}
 }

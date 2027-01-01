@@ -51,6 +51,9 @@ type offlineStatusResponse struct {
 type offlineSTTResponse struct {
 	Supported       bool                   `json:"supported"`
 	EngineInstalled bool                   `json:"engineInstalled"`
+	EngineUsable    bool                   `json:"engineUsable"`
+	EnginePath      string                 `json:"enginePath"`
+	EngineReason    string                 `json:"engineReason"`
 	Models          []offlineModelResponse `json:"models"`
 	SelectedModel   string                 `json:"selectedModel"`
 	Language        string                 `json:"language"`
@@ -68,6 +71,8 @@ type offlineModelResponse struct {
 type offlineTTSResponse struct {
 	Supported       bool                   `json:"supported"`
 	EngineInstalled bool                   `json:"engineInstalled"`
+	EngineUsable    bool                   `json:"engineUsable"`
+	EngineReason    string                 `json:"engineReason"`
 	PythonFound     bool                   `json:"pythonFound"`
 	PythonVersion   string                 `json:"pythonVersion"`
 	Voices          []offlineVoiceResponse `json:"voices"`
@@ -101,6 +106,9 @@ func (s *offlineServer) status(c *gin.Context) {
 		STT: offlineSTTResponse{
 			Supported:       st.STT.Supported,
 			EngineInstalled: st.STT.EngineInstalled,
+			EngineUsable:    st.STT.Engine.Usable(),
+			EnginePath:      st.STT.Engine.Path,
+			EngineReason:    st.STT.Engine.Reason,
 			SelectedModel:   st.STT.SelectedModel,
 			Language:        st.STT.Language,
 			Ready:           st.STT.Ready,
@@ -110,6 +118,8 @@ func (s *offlineServer) status(c *gin.Context) {
 		TTS: offlineTTSResponse{
 			Supported:       st.TTS.Supported,
 			EngineInstalled: st.TTS.EngineInstalled,
+			EngineUsable:    st.TTS.Engine.Usable(),
+			EngineReason:    st.TTS.Engine.Reason,
 			PythonFound:     st.TTS.PythonFound,
 			PythonVersion:   st.TTS.PythonVersion,
 			SelectedVoice:   st.TTS.SelectedVoice,

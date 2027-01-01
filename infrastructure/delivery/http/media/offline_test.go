@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	appmedia "github.com/jahrulnr/nusashell/application/media"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
@@ -76,7 +77,7 @@ func TestOfflineStatusShape(t *testing.T) {
 	svc := &fakeOffline{status: appmedia.OfflineStatus{
 		Platform: "linux/amd64",
 		STT: appmedia.OfflineSTTStatus{
-			Supported: true, EngineInstalled: true, SelectedModel: "ggml-small",
+			Supported: true, EngineInstalled: true, Engine: dservice.OfflineEngine{Path: "/d/whisper-cli"}, SelectedModel: "ggml-small",
 			Language: "auto", Ready: true,
 			Models: []appmedia.OfflineModelStatus{
 				{ID: "ggml-tiny", Label: "Whisper tiny", SizeBytes: 77691713, Installed: true},
@@ -84,7 +85,7 @@ func TestOfflineStatusShape(t *testing.T) {
 			},
 		},
 		TTS: appmedia.OfflineTTSStatus{
-			Supported: true, EngineInstalled: true, PythonFound: true, PythonVersion: "3.12.4",
+			Supported: true, EngineInstalled: true, Engine: dservice.OfflineEngine{Path: "/d/piper", Reason: "needs /usr/bin/python3.12, which is no longer there"}, PythonFound: true, PythonVersion: "3.12.4",
 			SelectedVoice: "id_ID-news_tts-medium", Ready: true,
 			Voices: []appmedia.OfflineVoiceStatus{
 				{
@@ -110,7 +111,7 @@ func TestOfflineStatusShape(t *testing.T) {
 		t.Fatalf("platform = %v", out["platform"])
 	}
 	stt := out["stt"].(map[string]any)
-	for _, k := range []string{"supported", "engineInstalled", "models", "selectedModel", "language", "ready", "installing"} {
+	for _, k := range []string{"supported", "engineInstalled", "engineUsable", "enginePath", "engineReason", "models", "selectedModel", "language", "ready", "installing"} {
 		if _, ok := stt[k]; !ok {
 			t.Fatalf("stt missing %q: %v", k, stt)
 		}
@@ -135,10 +136,16 @@ func TestOfflineStatusShape(t *testing.T) {
 	if !ok || licence["name"] != "CC BY-NC-SA 4.0" {
 		t.Fatalf("voice.licence = %v", voice["licence"])
 	}
-	for _, k := range []string{"supported", "engineInstalled", "pythonFound", "pythonVersion", "selectedVoice", "ready", "installing"} {
+	for _, k := range []string{"supported", "engineInstalled", "engineUsable", "engineReason", "pythonFound", "pythonVersion", "selectedVoice", "ready", "installing"} {
 		if _, ok := tts[k]; !ok {
 			t.Fatalf("tts missing %q", k)
 		}
+	}
+	if stt["engineUsable"] != true || stt["enginePath"] != "/d/whisper-cli" || stt["engineReason"] != "" {
+		t.Fatalf("stt engine = %v", stt)
+	}
+	if tts["engineUsable"] != false || !strings.Contains(tts["engineReason"].(string), "python3.12") {
+		t.Fatalf("tts engine = %v", tts)
 	}
 	if tts["pythonVersion"] != "3.12.4" || tts["selectedVoice"] != "id_ID-news_tts-medium" || tts["ready"] != true {
 		t.Fatalf("tts = %v", tts)

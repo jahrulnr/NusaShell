@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -24,22 +23,6 @@ func NewTTSSynthesizer(dataDir string) *TTSSynthesizer {
 	return &TTSSynthesizer{dataDir: dataDir, run: execCommand}
 }
 
-// Available reports whether a call could run now: the managed piper
-// executable is on disk and at least one catalog voice's files are too.
-// Cheap disk probes only; no process spawns.
-func (s *TTSSynthesizer) Available() bool {
-	if fi, err := os.Stat(piperExecutable(piperVenvDir(s.dataDir))); err != nil || fi.IsDir() {
-		return false
-	}
-	dir := ttsModelsDir(s.dataDir)
-	for _, v := range dservice.OfflineTTSVoices() {
-		if voiceFilesExist(dir, v.ID) {
-			return true
-		}
-	}
-	return false
-}
-
 // Synthesize runs piper on req.Text with the named installed voice and
 // writes the WAV to req.OutputPath, which must land as a RIFF file. The
 // caller owns the output path — it creates and removes the file.
@@ -52,12 +35,15 @@ func (s *TTSSynthesizer) Synthesize(ctx context.Context, req dservice.OfflineSyn
 	if !voiceFilesExist(dir, voice.ID) {
 		return errors.New("voice not installed")
 	}
+	piper := piperExecutable(piperVenvDir(s.dataDir))
 	if _, err := s.run(ctx, []string{
-		piperExecutable(piperVenvDir(s.dataDir)),
+		piper,
 		"-m", filepath.Join(dir, voice.ID+".onnx"),
 		"-c", filepath.Join(dir, voice.ID+".onnx.json"),
 		"-f", req.OutputPath,
 	}, req.Text); err != nil {
+		// Readiness must not keep repeating an old pass after this.
+		piperStart.Forget(piper)
 		return fmt.Errorf("offline voice: %w", err)
 	}
 	ok, err := wavStartsWithRIFF(req.OutputPath)

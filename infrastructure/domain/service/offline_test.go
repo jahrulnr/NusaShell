@@ -23,23 +23,47 @@ func TestOfflineSTTModelCatalog(t *testing.T) {
 	}
 }
 
+// One-click support and a working engine are separate facts: macOS has no
+// asset to install, and a manual engine there still takes a model — but only
+// one that starts.
+func TestOfflineSTTInstallable(t *testing.T) {
+	broken := OfflineEngine{Path: "/w", Reason: "a library it needs did not load: @rpath/libwhisper.1.dylib"}
+	for _, tc := range []struct {
+		goos, goarch string
+		engine       OfflineEngine
+		want         bool
+	}{
+		{"linux", "amd64", OfflineEngine{}, true},
+		{"windows", "amd64", broken, true},
+		{"darwin", "arm64", OfflineEngine{}, false},
+		{"darwin", "arm64", broken, false},
+		{"darwin", "arm64", OfflineEngine{Path: "/w"}, true},
+	} {
+		if got := OfflineSTTInstallable(tc.goos, tc.goarch, tc.engine); got != tc.want {
+			t.Errorf("%s/%s %+v = %v, want %v", tc.goos, tc.goarch, tc.engine, got, tc.want)
+		}
+	}
+}
+
 func TestOfflineSTTReady(t *testing.T) {
+	starts := OfflineEngine{Path: "/w"}
 	installed := map[string]bool{"ggml-tiny": true, "ggml-small": true}
 	cases := []struct {
-		name             string
-		engineResolvable bool
-		selectedModel    string
-		installed        map[string]bool
-		want             bool
+		name          string
+		engine        OfflineEngine
+		selectedModel string
+		installed     map[string]bool
+		want          bool
 	}{
-		{"engine and selected model", true, "ggml-small", installed, true},
-		{"no engine", false, "ggml-small", installed, false},
-		{"selected model not installed", true, "ggml-base", installed, false},
-		{"empty selection", true, "", installed, false},
-		{"nothing installed", false, "ggml-small", nil, false},
+		{"engine and selected model", starts, "ggml-small", installed, true},
+		{"no engine", OfflineEngine{}, "ggml-small", installed, false},
+		{"engine found but cannot start", OfflineEngine{Path: "/w", Reason: "needs glibc"}, "ggml-small", installed, false},
+		{"selected model not installed", starts, "ggml-base", installed, false},
+		{"empty selection", starts, "", installed, false},
+		{"nothing installed", OfflineEngine{}, "ggml-small", nil, false},
 	}
 	for _, tc := range cases {
-		if got := OfflineSTTReady(tc.engineResolvable, tc.selectedModel, tc.installed); got != tc.want {
+		if got := OfflineSTTReady(tc.engine, tc.selectedModel, tc.installed); got != tc.want {
 			t.Errorf("%s: OfflineSTTReady = %v, want %v", tc.name, got, tc.want)
 		}
 	}

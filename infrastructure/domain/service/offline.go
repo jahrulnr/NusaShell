@@ -241,13 +241,31 @@ type OfflineInstallProgress struct {
 	Message      string
 }
 
-// OfflineSTTReady is the offline transcription source's readiness rule:
-// a resolvable engine (managed copy, WHISPER_BIN, or PATH — the order the
-// per-call lookup uses) and the selected catalog model on disk in the
-// managed location. installed maps catalog id → present; selectedModel
+// OfflineEngine is what looking for an offline engine found: the program a
+// call would run, and why it cannot run here when asking it to start failed.
+// A file that is there but does not start is never usable — its loader, a
+// library, or its Python may be missing, or it is built for another machine.
+type OfflineEngine struct {
+	Path   string // "" when no engine was found
+	Reason string // one plain clause; "" when the engine started, or none was found
+}
+
+// Usable reports whether the engine was found and started.
+func (e OfflineEngine) Usable() bool { return e.Path != "" && e.Reason == "" }
+
+// OfflineSTTReady is the offline transcription source's readiness rule: the
+// engine a call would run starts, and the selected catalog model is on disk
+// in the managed location. installed maps catalog id → present; selectedModel
 // is the owner's choice (the catalog default when unset).
-func OfflineSTTReady(engineResolvable bool, selectedModel string, installed map[string]bool) bool {
-	return engineResolvable && installed[selectedModel]
+func OfflineSTTReady(engine OfflineEngine, selectedModel string, installed map[string]bool) bool {
+	return engine.Usable() && installed[selectedModel]
+}
+
+// OfflineSTTInstallable reports whether an offline speech-to-text install can
+// run: the platform has an engine the install can fetch, or the owner already
+// put one there that works, and then only the model is missing.
+func OfflineSTTInstallable(goos, goarch string, engine OfflineEngine) bool {
+	return OfflineSTTSupported(goos, goarch) || engine.Usable()
 }
 
 // SpeechSource is the engine a speech role runs: the assigned cloud model,
@@ -293,9 +311,11 @@ type OfflineTranscriber interface {
 	// model, and language hint that produced the words — or "" when the
 	// engine cannot serve right now.
 	Identity() string
-	// Available reports whether a call would run now: the engine resolves
-	// and a model is installed. Cheap disk probes only; no process spawns.
-	Available() bool
+	// Available reports whether a call would run now: the engine starts and
+	// the selected model is installed. reason is set only when an engine is
+	// there and cannot run, so the caller can say that instead of "nothing
+	// is set". A pass is remembered, so asking per call costs no process.
+	Available() (ok bool, reason string)
 }
 
 // OfflineSynthesisRequest is one offline speech job: the text to read, the
@@ -308,7 +328,6 @@ type OfflineSynthesisRequest struct {
 
 // OfflineSynthesizer reads text aloud with the installed piper voice.
 type OfflineSynthesizer interface {
-	Available() bool
 	Synthesize(ctx context.Context, req OfflineSynthesisRequest) error
 }
 
@@ -320,14 +339,14 @@ type OfflineInstaller interface {
 	// EngineInstalled reports whether the managed engine copy is present
 	// in the install location — PATH and WHISPER_BIN do not count.
 	EngineInstalled() bool
-	// EngineResolvable reports whether a call could find an engine right
-	// now — the managed copy, WHISPER_BIN, or PATH, in that order.
-	EngineResolvable() bool
+	// Engine is the engine a call would run right now — WHISPER_BIN, the
+	// managed copy, or PATH, in that order — and whether it starts.
+	Engine() OfflineEngine
 	// ModelInstalled reports whether the catalog model's file is on disk.
 	ModelInstalled(id string) bool
-	// Install downloads the engine when needed, then model, verifying
-	// size and SHA-256 before each file is renamed into place. report
-	// may be nil.
+	// Install downloads the engine when none that starts is there, then
+	// model, verifying size and SHA-256 before each file is renamed into
+	// place. report may be nil.
 	Install(ctx context.Context, model OfflineSpeechModel, report func(OfflineInstallProgress)) error
 	// Remove deletes the managed engine and every installed model of the
 	// kind. Overrides outside the data directory are left alone.
@@ -336,6 +355,8 @@ type OfflineInstaller interface {
 	// PiperInstalled reports whether the managed piper venv's executable
 	// is present in the install location.
 	PiperInstalled() bool
+	// PiperEngine is the managed piper and whether it starts.
+	PiperEngine() OfflineEngine
 	// VoiceInstalled reports whether the voice's onnx and config are on
 	// disk in the managed location.
 	VoiceInstalled(voice OfflineVoice) bool

@@ -4,7 +4,8 @@
 // frames feed, the catalog rows with their per-model Install, and the
 // language hint under it. The text-to-speech card beside it holds the
 // piper voice installs with their per-voice Install and the licence
-// consent step. Which installed model or voice the offline source runs
+// consent step. An engine the server found but could not start reads as
+// that, with the server's reason, and offers Reinstall. Which installed model or voice the offline source runs
 // is picked in the role selects above, never here. Every string is the
 // ticket's; the client renders what GET /api/media/offline and the
 // socket say, never a guessed state.
@@ -28,15 +29,22 @@ const LANGUAGE_OPTIONS = [
   { value: 'en', text: 'English' },
 ];
 
+// reasonClause is the server's reason without its own trailing full stop, so
+// the sentence around it adds exactly one.
+const reasonClause = (reason) => String(reason || '').replace(/\.+$/, '');
+
 // sttState is the tile's one word for where the install stands. Order
-// matters: an unsupported platform outranks everything, a running install
-// outranks the last failure, and a reported failure outranks the disk
-// state until the next attempt.
+// matters: a running install outranks the last failure, a reported failure
+// outranks the disk state until the next attempt, and an engine that cannot
+// start outranks the files beside it. Without a one-click engine for this
+// platform the tile is unavailable unless the owner's own engine works; then
+// only models are left to install.
 function sttState(stt, installError) {
-  if (!stt.supported) return 'unavailable';
   if (stt.installing) return 'installing';
   if (installError) return 'failed';
   if (stt.ready) return 'ready';
+  if (stt.engineReason) return 'broken';
+  if (!stt.supported) return stt.engineUsable ? 'model' : 'unavailable';
   if (stt.engineInstalled || stt.models.some((m) => m.installed)) return 'installed';
   return 'missing';
 }
@@ -75,7 +83,11 @@ export function OfflineSpeech({ onSaved }) {
 
   const state = sttState(stt, snap.kinds.stt.installError);
   const progressText = installProgressText(snap.kinds.stt.progress);
-  const detail = state === 'failed' ? `Install failed: ${snap.kinds.stt.installError}.` : DETAIL[state];
+  const canInstall = stt.supported || stt.engineUsable;
+  const detail = state === 'failed' ? `Install failed: ${reasonClause(snap.kinds.stt.installError)}.`
+    : state === 'broken' ? `The speech engine at ${stt.enginePath} cannot run: ${reasonClause(stt.engineReason)}.`
+    : state === 'model' ? `Using the speech engine at ${stt.enginePath}. Install a model to finish.`
+    : DETAIL[state];
 
   const act = async (key, fn) => {
     setBusy(key);
@@ -119,12 +131,13 @@ export function OfflineSpeech({ onSaved }) {
         <p class="text-muted text-sm mt-0.5">${detail}</p>
       </div>
       <div class="flex items-center gap-2 shrink-0">
-        ${state === 'missing' && html`<${Button} kind="primary" disabled=${!!busy} aria-label="Install offline speech-to-text" onClick=${install}>Install</${Button}>`}
+        ${(state === 'missing' || state === 'model') && html`<${Button} kind="primary" disabled=${!!busy} aria-label="Install offline speech-to-text" onClick=${install}>Install</${Button}>`}
+        ${state === 'broken' && stt.supported && html`<${Button} kind="primary" disabled=${!!busy} aria-label="Reinstall offline speech-to-text" onClick=${install}>Reinstall</${Button}>`}
         ${state === 'installing' && html`
           <${Button} disabled aria-label="Install offline speech-to-text">Install</${Button}>
           <${Button} kind="ghost" disabled=${busy === 'cancel'} aria-label="Cancel offline speech-to-text install" onClick=${cancel}>Cancel</${Button}>`}
         ${state === 'failed' && html`<${Button} kind="primary" disabled=${!!busy} aria-label="Retry offline speech-to-text install" onClick=${install}>Retry</${Button}>`}
-        ${(state === 'installed' || state === 'ready') && html`
+        ${(state === 'installed' || state === 'ready' || (state === 'broken' && stt.engineInstalled)) && html`
           <${Button} disabled=${!!busy} aria-label="Remove offline speech-to-text" onClick=${remove}>Remove</${Button}>`}
       </div>
     </div>
@@ -142,7 +155,7 @@ export function OfflineSpeech({ onSaved }) {
             </span>
             ${m.installed
               ? html`<span class="text-xs text-faint shrink-0">Installed</span>`
-              : html`<${Button} kind="ghost" disabled=${!!busy}
+              : canInstall && html`<${Button} kind="ghost" disabled=${!!busy}
                 aria-label=${`Install ${m.label}`}
                 onClick=${() => installModel(m.id)}>Install</${Button}>`}
           </div>`)}
@@ -164,13 +177,17 @@ const PYTHON_MISSING = 'Offline voice needs Python 3.11 to 3.13, which was not f
 
 // ttsState is the voice tile's one word for where the install stands —
 // the same precedence idea as sttState: platform, a running install, the
-// last failure, the host's Python, then ready.
+// last failure, ready, an engine that cannot start, the host's Python, then
+// what is on disk. A working voice needs no Python on the host's PATH to
+// stay ready, and one that is installed but not picked is still installed.
 function ttsState(tts, installError) {
   if (!tts.supported) return 'unavailable';
   if (tts.installing) return 'installing';
   if (installError) return 'failed';
-  if (!tts.pythonFound) return 'python';
   if (tts.ready) return 'ready';
+  if (tts.engineReason) return 'broken';
+  if (!tts.pythonFound) return 'python';
+  if (tts.engineUsable && (tts.voices || []).some((v) => v.installed)) return 'installed';
   return 'missing';
 }
 
@@ -199,7 +216,8 @@ export function OfflineVoice() {
     : voices[0]?.id;
   const voice = voices.find((v) => v.id === voiceId);
 
-  const detail = state === 'failed' ? `Install failed: ${snap.kinds.tts.installError}.`
+  const detail = state === 'failed' ? `Install failed: ${reasonClause(snap.kinds.tts.installError)}.`
+    : state === 'broken' ? `The installed voice engine cannot run: ${reasonClause(tts.engineReason)}.`
     : state === 'python' ? PYTHON_MISSING
     : DETAIL[state];
 
@@ -249,7 +267,8 @@ export function OfflineVoice() {
           <${Button} disabled aria-label="Install offline text-to-speech">Install</${Button}>
           <${Button} kind="ghost" disabled=${busy === 'cancel'} aria-label="Cancel offline text-to-speech install" onClick=${cancel}>Cancel</${Button}>`}
         ${state === 'failed' && html`<${Button} kind="primary" disabled=${!!busy || !voiceId} aria-label="Retry offline text-to-speech install" onClick=${install}>Retry</${Button}>`}
-        ${state === 'ready' && html`<${Button} disabled=${!!busy} aria-label="Remove offline text-to-speech" onClick=${remove}>Remove</${Button}>`}
+        ${state === 'broken' && html`<${Button} kind="primary" disabled=${!!busy || !voiceId} aria-label="Reinstall offline text-to-speech" onClick=${install}>Reinstall</${Button}>`}
+        ${(state === 'ready' || state === 'installed' || state === 'broken') && html`<${Button} disabled=${!!busy} aria-label="Remove offline text-to-speech" onClick=${remove}>Remove</${Button}>`}
       </div>
     </div>
     ${state === 'installing' && progressText && html`<p role="status" title=${progressText}

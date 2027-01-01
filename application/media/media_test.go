@@ -1124,6 +1124,15 @@ func TestSpeakSourceRule(t *testing.T) {
 		}
 	})
 
+	t.Run("an installed voice that cannot run says why", func(t *testing.T) {
+		synth := &fakeSynthesizer{data: offlineMedia.Data}
+		off := speakOfflineForTest(&fakeInstaller{piper: true, piperReason: "needs /usr/bin/python3.12, which is no longer there", voices: map[string]bool{voice: true}}, voice, synth)
+		_, err := newApp(&speechAdapter{}, off, Roles{}).Speak(context.Background(), dservice.SpeechRequest{Text: "halo"})
+		if ae := apperror.As(err); ae == nil || ae.StatusCode() != 409 || !strings.Contains(ae.Error(), "installed but cannot run: needs /usr/bin/python3.12") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
 	t.Run("no model, offline not ready", func(t *testing.T) {
 		cloud := &speechAdapter{media: cloudMedia}
 		synth := &fakeSynthesizer{data: offlineMedia.Data}
@@ -1188,11 +1197,12 @@ func TestSpeakSourceRule(t *testing.T) {
 // offlineSTTFake is the installed whisper engine, scripted per test: it
 // records the request and answers with a scripted transcript.
 type offlineSTTFake struct {
-	calls int
-	req   dservice.OfflineTranscriptionRequest
-	text  string
-	err   error
-	ready bool
+	broken string // why an installed engine cannot run
+	calls  int
+	req    dservice.OfflineTranscriptionRequest
+	text   string
+	err    error
+	ready  bool
 }
 
 func (o *offlineSTTFake) Transcribe(_ context.Context, req dservice.OfflineTranscriptionRequest) (string, error) {
@@ -1204,8 +1214,8 @@ func (o *offlineSTTFake) Transcribe(_ context.Context, req dservice.OfflineTrans
 	return o.text, nil
 }
 
-func (o *offlineSTTFake) Identity() string { return "offline/whisper/ggml-small" }
-func (o *offlineSTTFake) Available() bool  { return o.ready }
+func (o *offlineSTTFake) Identity() string          { return "offline/whisper/ggml-small" }
+func (o *offlineSTTFake) Available() (bool, string) { return o.ready, o.broken }
 
 // sttCloud is the cloud transcription adapter, scripted per test.
 type sttCloud struct {
@@ -1247,6 +1257,16 @@ func TestTranscribeSourceRule(t *testing.T) {
 		}
 	})
 
+	t.Run("an installed engine that cannot run says why", func(t *testing.T) {
+		off := &offlineSTTFake{broken: "missing system libraries: libgomp.so.1"}
+		_, err := newApp(&sttCloud{}, off, Roles{}).Transcribe(ctx, req)
+		if ae := apperror.As(err); ae == nil || ae.StatusCode() != 409 || !strings.Contains(ae.Error(), "installed but cannot run: missing system libraries: libgomp.so.1") {
+			t.Fatalf("err = %v", err)
+		}
+		if off.calls != 0 {
+			t.Fatal("a broken engine was run")
+		}
+	})
 	t.Run("empty role runs the offline engine", func(t *testing.T) {
 		cloud, off := &sttCloud{text: "cloud words"}, &offlineSTTFake{text: "offline words", ready: true}
 		got, err := newApp(cloud, off, Roles{}).Transcribe(ctx, req)

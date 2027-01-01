@@ -34,6 +34,7 @@ import (
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/download"
+	"github.com/jahrulnr/nusashell/infrastructure/stt/whisper"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
@@ -111,23 +112,6 @@ func (in *Installer) modelsDir() string { return filepath.Join(in.dataDir, "mode
 
 func (in *Installer) modelPath(id string) string { return filepath.Join(in.modelsDir(), id+".bin") }
 
-// lookupEngine finds a usable whisper-cli anywhere: the managed copy, the
-// WHISPER_BIN override, or PATH.
-func (in *Installer) lookupEngine() (path, source string) {
-	if p := in.engineBinary(); p != "" {
-		return p, "managed"
-	}
-	if e := strings.TrimSpace(os.Getenv("WHISPER_BIN")); e != "" {
-		if p, err := lookPath(e); err == nil {
-			return p, "env"
-		}
-	}
-	if p, err := lookPath("whisper-cli"); err == nil {
-		return p, "path"
-	}
-	return "", ""
-}
-
 // EngineInstalled reports whether the managed engine copy is on disk in
 // the install location. A binary found through WHISPER_BIN or PATH does
 // not count — the status field answers "did the install put it there".
@@ -135,12 +119,12 @@ func (in *Installer) EngineInstalled() bool {
 	return in.engineBinary() != ""
 }
 
-// EngineResolvable reports whether a call could find an engine right now:
-// the managed copy, then WHISPER_BIN, then PATH — the same order the
-// engine's per-call lookup uses.
-func (in *Installer) EngineResolvable() bool {
-	p, _ := in.lookupEngine()
-	return p != ""
+// Engine is the whisper-cli a transcription would run right now and whether
+// it starts, answered by the engine's own per-call lookup.
+func (in *Installer) Engine() dservice.OfflineEngine {
+	engine := whisper.New("", in.modelsDir())
+	engine.SetLookPath(lookPath)
+	return engine.Engine()
 }
 
 // ModelInstalled reports whether the catalog model's file is on disk.
@@ -158,17 +142,29 @@ func (in *Installer) Supported() bool {
 	return ok
 }
 
-// Install downloads the engine (only when none resolves) then the chosen
-// model, verifying size and SHA-256 before each file lands. The caller
-// owns the single-flight lock and the progress stream.
+// Install downloads the engine (only when none that starts is there, so a
+// broken one is replaced) then the chosen model, verifying size and SHA-256
+// before each file lands. The caller owns the single-flight lock and the
+// progress stream.
 func (in *Installer) Install(ctx context.Context, model dservice.OfflineSpeechModel, report func(dservice.OfflineInstallProgress)) error {
 	// The caller hands over a catalog entry; the fields it carries are what
 	// verification checks against, so an incomplete entry cannot pass.
 	if model.ID == "" || model.File == "" || model.SizeBytes <= 0 || model.SHA256 == "" {
 		return fmt.Errorf("stt install: incomplete model entry %q", model.ID)
 	}
-	if _, src := in.lookupEngine(); src == "" {
+	if engine := in.Engine(); !engine.Usable() {
+		// The owner's own choice always wins the lookup, so a managed copy
+		// would be downloaded and never run.
+		if override := strings.TrimSpace(os.Getenv("WHISPER_BIN")); override != "" {
+			if engine.Path == "" {
+				return fmt.Errorf("stt install: WHISPER_BIN names %s, which was not found — correct it or unset it, then install again", override)
+			}
+			return fmt.Errorf("stt install: WHISPER_BIN names %s, which cannot start: %s — repair it or unset it, then install again", engine.Path, engine.Reason)
+		}
 		if _, ok := dservice.OfflineSTTEngineAsset(runtime.GOOS, runtime.GOARCH); !ok {
+			if engine.Path != "" {
+				return fmt.Errorf("stt install: the whisper-cli at %s cannot start: %s", engine.Path, engine.Reason)
+			}
 			return fmt.Errorf("stt install: no official whisper.cpp build for %s/%s — install whisper-cli manually", runtime.GOOS, runtime.GOARCH)
 		}
 		if err := in.installEngine(ctx, report); err != nil {
@@ -180,8 +176,11 @@ func (in *Installer) Install(ctx context.Context, model dservice.OfflineSpeechMo
 	}
 
 	reportProgress(report, dservice.OfflinePhaseVerify, 1, 1, "Verifying installation")
-	if p, _ := in.lookupEngine(); p == "" {
+	switch engine := in.Engine(); {
+	case engine.Path == "":
 		return errors.New("stt install: verify — engine missing after install")
+	case !engine.Usable():
+		return fmt.Errorf("stt install: verify — the engine at %s cannot start: %s", engine.Path, engine.Reason)
 	}
 	st, err := os.Stat(in.modelPath(model.ID))
 	if err != nil {
@@ -194,8 +193,9 @@ func (in *Installer) Install(ctx context.Context, model dservice.OfflineSpeechMo
 }
 
 // installEngine downloads the pinned release archive and stages
-// whisper-cli. The binary is extracted beside its destination and renamed
-// into place, so a cancelled unpack never leaves a partial engine.
+// whisper-cli. The tree is extracted beside its destination and renamed
+// into place once the engine starts there, so neither a cancelled unpack nor
+// a build this host cannot run is ever published.
 func (in *Installer) installEngine(ctx context.Context, report func(dservice.OfflineInstallProgress)) error {
 	asset, ok := dservice.OfflineSTTEngineAsset(runtime.GOOS, runtime.GOARCH)
 	if !ok {
@@ -224,21 +224,25 @@ func (in *Installer) installEngine(ctx context.Context, report func(dservice.Off
 	if err := extractEngine(archive, asset.Kind, stage); err != nil {
 		return fmt.Errorf("stt install: engine unpack: %w", err)
 	}
+	// Zip archives do not always carry the exec bit; the engine must be
+	// runnable regardless of how its release was packed.
+	staged := filepath.Join(stage, engineExecutableName())
+	if err := os.Chmod(staged, 0o755); err != nil {
+		return fmt.Errorf("stt install: engine chmod: %w", err)
+	}
+	if reason := whisper.StartReason(staged); reason != "" {
+		return fmt.Errorf("stt install: the downloaded whisper.cpp engine cannot start on this system: %s", reason)
+	}
 	// The staged tree lands whole: whisper-cli resolves its shared
 	// libraries (libwhisper, libggml*) from its own directory, so the
 	// engine is the archive's file set, not the binary alone. Install
-	// only runs when no managed engine resolves, so replacing the
-	// directory cannot strand a working copy.
+	// only comes here when no engine that starts is there, so replacing
+	// the directory cannot strand a working copy.
 	if err := os.RemoveAll(in.engineDir()); err != nil {
 		return err
 	}
 	if err := os.Rename(stage, in.engineDir()); err != nil {
 		return fmt.Errorf("stt install: engine stage: %w", err)
-	}
-	// Zip archives do not always carry the exec bit; the engine must be
-	// runnable regardless of how its release was packed.
-	if err := os.Chmod(filepath.Join(in.engineDir(), engineExecutableName()), 0o755); err != nil {
-		return fmt.Errorf("stt install: engine chmod: %w", err)
 	}
 	return nil
 }
@@ -353,10 +357,15 @@ func writeExtracted(r io.Reader, dstDir, rel string, mode os.FileMode) error {
 
 // installModel downloads one GGML model into a .download temp and then
 // verifies size, then SHA-256, before renaming into place. On any failure
-// the temp is removed so a retry starts clean.
+// the temp is removed so a retry starts clean. A model already there that
+// passes the same checks stays: reinstalling a broken engine must not cost a
+// second gigabyte.
 func (in *Installer) installModel(ctx context.Context, m dservice.OfflineSpeechModel, report func(dservice.OfflineInstallProgress)) error {
 	if err := os.MkdirAll(in.modelsDir(), 0o755); err != nil {
 		return err
+	}
+	if in.ModelInstalled(m.ID) && verifyModel(in.modelPath(m.ID), m) == nil {
+		return nil
 	}
 	tmp := in.modelPath(m.ID) + ".download"
 	url := fmt.Sprintf("%s/%s", in.modelsBase, m.File)

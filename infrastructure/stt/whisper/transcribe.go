@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -86,7 +85,13 @@ func (e *Engine) TranscribeOffline(ctx context.Context, req dservice.OfflineTran
 		return "", ctx.Err()
 	}
 	if err != nil {
-		msg := lastLine(stderr.String())
+		// A pass remembered from before is no longer worth anything. When
+		// the engine itself stopped starting, that is the answer.
+		startCheck.Forget(bin)
+		if reason := startCheck.Reason(bin); reason != "" {
+			return "", fmt.Errorf("the whisper.cpp engine at %s cannot start: %s", bin, reason)
+		}
+		msg := system.LastLine(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -133,16 +138,4 @@ func floatToInt16(in []float32) []int16 {
 		out[i] = int16(s * 32767)
 	}
 	return out
-}
-
-// lastLine returns the last non-empty line of s (whisper-cli errors land
-// at the end of stderr after the model-load banner).
-func lastLine(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	for _, line := range slices.Backward(lines) {
-		if line := strings.TrimSpace(line); line != "" {
-			return line
-		}
-	}
-	return ""
 }

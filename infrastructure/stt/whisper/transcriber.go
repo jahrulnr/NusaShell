@@ -71,8 +71,8 @@ func (t *Transcriber) Identity() string {
 	return id
 }
 
-// Available mirrors the engine's own resolution — engine binary plus a
-// model (the selected one, or the first installed when none is named).
-func (t *Transcriber) Available() bool {
-	return t.engine().Available()
+// Available reports whether Transcribe would run now: the engine starts and
+// the selected model (the first installed when none is named) is on disk.
+func (t *Transcriber) Available() (ok bool, reason string) {
+	return t.engine().Available(strings.TrimSpace(t.model()))
 }

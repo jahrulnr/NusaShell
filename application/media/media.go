@@ -48,7 +48,7 @@ type Roles struct {
 // without a trial call.
 type OfflineSpeaker interface {
 	SpeakOffline(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error)
-	SpeakReady() bool
+	SpeakReady() (ok bool, reason string)
 	// VoiceID names the selected voice, "" when none is.
 	VoiceID() string
 }
@@ -250,7 +250,10 @@ func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest)
 		return "", apperror.New(500, "could not read the model settings", err)
 	}
 	cloudAssigned := roles.Transcription.ProviderID != "" && roles.Transcription.ModelID != ""
-	offlineReady := a.adapters.OfflineTranscriber != nil && a.adapters.OfflineTranscriber.Available()
+	offlineReady, offlineBroken := false, ""
+	if a.adapters.OfflineTranscriber != nil {
+		offlineReady, offlineBroken = a.adapters.OfflineTranscriber.Available()
+	}
 	switch dservice.ResolveSpeechSource(cloudAssigned, offlineReady) {
 	case dservice.SpeechSourceCloud:
 		if a.adapters.Transcription == nil {
@@ -266,6 +269,9 @@ func (a *App) Transcribe(ctx context.Context, req dservice.TranscriptionRequest)
 			Audio: req.Audio, Language: req.Language, Model: "",
 		})
 	default:
+		if offlineBroken != "" {
+			return "", apperror.New(409, "offline speech-to-text is installed but cannot run: "+offlineBroken+" — repair it in Settings → Models, or pick a cloud model there", nil)
+		}
 		if a.adapters.Transcription == nil {
 			return "", apperror.New(501, "transcription is not available in this build", nil)
 		}

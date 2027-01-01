@@ -58,7 +58,7 @@ func fakeTTSRun(calls *[][]string) func(ctx context.Context, argv []string, stdi
 				return "", err
 			}
 			return "", nil
-		case hasArg(argv, "-m") && hasArg(argv, "venv"):
+		case hasArg(argv, "-m") && hasArg(argv, "venv"), hasArg(argv, "import venv, ensurepip"):
 			return "", nil
 		case isPiperExe(argv[0]):
 			wav := argv[len(argv)-1]
@@ -373,5 +373,140 @@ func TestVoiceInstalledAndRemoveVoice(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(in.dataDir, "piper")); !os.IsNotExist(err) {
 		t.Fatal("<data>/piper remains after RemoveVoice")
+	}
+}
+
+// Debian and Ubuntu split venv's pip half into its own package. Nothing is
+// created or downloaded for a Python without it, and the error names the
+// package; another candidate that is complete is used instead.
+func TestFindPythonNeedsVenv(t *testing.T) {
+	in, voice, _ := newFakeTTSInstaller(t, []byte("wheel"), []byte("onnx"), []byte("{}"), sha256Of([]byte("wheel")))
+	pythonComplete := false
+	in.run = func(_ context.Context, argv []string, _ string) (string, error) {
+		switch {
+		case argv[len(argv)-1] == "--version":
+			return "Python 3.12.3\n", nil
+		case hasArg(argv, "import venv, ensurepip"):
+			if argv[0] == "python" && pythonComplete {
+				return "", nil
+			}
+			return "", errors.New("exit status 1: ModuleNotFoundError: No module named 'ensurepip'")
+		}
+		t.Errorf("ran %v without a usable Python", argv)
+		return "", errors.New("unexpected")
+	}
+	err := in.InstallVoice(t.Context(), voice, nil)
+	if err == nil || !strings.Contains(err.Error(), "python3.12-venv") {
+		t.Fatalf("err = %v, want the package named", err)
+	}
+	if _, err := os.Stat(filepath.Join(in.dataDir, "piper")); !os.IsNotExist(err) {
+		t.Fatal("an environment was started")
+	}
+	pythonComplete = true
+	if argv, err := in.findPython(t.Context()); err != nil || argv[0] != "python" {
+		t.Fatalf("chose %v, %v; want the complete one", argv, err)
+	}
+}
+
+// plantPiper writes the managed piper executable.
+func plantPiper(t *testing.T, in *Installer, script string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script engines")
+	}
+	exe := piperExecutable(piperVenvDir(in.dataDir))
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
+// The file is there in every case; only the one that starts is an engine.
+func TestPiperEngineStarts(t *testing.T) {
+	in := New(t.TempDir(), "", "")
+	if engine := in.PiperEngine(); engine.Path != "" || engine.Reason != "" {
+		t.Fatalf("nothing installed = %+v", engine)
+	}
+	for script, want := range map[string]string{
+		"#!/bin/sh\nexit 0\n": "",
+		"#!/bin/sh\necho \"ModuleNotFoundError: No module named 'onnxruntime'\" >&2\nexit 1\n": "ModuleNotFoundError: No module named 'onnxruntime'",
+		"#!/gone/venv/bin/python\n": "needs /gone/venv/bin/python, which is no longer there",
+	} {
+		plantPiper(t, in, script)
+		if engine := in.PiperEngine(); engine.Reason != want || engine.Usable() != (want == "") || !in.PiperInstalled() {
+			t.Errorf("%q = %+v, want reason %q", script, engine, want)
+		}
+	}
+}
+
+// A broken environment is rebuilt from nothing, and a failure on the way
+// leaves none, so the next install starts clean.
+func TestInstallVoiceReplacesABrokenEnvironment(t *testing.T) {
+	wheel := []byte("wheel")
+	in, voice, _ := newFakeTTSInstaller(t, wheel, []byte("onnx"), []byte("{}"), sha256Of(wheel))
+	plantPiper(t, in, "#!/gone/python\n")
+	stale := filepath.Join(piperVenvDir(in.dataDir), "stale")
+	if err := os.WriteFile(stale, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	works := in.run
+	in.run = func(ctx context.Context, argv []string, stdin string) (string, error) {
+		// pip has put piper there by now; its runtime does not install.
+		if hasArg(argv, "--only-binary=:all:") {
+			plantPiper(t, in, "#!/bin/sh\nexit 1\n")
+			return "", errors.New("no matching distribution found for onnxruntime")
+		}
+		return works(ctx, argv, stdin)
+	}
+	if err := in.InstallVoice(t.Context(), voice, nil); err == nil || !strings.Contains(err.Error(), "onnxruntime") {
+		t.Fatalf("err = %v", err)
+	}
+	if in.PiperInstalled() {
+		t.Fatal("half an environment was left behind")
+	}
+	in.run = works
+	if err := in.InstallVoice(t.Context(), voice, nil); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) || !in.PiperEngine().Usable() {
+		t.Fatalf("after the repair: stale %v, engine %+v", err, in.PiperEngine())
+	}
+}
+
+// Updating an engine that works never takes it away when the update fails.
+func TestFailedUpdateKeepsAWorkingPiper(t *testing.T) {
+	in, voice, _ := newFakeTTSInstaller(t, []byte("wheel"), []byte("onnx"), []byte("{}"), strings.Repeat("0", 64))
+	plantPiper(t, in, "#!/bin/sh\nexit 0\n")
+	if err := in.InstallVoice(t.Context(), voice, nil); err == nil {
+		t.Fatal("a wrong wheel was accepted")
+	}
+	if !in.PiperEngine().Usable() {
+		t.Fatal("the working engine was removed")
+	}
+}
+
+// A synthesis that fails drops the remembered pass, so readiness tells the
+// truth right after it.
+func TestFailedSynthesisIsCheckedAgain(t *testing.T) {
+	in := New(t.TempDir(), "", "")
+	voice := dservice.OfflineTTSVoices()[0]
+	voiceFiles(t, in.dataDir, voice.ID)
+	marker := filepath.Join(t.TempDir(), "gone")
+	plantPiper(t, in, "#!/bin/sh\n[ -f '"+marker+"' ] && { echo 'onnxruntime does not load' >&2; exit 1; }\nexit 0\n")
+	if !in.PiperEngine().Usable() {
+		t.Fatal("the engine starts")
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := NewTTSSynthesizer(in.dataDir).Synthesize(t.Context(), dservice.OfflineSynthesisRequest{Text: "x", VoiceID: voice.ID, OutputPath: filepath.Join(t.TempDir(), "o.wav")})
+	if err == nil {
+		t.Fatal("a broken engine spoke")
+	}
+	if engine := in.PiperEngine(); engine.Usable() || engine.Reason != "onnxruntime does not load" {
+		t.Fatalf("engine = %+v", engine)
 	}
 }

@@ -637,6 +637,7 @@ func TestTranscriptionSkipsCloudWhenRoleUnset(t *testing.T) {
 // scriptedOffline answers the offline rung: it records the request and
 // replies with a scripted transcript.
 type scriptedOffline struct {
+	broken    string // why an installed engine cannot run
 	calls     int
 	seen      []service.OfflineTranscriptionRequest
 	text      string
@@ -661,7 +662,7 @@ func (s *scriptedOffline) Identity() string {
 	return s.identity
 }
 
-func (s *scriptedOffline) Available() bool { return s.available }
+func (s *scriptedOffline) Available() (bool, string) { return s.available, s.broken }
 
 // With no cloud role set, the offline engine is the rung — and it needs
 // no send consent, because nothing leaves the machine.

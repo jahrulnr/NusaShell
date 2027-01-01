@@ -5,32 +5,25 @@ package browser
 import (
 	"bytes"
 	"context"
-	"debug/elf"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // startCheckTimeout bounds `<path> --version`. A browser that has not
 // answered in ten seconds proves nothing either way, so the timeout counts
 // the program as startable rather than failing a slow cold start.
 var startCheckTimeout = 10 * time.Second
-
-// startCheckTimeout is also the deadline for ldd, which answers at once when
-// it answers at all.
-const libraryCheckTimeout = 10 * time.Second
 
 // glibcLoaderPath is the ELF interpreter the Chrome for Testing Linux build
 // asks the kernel for. A host without it (Alpine and its musl loader, for
@@ -76,7 +69,7 @@ var startChecks = struct {
 func startable(path string) (string, bool) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return "it cannot be read: " + oneLine(err.Error()), false
+		return "it cannot be read: " + system.OneLine(err.Error()), false
 	}
 	key := startKey{path: path, mtime: st.ModTime().UnixNano(), size: st.Size()}
 	startChecks.mu.Lock()
@@ -111,115 +104,7 @@ func checkStart(path string) (string, bool) {
 	if err == nil {
 		return "", true
 	}
-	if _, ok := errors.AsType[*exec.ExitError](err); !ok {
-		// It never ran: the kernel or exec refused it. A missing ELF
-		// interpreter is the glibc archive on a musl host; exec format
-		// error is a binary built for another machine.
-		if isMissingInterpreter(err, path) {
-			return "needs " + libcName(elfInterpreter(path)) + ", which this system does not have", false
-		}
-		if line := lastLine(out.String()); line != "" {
-			return line, false
-		}
-		return startCause(err), false
-	}
-	// It ran and exited non-zero. The loader names missing libraries, the
-	// ldd list has all of them; anything else the program said on its way
-	// out is the reason.
-	if missing := missingLibraries(path); len(missing) > 0 {
-		return "missing system libraries: " + strings.Join(missing, ", "), false
-	}
-	if name, ok := loaderMissingName(out.String()); ok {
-		return "missing system libraries: " + name, false
-	}
-	if line := lastLine(out.String()); line != "" {
-		return line, false
-	}
-	return startCause(err), false
-}
-
-// isMissingInterpreter reports an exec that failed because the ELF
-// interpreter the binary names is not on this machine.
-func isMissingInterpreter(err error, path string) bool {
-	if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, fs.ErrNotExist) {
-		return false
-	}
-	interp := elfInterpreter(path)
-	if interp == "" {
-		return false
-	}
-	_, serr := os.Stat(interp)
-	return errors.Is(serr, fs.ErrNotExist)
-}
-
-// elfInterpreter reads the ELF interpreter (the dynamic loader) a binary
-// asks the kernel for; "" when it names none or is not an ELF.
-func elfInterpreter(path string) string {
-	f, err := elf.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	for _, p := range f.Progs {
-		if p.Type != elf.PT_INTERP {
-			continue
-		}
-		buf := make([]byte, p.Filesz)
-		if _, err := io.ReadFull(p.Open(), buf); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-			return ""
-		}
-		return strings.TrimRight(string(buf), "\x00")
-	}
-	return ""
-}
-
-// libcName names the C library an ELF interpreter belongs to.
-func libcName(interp string) string {
-	if strings.Contains(filepath.Base(interp), "musl") {
-		return "musl libc"
-	}
-	return "glibc"
-}
-
-// loaderMissingName reads the one library the dynamic loader named in a
-// failed start's output: "…: error while loading shared libraries:
-// libnss3.so: cannot open shared object file: …".
-func loaderMissingName(out string) (string, bool) {
-	const marker = "error while loading shared libraries: "
-	_, after, ok := strings.Cut(out, marker)
-	if !ok {
-		return "", false
-	}
-	rest := after
-	name, _, _ := strings.Cut(rest, ":")
-	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, " \t\n") {
-		return "", false
-	}
-	return name, true
-}
-
-// missingLibraries asks the dynamic loader which shared libraries a
-// binary still needs: every soname ldd reports as not found, in the order
-// it lists them. A host without ldd (or a binary ldd cannot read) answers
-// nothing — the start check's own output then speaks.
-func missingLibraries(path string) []string {
-	ctx, cancel := context.WithTimeout(context.Background(), libraryCheckTimeout)
-	defer cancel()
-	out, _ := exec.CommandContext(ctx, "ldd", path).CombinedOutput()
-	var names []string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.Contains(line, "=> not found") {
-			continue
-		}
-		name, _, _ := strings.Cut(line, " => ")
-		name = strings.TrimSpace(name)
-		if name != "" && !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
-	return names
+	return system.StartFailure(path, err, out.String()), false
 }
 
 // capabilityNames turns sonames into the package-capability names dnf and
@@ -233,36 +118,6 @@ func capabilityNames(sonames []string) []string {
 	return out
 }
 
-// lastLine is the last non-empty line of s, as one plain line.
-func lastLine(s string) string {
-	lines := strings.Split(s, "\n")
-	for _, line := range slices.Backward(lines) {
-		if line := oneLine(line); line != "" {
-			return line
-		}
-	}
-	return ""
-}
-
-// startCause turns an exec error into a plain reason clause: the cause
-// under the fork/exec wrapper, on one line.
-func startCause(err error) string {
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) && pathErr.Err != nil {
-		return oneLine(pathErr.Err.Error())
-	}
-	return oneLine(err.Error())
-}
-
-// oneLine collapses s to a single trimmed line of at most 200 characters.
-func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > 200 {
-		return string(r[:199]) + "…"
-	}
-	return s
-}
-
 // ensureSharedLibraries installs the system libraries the downloaded
 // Chrome still needs, by the capability names dnf and zypper resolve
 // (libnss3.so()(64bit)), so no package list is kept here. It repeats while
@@ -274,7 +129,7 @@ func ensureSharedLibraries(ctx context.Context, path string, log io.Writer) erro
 	tried := map[string]bool{}
 	elevated := hostElevated(lookPath)
 	for range 8 {
-		missing := missingLibraries(path)
+		missing := system.MissingLibraries(path)
 		if len(missing) == 0 {
 			return nil
 		}
@@ -327,7 +182,7 @@ func ensureSharedLibraries(ctx context.Context, path string, log io.Writer) erro
 			return fmt.Errorf("installing the missing system libraries: %w", err)
 		}
 	}
-	if missing := missingLibraries(path); len(missing) > 0 {
+	if missing := system.MissingLibraries(path); len(missing) > 0 {
 		return fmt.Errorf("the browser still needs system libraries after installing them: %s", strings.Join(missing, ", "))
 	}
 	return nil

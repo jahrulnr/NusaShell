@@ -5,11 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
@@ -36,6 +38,7 @@ func fakeWhisper(t *testing.T, transcript string) string {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "whisper-cli")
 	script := `#!/bin/sh
+if [ "$1" = "--help" ]; then exit 0; fi
 echo "$@" > "$WFAKE_ARGS"
 if [ -n "$WFAKE_SLEEP" ]; then exec /usr/bin/sleep "$WFAKE_SLEEP"; fi
 if [ -n "$WFAKE_EXIT" ]; then echo "fake failure" >&2; exit "$WFAKE_EXIT"; fi
@@ -86,7 +89,7 @@ func TestLocateBinaryFindsALoginOnlyEngine(t *testing.T) {
 	old := lookPath
 	lookPath = system.LookPath
 	t.Cleanup(func() { lookPath = old })
-	got, err := locateBinary("whisper-cli")
+	got, err := New("", "").locateBinary("whisper-cli")
 	if err != nil || got != path {
 		t.Fatalf("locateBinary() = %q, %v; want %q", got, err, path)
 	}
@@ -215,8 +218,8 @@ func TestTranscribeTimeout(t *testing.T) {
 func TestTranscribeMissingEngine(t *testing.T) {
 	quietEnv(t)
 	e := New("", modelDirWith(t))
-	if e.Available() {
-		t.Fatal("Available with no engine anywhere")
+	if ok, reason := e.Available("ggml-test"); ok || reason != "" {
+		t.Fatalf("no engine anywhere: %v %q", ok, reason)
 	}
 	_, err := e.TranscribeOffline(context.Background(), dservice.OfflineTranscriptionRequest{
 		Audio: dservice.Media{Data: wavFixture(t)},
@@ -232,8 +235,8 @@ func TestTranscribeMissingModel(t *testing.T) {
 	bin := fakeWhisper(t, "x")
 	dir := t.TempDir() // no ggml-*.bin
 	e := New(bin, dir)
-	if e.Available() {
-		t.Fatal("Available with no model")
+	if ok, reason := e.Available("ggml-test"); ok || reason != "" {
+		t.Fatalf("no model: %v %q", ok, reason)
 	}
 	_, err := e.TranscribeOffline(context.Background(), dservice.OfflineTranscriptionRequest{
 		Audio: dservice.Media{Data: wavFixture(t)},
@@ -256,5 +259,55 @@ func TestTranscribeCLIErrorSurfacesStderr(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "fake failure") {
 		t.Fatalf("err = %v, want stderr text", err)
+	}
+}
+
+// A file at the engine's path is not an engine. What the host lacks is the
+// reason, and a real run that fails for the same cause says so too.
+func TestEngineThatCannotStartIsNotAvailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script engines")
+	}
+	write := func(body string, mode os.FileMode) string {
+		bin := filepath.Join(t.TempDir(), "whisper-cli")
+		if err := os.WriteFile(bin, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		return bin
+	}
+	for name, tc := range map[string]struct{ bin, want string }{
+		"missing library":      {write("#!/bin/sh\necho 'whisper-cli: error while loading shared libraries: libgomp.so.1: cannot open shared object file: No such file or directory' >&2\nexit 127\n", 0o755), "missing system libraries: libgomp.so.1"},
+		"macOS library":        {write("#!/bin/sh\nprintf 'dyld[7]: Library not loaded: @rpath/libwhisper.1.dylib\\n  Referenced from: <X> /x/whisper-cli\\n  Reason: tried: no such file\\n' >&2\nkill -ABRT $$\n", 0o755), "a library it needs did not load: @rpath/libwhisper.1.dylib"},
+		"not executable":       {write("#!/bin/sh\nexit 0\n", 0o644), "permission denied"},
+		"another architecture": {write("\x7fELF not for this machine", 0o755), "exec format error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			quietEnv(t)
+			e := New(tc.bin, modelDirWith(t))
+			if got := e.Engine(); got.Usable() || got.Path != tc.bin || got.Reason != tc.want {
+				t.Fatalf("engine = %+v, want reason %q", got, tc.want)
+			}
+			if ok, reason := e.Available("ggml-test"); ok || reason != tc.want {
+				t.Fatalf("available = %v %q", ok, reason)
+			}
+			_, err := e.TranscribeOffline(t.Context(), dservice.OfflineTranscriptionRequest{
+				Audio: dservice.Media{Data: wavFixture(t)}, Model: "ggml-test",
+			})
+			if err == nil || !strings.Contains(err.Error(), "cannot start: "+tc.want) {
+				t.Fatalf("transcribe err = %v", err)
+			}
+		})
+	}
+}
+
+// Readiness is about the model a call would use, not about any model.
+func TestAvailableAsksForTheSelectedModel(t *testing.T) {
+	quietEnv(t)
+	e := New(fakeWhisper(t, "x"), modelDirWith(t))
+	if ok, _ := e.Available("ggml-test"); !ok {
+		t.Fatal("engine and selected model are there")
+	}
+	if ok, _ := e.Available("ggml-other"); ok {
+		t.Fatal("the selected model is not installed")
 	}
 }

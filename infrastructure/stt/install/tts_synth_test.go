@@ -142,26 +142,3 @@ func TestTTSSynthesizerSynthesizeFailures(t *testing.T) {
 		}
 	})
 }
-
-func TestTTSSynthesizerAvailable(t *testing.T) {
-	dir := t.TempDir()
-	voice := dservice.OfflineTTSVoices()[0]
-	s := NewTTSSynthesizer(dir)
-	if s.Available() {
-		t.Fatal("available with nothing installed")
-	}
-	voiceFiles(t, dir, voice.ID)
-	if s.Available() {
-		t.Fatal("available with voices but no engine")
-	}
-	exe := piperExecutable(piperVenvDir(dir))
-	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !s.Available() {
-		t.Fatal("engine and voice on disk but not available")
-	}
-}

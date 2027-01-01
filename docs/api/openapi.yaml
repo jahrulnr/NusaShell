@@ -11126,12 +11126,21 @@ components:
           description: "The licence a consent screen names; null when the voice needs no consent."
     OfflineSTTStatus:
       type: object
-      required: [supported, engineInstalled, models, selectedModel, language, ready, installing]
+      required: [supported, engineInstalled, engineUsable, enginePath, engineReason, models, selectedModel, language, ready, installing]
       properties:
         supported:
           type: boolean
-          description: "False on a platform the catalog has no engine asset for."
-        engineInstalled: { type: boolean, description: "The managed whisper.cpp binary verifies on disk." }
+          description: "False on a platform the catalog has no engine asset for. An engine the owner installed can still be usable there, and then only models are installed."
+        engineInstalled: { type: boolean, description: "The managed whisper.cpp files are on disk. It does not say they run." }
+        engineUsable:
+          type: boolean
+          description: "The engine a transcription would run was found and started when it was last checked."
+        enginePath:
+          type: string
+          description: "That engine - `WHISPER_BIN`, the managed copy, or `whisper-cli` on PATH, in that order - or empty when none was found."
+        engineReason:
+          type: string
+          description: "Why the engine at `enginePath` cannot start, as one plain clause; empty when it starts or none was found."
         models:
           type: array
           items: { $ref: "#/components/schemas/OfflineModelStatus" }
@@ -11143,14 +11152,16 @@ components:
           description: "The `media.stt_offline_language` hint; `auto` detects per clip."
         ready:
           type: boolean
-          description: "Engine installed and the selected model installed — speech to text runs offline when no cloud transcription model is assigned."
+          description: "`engineUsable` and the selected model installed — speech to text runs offline when no cloud transcription model is assigned."
         installing: { type: boolean, description: "An STT install is running." }
     OfflineTTSStatus:
       type: object
-      required: [supported, engineInstalled, pythonFound, pythonVersion, voices, selectedVoice, ready, installing]
+      required: [supported, engineInstalled, engineUsable, engineReason, pythonFound, pythonVersion, voices, selectedVoice, ready, installing]
       properties:
         supported: { type: boolean }
-        engineInstalled: { type: boolean, description: "The managed piper venv's executable is present." }
+        engineInstalled: { type: boolean, description: "The managed piper venv's executable is present. It does not say piper runs." }
+        engineUsable: { type: boolean, description: "The managed piper started when it was last checked." }
+        engineReason: { type: string, description: "Why the managed piper cannot start, as one plain clause; empty when it starts or is not installed." }
         pythonFound:
           type: boolean
           description: "An interpreter answered `--version` — supported or not."
@@ -11165,7 +11176,7 @@ components:
           description: "The catalog id `media.tts_offline_voice` names, or empty."
         ready:
           type: boolean
-          description: "Engine installed and the selected voice installed — text to speech runs offline when no cloud speech model is assigned."
+          description: "`engineUsable` and the selected voice installed — text to speech runs offline when no cloud speech model is assigned."
         installing: { type: boolean, description: "A TTS install is running." }
 
     ComputerLicence:

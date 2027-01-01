@@ -41,8 +41,8 @@ func TestTranscriberProbesFillRequest(t *testing.T) {
 		func() string { return "ggml-small" },
 		func() string { return "id" })
 
-	if !tr.Available() {
-		t.Fatal("Available false with engine + model on disk")
+	if ok, reason := tr.Available(); !ok {
+		t.Fatalf("not available with engine + model on disk: %q", reason)
 	}
 	if id := tr.Identity(); id != "offline/whisper/ggml-small/id" {
 		t.Fatalf("Identity = %q", id)

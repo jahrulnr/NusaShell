@@ -79,8 +79,13 @@ type OfflineVoiceStatus struct {
 
 // OfflineSTTStatus is the speech-to-text half of the offline surface.
 type OfflineSTTStatus struct {
-	Supported       bool
+	// Supported says the one-click install has an engine for this platform.
+	// An engine the owner put there still counts where it is false.
+	Supported bool
+	// EngineInstalled says the managed engine's files are on disk, not that
+	// they run; Engine is what a call would run and whether it starts.
 	EngineInstalled bool
+	Engine          dservice.OfflineEngine
 	Models          []OfflineModelStatus
 	SelectedModel   string
 	Language        string
@@ -90,8 +95,11 @@ type OfflineSTTStatus struct {
 
 // OfflineTTSStatus is the text-to-speech half of the offline surface.
 type OfflineTTSStatus struct {
-	Supported       bool
+	Supported bool
+	// EngineInstalled says the managed engine's files are on disk, not that
+	// they run; Engine says whether it starts.
 	EngineInstalled bool
+	Engine          dservice.OfflineEngine
 	PythonFound     bool
 	PythonVersion   string
 	Voices          []OfflineVoiceStatus
@@ -203,10 +211,9 @@ func (o *Offline) Status(ctx context.Context) (OfflineStatus, error) {
 	out.TTS.SelectedVoice = settings.Voice
 
 	installed := map[string]bool{}
-	engineResolvable := false
 	if o.installer != nil {
 		out.STT.EngineInstalled = o.installer.EngineInstalled()
-		engineResolvable = o.installer.EngineResolvable()
+		out.STT.Engine = o.installer.Engine()
 		for _, m := range dservice.OfflineSTTModels {
 			ok := o.installer.ModelInstalled(m.ID)
 			installed[m.ID] = ok
@@ -215,6 +222,7 @@ func (o *Offline) Status(ctx context.Context) (OfflineStatus, error) {
 			})
 		}
 		out.TTS.EngineInstalled = o.installer.PiperInstalled()
+		out.TTS.Engine = o.installer.PiperEngine()
 		out.TTS.PythonVersion, out.TTS.PythonFound = o.installer.DetectPython(ctx)
 		for _, v := range dservice.OfflineTTSVoices() {
 			ok := o.installer.VoiceInstalled(v)
@@ -228,8 +236,8 @@ func (o *Offline) Status(ctx context.Context) (OfflineStatus, error) {
 			})
 		}
 	}
-	out.STT.Ready = dservice.OfflineSTTReady(engineResolvable, selected, installed)
-	out.TTS.Ready = o.ttsReady(out.TTS.SelectedVoice)
+	out.STT.Ready = dservice.OfflineSTTReady(out.STT.Engine, selected, installed)
+	out.TTS.Ready, _ = o.ttsReady(out.TTS.SelectedVoice)
 
 	o.mu.Lock()
 	out.STT.Installing = o.active && o.kind == "stt"
@@ -249,7 +257,7 @@ func (o *Offline) InstallSTT(ctx context.Context, modelID string) error {
 	if !ok {
 		return apperror.New(400, "unknown offline speech model "+modelID, nil)
 	}
-	if !dservice.OfflineSTTSupported(runtime.GOOS, runtime.GOARCH) {
+	if !dservice.OfflineSTTInstallable(runtime.GOOS, runtime.GOARCH, o.installer.Engine()) {
 		return apperror.New(400, "offline speech-to-text is not available on this platform", nil)
 	}
 	if !o.begin("stt") {
@@ -437,24 +445,29 @@ func (o *Offline) RemoveTTS() error {
 }
 
 // ttsReady is the single definition of tts.ready — the rule Status
-// reports and SpeakReady asks: the managed piper engine is installed,
-// the named voice is selected, and that voice's files verify on disk.
-// selected is the media.tts_offline_voice value; an empty or unknown id
-// is never ready.
-func (o *Offline) ttsReady(selected string) bool {
+// reports and SpeakReady asks: the named voice is selected, that voice's
+// files are on disk, and the managed piper engine starts. selected is the
+// media.tts_offline_voice value; an empty or unknown id is never ready.
+// reason is set only when the engine is there and cannot run.
+func (o *Offline) ttsReady(selected string) (ok bool, reason string) {
 	if o.installer == nil {
-		return false
+		return false, ""
 	}
 	voice, ok := dservice.OfflineTTSVoiceByID(selected)
-	return ok && o.installer.PiperInstalled() && o.installer.VoiceInstalled(voice)
+	if !ok || !o.installer.VoiceInstalled(voice) {
+		return false, ""
+	}
+	engine := o.installer.PiperEngine()
+	return engine.Usable(), engine.Reason
 }
 
 // SpeakReady reports whether the offline voice can serve a speak call
 // now — the same readiness SpeakOffline checks before synthesizing, so
-// the speech-source rule can pick it without a trial call.
-func (o *Offline) SpeakReady() bool {
+// the speech-source rule can pick it without a trial call. reason is set
+// only when the selected voice is installed and its engine cannot run.
+func (o *Offline) SpeakReady() (ok bool, reason string) {
 	if o.installer == nil || o.synthesizer == nil {
-		return false
+		return false, ""
 	}
 	selected := o.VoiceID()
 	return o.ttsReady(selected)
@@ -480,7 +493,10 @@ func (o *Offline) SpeakOffline(ctx context.Context, req dservice.SpeechRequest) 
 		return dservice.Media{}, errOfflineNotReady
 	}
 	selected := o.VoiceID()
-	if !o.ttsReady(selected) {
+	if ok, reason := o.ttsReady(selected); !ok {
+		if reason != "" {
+			return dservice.Media{}, fmt.Errorf("%w: %s", errOfflineNotReady, reason)
+		}
 		return dservice.Media{}, errOfflineNotReady
 	}
 	if req.Voice != "" && req.Voice != selected {

@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/download"
@@ -73,8 +74,13 @@ func execCommand(ctx context.Context, argv []string, stdinText string) (string, 
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		if s := strings.TrimSpace(stderr.String()); s != "" {
-			return stdout.String(), fmt.Errorf("%w: %s", err, s)
+		// venv explains a missing system package on standard output.
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
+		if detail != "" {
+			return stdout.String(), fmt.Errorf("%w: %s", err, detail)
 		}
 		return stdout.String(), err
 	}
@@ -126,14 +132,33 @@ func (in *Installer) InstallVoice(ctx context.Context, voice dservice.OfflineVoi
 // installPiperEngine creates <data>/piper/venv with a supported
 // interpreter, installs the pinned wheel --no-deps after verifying it,
 // then lets pip resolve the runtime dependencies as binary wheels.
-func (in *Installer) installPiperEngine(ctx context.Context, wheel dservice.OfflinePiperWheel, report func(dservice.OfflineInstallProgress)) error {
+func (in *Installer) installPiperEngine(ctx context.Context, wheel dservice.OfflinePiperWheel, report func(dservice.OfflineInstallProgress)) (retErr error) {
 	reportProgress(report, dservice.OfflinePhaseEngine, 0, 0, "Looking for Python "+dservice.PiperPythonMin+" to "+dservice.PiperPythonMax)
 	pythonArgv, err := in.findPython(ctx)
 	if err != nil {
 		return err
 	}
 
+	// An environment that cannot run piper is rebuilt from nothing: its
+	// Python may be gone, and venv keeps what it finds. One that fails
+	// halfway is removed for the same reason, so what is on disk afterwards
+	// is a piper that starts or none at all, and a retry begins clean. One
+	// that works is updated in place.
 	venvDir := piperVenvDir(in.dataDir)
+	if !in.PiperEngine().Usable() {
+		if err := os.RemoveAll(venvDir); err != nil {
+			return fmt.Errorf("tts install: replace the old environment: %w", err)
+		}
+	}
+	defer func() {
+		if retErr == nil {
+			return
+		}
+		piperStart.Forget(piperExecutable(venvDir))
+		if !in.PiperEngine().Usable() {
+			retErr = errors.Join(retErr, os.RemoveAll(venvDir))
+		}
+	}()
 	reportProgress(report, dservice.OfflinePhaseEngine, 0, 0, "Creating Python environment")
 	if _, err := in.run(ctx, append(append([]string{}, pythonArgv...), "-m", "venv", venvDir), ""); err != nil {
 		return fmt.Errorf("tts install: venv: %w", err)
@@ -217,13 +242,30 @@ func (in *Installer) DetectPython(ctx context.Context) (version string, found bo
 }
 
 // findPython discovers the first interpreter in the contract order whose
-// --version reports a release inside [PiperPythonMin, PiperPythonMax].
+// --version reports a release inside [PiperPythonMin, PiperPythonMax] and
+// that can build the environment: Debian and Ubuntu ship venv's pip half as a
+// package of its own, and without it the install would fail halfway.
 func (in *Installer) findPython(ctx context.Context) ([]string, error) {
 	probes := in.discoverPython(ctx)
+	var incomplete *pythonProbe
 	for _, p := range probes {
-		if dservice.PiperPythonSupported(p.version) {
-			return p.argv, nil
+		if !dservice.PiperPythonSupported(p.version) {
+			continue
 		}
+		if _, err := in.run(ctx, append(append([]string{}, p.argv...), "-c", "import venv, ensurepip"), ""); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if incomplete == nil {
+				incomplete = &p
+			}
+			continue
+		}
+		return p.argv, nil
+	}
+	if incomplete != nil {
+		minor := strings.Join(strings.SplitN(incomplete.version, ".", 3)[:2], ".")
+		return nil, fmt.Errorf("Offline voice found Python %s, but it cannot create an environment because its venv or pip module is missing. On Debian or Ubuntu, install python%s-venv, then try again.", incomplete.version, minor)
 	}
 	if len(probes) == 0 {
 		return nil, fmt.Errorf("Offline voice needs Python %s to %s, which was not found. Install one and try again.", dservice.PiperPythonMin, dservice.PiperPythonMax)
@@ -356,6 +398,21 @@ func (in *Installer) VoiceInstalled(voice dservice.OfflineVoice) bool {
 	return voiceFilesExist(ttsModelsDir(in.dataDir), voice.ID)
 }
 
+// piperStart asks piper for its help, which imports the speech runtime and
+// reads no voice: a moved environment, a Python that is gone, and a runtime
+// library that does not load all fail here. The installer and the
+// synthesizer share it.
+var piperStart = &system.StartCheck{Args: []string{"--help"}, Timeout: 60 * time.Second}
+
+// PiperEngine is the managed piper and whether it starts.
+func (in *Installer) PiperEngine() dservice.OfflineEngine {
+	if !in.PiperInstalled() {
+		return dservice.OfflineEngine{}
+	}
+	path := piperExecutable(piperVenvDir(in.dataDir))
+	return dservice.OfflineEngine{Path: path, Reason: piperStart.Reason(path)}
+}
+
 // PiperInstalled reports whether the managed venv's piper executable is
 // on disk in the install location.
 func (in *Installer) PiperInstalled() bool {
@@ -383,8 +440,7 @@ func (in *Installer) RemoveVoice(_ dservice.OfflineVoice) error {
 func ttsModelsDir(dataDir string) string { return filepath.Join(dataDir, "models", "tts") }
 
 // voiceFilesExist reports whether <dir>/<id>.onnx and <id>.onnx.json are
-// both on disk — the installed check VoiceInstalled and the synthesizer's
-// Available share.
+// both on disk — the installed check VoiceInstalled and Synthesize share.
 func voiceFilesExist(dir, id string) bool {
 	for _, suffix := range []string{".onnx", ".onnx.json"} {
 		if _, err := os.Stat(filepath.Join(dir, id+suffix)); err != nil {

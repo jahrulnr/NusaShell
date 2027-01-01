@@ -224,7 +224,10 @@ func (a *App) speakRole(ctx context.Context, req dservice.SpeechRequest) (dservi
 		return dservice.Media{}, "", apperror.New(500, "could not read the model settings", err)
 	}
 	cloudAssigned := roles.Speech.ProviderID != "" && roles.Speech.ModelID != ""
-	offlineReady := a.adapters.Offline != nil && a.adapters.Offline.SpeakReady()
+	offlineReady, offlineBroken := false, ""
+	if a.adapters.Offline != nil {
+		offlineReady, offlineBroken = a.adapters.Offline.SpeakReady()
+	}
 	switch dservice.ResolveSpeechSource(cloudAssigned, offlineReady) {
 	case dservice.SpeechSourceCloud:
 		if a.adapters.Speech == nil {
@@ -247,6 +250,9 @@ func (a *App) speakRole(ctx context.Context, req dservice.SpeechRequest) (dservi
 		}
 		return out, "offline", nil
 	default:
+		if offlineBroken != "" {
+			return dservice.Media{}, "", apperror.New(409, "the offline voice is installed but cannot run: "+offlineBroken+" — repair it in Settings → Models, or pick a cloud model there", nil)
+		}
 		if a.adapters.Speech == nil {
 			return dservice.Media{}, "", apperror.New(501, "speech is not available in this build", nil)
 		}

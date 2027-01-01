@@ -6,6 +6,8 @@ NusaShell generates images, video, speech, and music through studio rooms — se
 
 Offline speech-to-text installs on demand from **Settings → Models → Audio**: pick a Whisper model and press Install. The app downloads whisper.cpp and the model from upstream at install time; nothing is bundled in the repository or in release artifacts. When the cloud transcription role is unset, `read_media`'s audio rung falls back to the installed offline engine.
 
+NusaShell starts the engine before it calls the install done, and **Settings → Models → Audio** says why an installed one cannot run: a missing system library on Linux, or the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) on Windows, which the whisper.cpp release needs and does not include. Press **Reinstall** after fixing the cause; a model that is already there is kept. There is no one-click engine for macOS: install `whisper-cli` yourself (on PATH, or named in `WHISPER_BIN`), and once it starts the same page installs the models for it.
+
 ## Offline speech licences
 
 Every catalog entry was checked against its upstream licence. A component whose licence cannot be confirmed as allowing use and redistribution by the end user is removed from the catalog. One exception is decided by the owner: a voice whose dataset licence is non-commercial may be installed for personal, non-commercial use. The user accepts the voice's licence in the install dialog before the install starts.

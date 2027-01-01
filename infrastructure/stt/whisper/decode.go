@@ -63,7 +63,7 @@ func decodeViaFFmpegInt16(ctx context.Context, data []byte) ([]int16, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, fmt.Errorf("ffmpeg conversion failed: %s", lastLine(msg))
+		return nil, fmt.Errorf("ffmpeg conversion failed: %s", system.LastLine(msg))
 	}
 	if out.Len() == 0 || out.Len()%2 != 0 {
 		return nil, fmt.Errorf("ffmpeg produced invalid PCM (%d bytes)", out.Len())

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
@@ -33,6 +34,15 @@ const (
 	inferTimeout = 45 * time.Minute
 )
 
+// startCheck asks whisper-cli for its help: that loads every library the
+// program links, reads no model, and exits 0. It is shared by every lookup,
+// so the installer, the status, and the per-call source rule agree.
+var startCheck = &system.StartCheck{Args: []string{"--help"}, Timeout: 20 * time.Second}
+
+// StartReason answers "" when the whisper-cli at path starts on this host,
+// else one plain clause saying why it does not.
+func StartReason(path string) string { return startCheck.Reason(path) }
+
 // Engine carries only configuration. Binaries and models are plain
 // files; nothing is loaded at construction time, so wiring can never
 // fail at startup.
@@ -41,6 +51,7 @@ type Engine struct {
 	modelDir string // directory holding the GGML models
 	prompt   string
 	timeout  time.Duration
+	lookPath func(string) (string, error)
 }
 
 // New builds the engine. binaryPath may be empty (resolve via
@@ -55,31 +66,38 @@ func New(binaryPath, modelsDir string) *Engine {
 		modelDir: modelsDir,
 		prompt:   defaultPrompt,
 		timeout:  inferTimeout,
+		lookPath: lookPath,
 	}
 }
 
 // SetPrompt overrides the initial_prompt bias (tests).
 func (e *Engine) SetPrompt(p string) { e.prompt = p }
 
+// SetLookPath replaces the host lookup, so the installer's tests can keep a
+// system-wide whisper-cli out of theirs.
+func (e *Engine) SetLookPath(look func(string) (string, error)) { e.lookPath = look }
+
 // setTimeout overrides the inference bound (tests).
 func (e *Engine) setTimeout(d time.Duration) { e.timeout = d }
 
-// Available reports whether the binary and a model are resolvable right
-// now. Cheap (LookPath/Stat/Glob only — no process is spawned).
-func (e *Engine) Available() bool {
-	return e.UnavailableReason() == ""
+// Engine is the whisper-cli a call would run right now, and why it cannot
+// run when it does not start. A resolved path alone never counts.
+func (e *Engine) Engine() dservice.OfflineEngine {
+	path, err := e.lookupBinary()
+	if err != nil {
+		return dservice.OfflineEngine{}
+	}
+	return dservice.OfflineEngine{Path: path, Reason: StartReason(path)}
 }
 
-// UnavailableReason names the first missing piece so the caller sees an
-// actionable message: engine first, then model.
-func (e *Engine) UnavailableReason() string {
-	if _, err := e.lookupBinary(); err != nil {
-		return err.Error()
+// Available reports whether a call on model ("" = the first installed one)
+// would run now. reason is set only when the engine is there and cannot run.
+func (e *Engine) Available(model string) (ok bool, reason string) {
+	if _, err := resolveModel(e.modelDir, model); err != nil {
+		return false, ""
 	}
-	if _, err := resolveModel(e.modelDir, ""); err != nil {
-		return err.Error()
-	}
-	return ""
+	engine := e.Engine()
+	return engine.Usable(), engine.Reason
 }
 
 // lookupBinary resolves whisper-cli for the current platform with the
@@ -88,20 +106,20 @@ func (e *Engine) UnavailableReason() string {
 // an unset env var or a missing managed copy simply falls through.
 func (e *Engine) lookupBinary() (string, error) {
 	if e.bin != "" {
-		return locateBinary(e.bin)
+		return e.locateBinary(e.bin)
 	}
 	if env := strings.TrimSpace(os.Getenv("WHISPER_BIN")); env != "" {
-		return locateBinary(env)
+		return e.locateBinary(env)
 	}
 	if managed := e.managedBinary(); managed != "" {
 		return managed, nil
 	}
-	return locateBinary("whisper-cli")
+	return e.locateBinary("whisper-cli")
 }
 
 // locateBinary accepts a name resolvable on PATH or an existing path.
-func locateBinary(path string) (string, error) {
-	if resolved, err := lookPath(path); err == nil {
+func (e *Engine) locateBinary(path string) (string, error) {
+	if resolved, err := e.lookPath(path); err == nil {
 		return resolved, nil
 	}
 	if fi, err := os.Stat(path); err == nil && !fi.IsDir() {

@@ -316,13 +316,19 @@ func (r mediaRoute) transcribe(ctx context.Context, path, mediaType string, raw 
 			identity = strings.TrimSpace(id)
 		}
 	}
-	offlineReady := r.media.Offline != nil && r.media.Offline.Available()
+	offlineReady, offlineBroken := false, ""
+	if r.media.Offline != nil {
+		offlineReady, offlineBroken = r.media.Offline.Available()
+	}
 	switch dservice.ResolveSpeechSource(identity != "", offlineReady) {
 	case dservice.SpeechSourceCloud:
 		return r.transcribeCloud(ctx, mediaType, raw, reading, identity)
 	case dservice.SpeechSourceOffline:
 		return r.transcribeOffline(ctx, mediaType, raw)
 	default:
+		if offlineBroken != "" {
+			return dservice.ToolResult{}, errors.New("You cannot read this media: offline speech-to-text is installed but cannot run: " + offlineBroken + " — the owner can repair it in Settings → Models, or pick a cloud model there")
+		}
 		return dservice.ToolResult{}, errors.New("You cannot read this media: no speech-to-text is set — pick a model in Settings → Models (a cloud model, or an installed offline Whisper model)")
 	}
 }
