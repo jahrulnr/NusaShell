@@ -62,6 +62,31 @@ func (w fanoutWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// commandArgs is the command line without what people repeat in front of it via
+// habit: the binary name, or a `go run` source path typed at the built binary.
+// `go run ./cmd/nusashell` itself substitutes a temp binary for argv[0], so the
+// invoked name is matched rather than assumed. Only an existing .go file counts
+// as a source path: a folder may hold a file called like a command, such as
+// "config", or "VERSION" where names ignore case, and the command must win
+// there too. "core" is still stripped for old scripts.
+func commandArgs(argv []string) []string {
+	fileTree := repofiletree.NewLocal()
+	args := argv[1:]
+	for len(args) > 0 {
+		tok := args[0]
+		if tok != admin.CLIName && tok != "core" && tok != filepath.Base(argv[0]) {
+			if filepath.Ext(tok) != ".go" {
+				break
+			}
+			if fi, err := fileTree.Stat(tok); err != nil || fi.IsDir() {
+				break
+			}
+		}
+		args = args[1:]
+	}
+	return args
+}
+
 func main() {
 	configureServerLog(os.Stderr)
 	admin.UseBuildVersion(version)
@@ -69,26 +94,7 @@ func main() {
 	if command, args, ok := managedInvocation(os.Args[1:]); ok {
 		os.Exit(runManaged(command, args))
 	}
-	fileTree := repofiletree.NewLocal()
-	args := os.Args[1:]
-	// People repeat the invocation target via habit — the binary name, or
-	// a `go run` source path typed at the built binary — and `go run
-	// ./cmd/nusashell` itself substitutes a temp binary for argv[0], so the
-	// invoked name is matched rather than assumed. Strip a leading token
-	// while it is the program name or a file that exists on disk; a token
-	// that merely ends in .go is an argument, not noise. "core" is still
-	// stripped for old scripts.
-	for len(args) > 0 {
-		tok := args[0]
-		isFile := false
-		if fi, err := fileTree.Stat(tok); err == nil && !fi.IsDir() {
-			isFile = true
-		}
-		if tok != admin.CLIName && tok != "core" && tok != filepath.Base(os.Args[0]) && !isFile {
-			break
-		}
-		args = args[1:]
-	}
+	args := commandArgs(os.Args)
 	if len(args) > 0 {
 		switch args[0] {
 		case "-h", "--help", "help":
