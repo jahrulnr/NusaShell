@@ -177,7 +177,7 @@ func (app *ConversationApp) textAgent(ctx, parent context.Context, call TextCall
 	if err != nil {
 		err = deadlineError(ctx, parent, call.Task, err)
 	}
-	app.recordAgentCall(ctx, call.ConversationID, target.Agent, res.Model, attempted, call.Task.Purpose(), start, res.Usage, res.CostUSD, err)
+	app.recordAgentCall(ctx, call.ConversationID, target.Agent, attempted, call.Task.Purpose(), start, res, err)
 	if err != nil {
 		// A configured utility agent that cannot serve is a broken role, not
 		// an upstream to retry around: the caller gets a bounded 409 and
@@ -223,14 +223,14 @@ func deadlineError(ctx, parent context.Context, task enum.TextTask, err error) e
 
 // recordAgentCall writes an agent one-shot's telemetry row. Recording never
 // breaks the caller — a failed insert is dropped, and the row rides
-// WithoutCancel so a canceled call still lands. usage and costUSD are what
-// the agent reported for the call; zero and nil when it reported none.
-func (app *ConversationApp) recordAgentCall(ctx context.Context, convID, agentID, reported, attempted string, purpose enum.CallPurpose, start time.Time, usage valueobject.Usage, costUSD *float64, callErr error) {
+// WithoutCancel so a canceled call still lands. res is what the agent
+// reported and what was measured beside it, on a failed call too.
+func (app *ConversationApp) recordAgentCall(ctx context.Context, convID, agentID, attempted string, purpose enum.CallPurpose, start time.Time, res appagent.OneShotResult, callErr error) {
 	deps := app.depsSnapshot()
 	if deps.Calls == nil {
 		return
 	}
-	model := reported
+	model := res.Model
 	if model == "" {
 		model = attempted
 	}
@@ -241,18 +241,15 @@ func (app *ConversationApp) recordAgentCall(ctx context.Context, convID, agentID
 		RuntimeID:      agentID,
 		Model:          model,
 		// An agent call has no provider endpoint to classify.
-		Service:    enum.ServiceUnknown,
-		Purpose:    purpose,
-		Input:      usage.InputTokens(),
-		CacheRead:  usage.CacheReadTokens(),
-		CacheWrite: usage.CacheWriteTokens(),
-		Output:     usage.OutputTokens(),
-		CostUSD:    costUSD,
+		Service: enum.ServiceUnknown,
+		Purpose: purpose,
+		CostUSD: res.CostUSD,
 		// Agent rows keep the catalog estimate: when the agent reports
 		// no cost, a public price list may fill it.
 		EstimateEligible: true,
 		DurationMS:       time.Since(start).Milliseconds(),
 	}
+	row.CountAgentPrompt(res.Usage, res.Telemetry)
 	if callErr != nil {
 		appErr := apperror.As(callErr)
 		row.Failed = true

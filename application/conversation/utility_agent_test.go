@@ -32,6 +32,8 @@ type utilityAgentRuntime struct {
 	prompts   int
 	options   int
 	promptErr error
+	// finished is the report Prompt emits before it returns, failure included.
+	finished *event.TurnEvent
 	// block holds Prompt until its context ends, for the time-limit case.
 	block    bool
 	answer   string
@@ -41,7 +43,7 @@ type utilityAgentRuntime struct {
 	deleted  []string
 }
 
-func (r *utilityAgentRuntime) Prompt(ctx context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
+func (r *utilityAgentRuntime) Prompt(ctx context.Context, p dservice.AgentPrompt, onEvent event.TurnEventHandler, approve dservice.Approver) error {
 	r.mu.Lock()
 	r.prompt = p
 	r.prompts++
@@ -49,6 +51,9 @@ func (r *utilityAgentRuntime) Prompt(ctx context.Context, p dservice.AgentPrompt
 	answer, model, finish, block := r.answer, r.model, r.finish, r.block
 	r.mu.Unlock()
 	p.Conversation.SetAgentSession("sess-utility")
+	if r.finished != nil {
+		onEvent(*r.finished)
+	}
 	if approve != nil {
 		req, rerr := valueobject.NewApprovalRequest("apr_1", "call", "Run", "", enum.ToolActionExecute, []valueobject.ApprovalOption{
 			{ID: "allow", Name: "Allow", Choice: enum.ApprovalAllowOnce},

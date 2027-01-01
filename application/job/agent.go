@@ -973,7 +973,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if fn := servedModelSinkFrom(ctx); fn != nil {
 			fn(served)
 		}
-		generated, estimated := telemetry.GeneratedTokens(usage.OutputTokens())
+		generated, _ := telemetry.GeneratedTokens(usage.OutputTokens())
 		// Telemetry: one row per Prompt attempt, before any retry branch
 		// can continue the loop — a retried attempt is its own row. Recording
 		// never breaks the turn, so a failure is swallowed, and the insert
@@ -1007,29 +1007,14 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				// reports no cost, a public price list may fill it.
 				EstimateEligible: true,
 				DurationMS:       time.Since(promptStart).Milliseconds(),
-				TTFTMS:           telemetry.TTFTMS,
-				ModelMS:          telemetry.ModelMS,
-				Input:            usage.InputTokens(),
-				CacheRead:        usage.CacheReadTokens(),
-				CacheWrite:       usage.CacheWriteTokens(),
-				Output:           usage.OutputTokens(),
-				RawUsage:         rawUsage,
 			}
+			measured := telemetry
+			measured.RawUsage = rawUsage
+			call.CountAgentPrompt(usage, measured)
 			// The model the agent reports it served the turn with names
 			// the row; the picked name stands in when it reported none.
 			if served != "" {
 				call.Model = served
-			}
-			// The count is an estimate only when the agent reported none; the
-			// row says so, so no reader mistakes it for accounting. A report
-			// that covers part of the turn stays, but the whole turn's model
-			// time would make a false speed beside it.
-			if estimated {
-				if call.Output == 0 {
-					call.Output, call.OutputEstimated = generated, true
-				} else {
-					call.ModelMS = 0
-				}
 			}
 			// The agent's own reported cost, summed over the attempt's
 			// finished reports; nil when none carried one.

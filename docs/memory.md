@@ -423,7 +423,7 @@ lines stay either way.
 | Domain | `aggregate.Memory`, `enum` memory types/statuses/scopes, `valueobject.MemoryScope`, `valueobject.MemoryMachine`, port `repository.Memories`, `service.MemoryIndex` / `EmbeddingModelService` |
 | Storage | `repository/memory` — SQLite table `memories` (migration `0009`) with an FTS5 index kept by triggers and an optional float32 embedding per memory; `memory_proposals` (migration `0010`), its target a foreign key that cascades; the `machine` column on both (migration `0077`) |
 | Use case | `application/memory` — save, recall, mark, forget, index, project memory-scope gates, the owner's list/create/update/act/delete, purge, thread/project/SSH-machine hooks; `consolidate.go` reads a sealed segment and decides suggestions |
-| Suggestions | `aggregate.MemoryProposal`, port `repository.MemoryProposals`; the compaction job's `OnCompacted` hook starts a pass beside the turn (`cmd/nusashell/serve.go`), on `ConversationApp.Utility`; prompt `prompt/system/memory-consolidate.md` |
+| Suggestions | `aggregate.MemoryProposal`, port `repository.MemoryProposals`; the compaction job's `OnCompacted` hook starts a pass beside the turn (`cmd/nusashell/serve.go`), as the `memory` task of `ConversationApp.RunText`; prompt `prompt/system/memory-consolidate.md` |
 | Embedding | `application/media.Embed` on the embedding role, adapter `core/embedding`; no role assigned = full text only |
 | Rerank | `application/media.Rerank` on the rerank role, adapter `core/rerank`, gated by `memory.rerank`; a recall's shortlist is reordered only when both are set |
 | Model runtime | hydration tool `tool/memory` + the `memory_*` tools from the built-in MCP catalog |

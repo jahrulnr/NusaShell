@@ -124,6 +124,24 @@ type AgentTurnTelemetry struct {
 	RawUsage RawTokenUsage
 }
 
+// CountAgentPrompt fills an agent row with what one prompt reported and what
+// was measured beside it. The output is an estimate only when the agent
+// reported none, and the row says so, so no reader mistakes it for
+// accounting. A report that covers part of the work stays, but the whole
+// prompt's model time would make a false speed beside it.
+func (c *ModelCall) CountAgentPrompt(usage Usage, t AgentTurnTelemetry) {
+	c.Input, c.CacheRead, c.CacheWrite, c.Output = usage.InputTokens(), usage.CacheReadTokens(), usage.CacheWriteTokens(), usage.OutputTokens()
+	c.RawUsage, c.TTFTMS, c.ModelMS = t.RawUsage, t.TTFTMS, t.ModelMS
+	generated, estimated := t.GeneratedTokens(c.Output)
+	switch {
+	case !estimated:
+	case c.Output == 0:
+		c.Output, c.OutputEstimated = generated, true
+	default:
+		c.ModelMS = 0
+	}
+}
+
 // GeneratedTokens answers how many tokens the turn generated, given the
 // output count the agent reported. The report wins unless it is absent or
 // the turn visibly streamed more than half again as much: some agents report

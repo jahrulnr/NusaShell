@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
@@ -313,5 +315,51 @@ func TestNoOneShotOutsideTheRunner(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An agent's row counts what the agent reported and what was measured
+// beside it, by the same rule as a turn's row: reported tokens stay with
+// their raw counters, an unreported output is a marked estimate, and a
+// failed call keeps the tokens it spent.
+func TestRunTextAgentRowCounts(t *testing.T) {
+	usage, err := valueobject.NewUsage(120, 30, 0, 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawInput := 120
+	full := event.NewAgentFinishedEvent(enum.FinishReasonStop, usage, valueobject.AgentTurnTelemetry{
+		Model: "served-1", TTFTMS: 7, ModelMS: 90, StreamedTokens: 41, RawUsage: valueobject.RawTokenUsage{Input: &rawInput}}, nil)
+	silent := event.NewAgentFinishedEvent(enum.FinishReasonStop, valueobject.Usage{}, valueobject.AgentTurnTelemetry{ModelMS: 90, StreamedTokens: 25}, nil)
+	for _, tc := range []struct {
+		name      string
+		rt        *utilityAgentRuntime
+		in, out   int
+		estimated bool
+		failed    bool
+	}{
+		{name: "reported", rt: &utilityAgentRuntime{finished: &full}, in: 120, out: 40},
+		{name: "not reported", rt: &utilityAgentRuntime{finished: &silent}, out: 25, estimated: true},
+		{name: "failed after spending", rt: &utilityAgentRuntime{finished: &full, promptErr: errUtilityBoom}, in: 120, out: 40, failed: true},
+		{name: "blank answer", rt: &utilityAgentRuntime{finished: &full, answer: "  "}, in: 120, out: 40, failed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, calls, _ := utilityAgentFixture(t, tc.rt)
+			_, err := app.RunText(t.Context(), textCallFor(enum.TextTaskWebSearch, TextTarget{Agent: "util-agent"}))
+			if (err != nil) != tc.failed {
+				t.Fatalf("err = %v, want failed=%v", err, tc.failed)
+			}
+			rows := calls.recorded()
+			if len(rows) != 1 {
+				t.Fatalf("rows = %d, want 1", len(rows))
+			}
+			row := rows[0]
+			if row.Input != tc.in || row.Output != tc.out || row.OutputEstimated != tc.estimated || row.Failed != tc.failed || row.ModelMS != 90 {
+				t.Fatalf("row = %+v, want in %d out %d estimated %v failed %v modelMS 90", row, tc.in, tc.out, tc.estimated, tc.failed)
+			}
+			if tc.in > 0 && (row.CacheRead != 30 || row.TTFTMS != 7 || row.Model != "served-1" || row.RawUsage.Input == nil || *row.RawUsage.Input != 120) {
+				t.Fatalf("row = %+v, want the cache read, first-token time, served model, and raw input", row)
+			}
+		})
 	}
 }

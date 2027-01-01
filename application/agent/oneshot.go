@@ -59,11 +59,16 @@ type OneShotResult struct {
 	// CostUSD is the dollar cost the agent reported, nil when it reports
 	// none.
 	CostUSD *float64
+	// Telemetry is what was measured beside the report: the timings, the
+	// streamed amount, and the raw counters.
+	Telemetry valueobject.AgentTurnTelemetry
 }
 
 // OneShot runs req against agents through runtime and returns the agent's
 // answer. A missing runtime is a 503; a missing agent propagates the
-// store's error; an agent that answers nothing usable is a 502.
+// store's error; an agent that answers nothing usable is a 502. A failed
+// prompt's result still carries the model, usage, and cost the agent
+// reported: the tokens were spent.
 func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRuntime, req OneShotRequest) (OneShotResult, error) {
 	if agents == nil || runtime == nil {
 		return OneShotResult{}, apperror.New(503, "agent runtime unavailable", nil)
@@ -109,6 +114,7 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 	var served string
 	var usage valueobject.Usage
 	var costUSD *float64
+	var telemetry valueobject.AgentTurnTelemetry
 	onEvent := func(ev event.TurnEvent) {
 		if ev.Kind() != enum.TurnEventFinished {
 			return
@@ -118,17 +124,19 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 		}
 		usage = ev.Usage()
 		costUSD = ev.CostUSD()
+		telemetry = ev.AgentTelemetry()
 	}
 	err = runtime.Prompt(ctx, dservice.AgentPrompt{
 		Agent: agent, Conversation: conv, Workspace: req.Workspace, Inputs: []entity.Message{input},
 		Model: req.Model, Options: options, Instructions: req.Instructions,
 	}, onEvent, oneShotApprove)
+	spent := OneShotResult{AgentID: agent.ID(), Model: served, Usage: usage, CostUSD: costUSD, Telemetry: telemetry}
 	if err != nil {
-		return OneShotResult{}, err
+		return spent, err
 	}
 	last := conv.Last()
 	if last == nil || last.Role() != enum.RoleAssistant || strings.TrimSpace(last.Content()) == "" {
-		return OneShotResult{}, apperror.New(502, "the agent gave no answer", nil)
+		return spent, apperror.New(502, "the agent gave no answer", nil)
 	}
 	model := last.Author().ModelID
 	if served != "" {
@@ -154,7 +162,7 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 		text.WriteString(last.Content())
 	}
 	return OneShotResult{AgentID: agent.ID(), Model: model, Text: strings.TrimSpace(text.String()), Finish: last.FinishReason(),
-		Usage: usage, CostUSD: costUSD}, nil
+		Usage: usage, CostUSD: costUSD, Telemetry: telemetry}, nil
 }
 
 // oneShotApprove allows the side-effect-free actions and rejects every
