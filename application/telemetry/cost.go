@@ -113,9 +113,14 @@ func (a *App) estimateCosts(ctx context.Context) {
 
 // estimateModel prices one group: a text model by the token, any other kind
 // by its tokens where the call has them and by the unit its maker bills for
-// the calls that are left.
+// the calls that are left. A search that a text model ran itself is priced
+// by that model's tokens.
 func (a *App) estimateModel(ctx context.Context, m valueobject.UnpricedModel, lists priceLists) error {
-	if !slices.Contains(enum.UnitPurposes, m.Purpose) {
+	rate, listed := valueobject.UnitRate{}, false
+	if lists.unit != nil {
+		rate, listed = lists.unit.Rate(m.Purpose, m.Model)
+	}
+	if !slices.Contains(enum.UnitPurposes, m.Purpose) || (m.Purpose == enum.CallPurposeSearch && !listed) {
 		if lists.text == nil {
 			return nil
 		}
@@ -126,11 +131,7 @@ func (a *App) estimateModel(ctx context.Context, m valueobject.UnpricedModel, li
 		_, err := a.costs.EstimateCost(ctx, m, card, card.InputPerM())
 		return err
 	}
-	if lists.unit == nil {
-		return nil
-	}
-	rate, ok := lists.unit.Rate(m.Purpose, m.Model)
-	if !ok {
+	if !listed {
 		return nil
 	}
 	if rate.Tokens != nil {

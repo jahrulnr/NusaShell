@@ -160,6 +160,7 @@ func postProviderJSON(ctx context.Context, client *http.Client, p service.WebPro
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
 	}
+	service.CallMeterOf(ctx).Sent(len(payload))
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%s request: %w", p.Aggregator, err)

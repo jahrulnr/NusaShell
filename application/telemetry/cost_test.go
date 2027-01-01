@@ -111,6 +111,29 @@ func TestEstimateCostsFromTheUnitList(t *testing.T) {
 	}
 }
 
+// A search service is priced by the search; a text model that searched by
+// itself is priced by its tokens.
+func TestEstimateCostsOfSearches(t *testing.T) {
+	list := valueobject.NewUnitPriceList([]valueobject.UnitPriceEntry{{
+		ID: "tavily/search", Purpose: enum.CallPurposeSearch, Rate: valueobject.UnitRate{Search: 0.008},
+	}})
+	costs := &fakeCosts{unpriced: []valueobject.UnpricedModel{
+		{Runtime: enum.RuntimeHarness, RuntimeID: "tavily", Model: "tavily/search", Purpose: enum.CallPurposeSearch},
+		{Runtime: enum.RuntimeHarness, RuntimeID: "zen", Model: "deepseek-v4.1-flash", Purpose: enum.CallPurposeSearch},
+		{Runtime: enum.RuntimeHarness, RuntimeID: "brave", Model: "brave/search", Purpose: enum.CallPurposeSearch},
+	}}
+	app := testApp(&fakeCalls{}, &fakeConvs{titles: map[string]string{}})
+	app.costs = costs
+	app.lists = priceLists{text: catalogWith(t), unit: &list}
+	app.estimateCosts(t.Context())
+	if len(costs.units) != 1 || costs.units[0] != (valueobject.UnitPrice{Unit: enum.CallUnitSearch, USD: 0.008}) {
+		t.Fatalf("unit estimates = %+v, want Tavily's search price", costs.units)
+	}
+	if len(costs.priced) != 1 || costs.priced[0].RuntimeID != "zen" {
+		t.Fatalf("token estimates = %+v, want only the text model's search", costs.priced)
+	}
+}
+
 // Each list is read on its own: one that fails leaves the other's estimates
 // working, and keeps its earlier copy.
 func TestFetchPricesKeepsWhatArrived(t *testing.T) {

@@ -71,6 +71,14 @@ type openCodeResponsesResponse struct {
 			} `json:"annotations"`
 		} `json:"content"`
 	} `json:"output"`
+	Usage struct {
+		InputTokens  *int `json:"input_tokens"`
+		OutputTokens *int `json:"output_tokens"`
+		TotalTokens  *int `json:"total_tokens"`
+		InputDetails struct {
+			CachedTokens *int `json:"cached_tokens"`
+		} `json:"input_tokens_details"`
+	} `json:"usage"`
 }
 
 // search issues one Responses request carrying the web_search server tool.
@@ -105,6 +113,10 @@ func (c *openCodeClient) search(ctx context.Context, p service.WebProvider, args
 	if err := postProviderJSON(ctx, c.http, p, "/responses", payload, &response, headers); err != nil {
 		return nil, err
 	}
+	service.CallMeterOf(ctx).Add(service.CallUsage{
+		Input: response.Usage.InputTokens, CacheRead: response.Usage.InputDetails.CachedTokens,
+		Output: response.Usage.OutputTokens, Total: response.Usage.TotalTokens,
+	})
 
 	var (
 		searches int

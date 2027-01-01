@@ -548,6 +548,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// adapters, agent turns through the job deps — one store, one row
 	// per model call (migration 0034).
 	calls := repomodelcall.New(db)
+	toolweb.RecordCalls(webTools, calls)
 	textOpts := coretext.Options{
 		Title:          cfg.App.Name,
 		Referer:        cfg.App.Source,

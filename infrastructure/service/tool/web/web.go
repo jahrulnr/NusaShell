@@ -60,7 +60,8 @@ type Tool struct {
 	settings   service.WebSearchConfigurer
 	agents     service.WebAgentSearcher
 	admit      WebAdmitter
-	httpClient *http.Client // injected transport; nil uses the default client
+	httpClient *http.Client     // injected transport; nil uses the default client
+	calls      drepo.ModelCalls // the ledger RecordCalls set; nil records nothing
 
 	// fixed runs a given definition instead of one built from settings —
 	// New's tools, which wrap a definition the caller made.
@@ -208,9 +209,7 @@ func (t *Tool) configured(st service.WebSearchSettings) *compiledTool {
 		return t.compiled
 	}
 	cfg := searcherConfig(st)
-	if t.httpClient != nil {
-		cfg.HTTPClient = t.httpClient
-	}
+	cfg.HTTPClient = t.client(st.Timeout)
 	next := &compiledTool{schema: t.off}
 	for _, def := range searchwire.New(cfg).Tools() {
 		if def.Name != t.name {
@@ -262,7 +261,7 @@ func (t *Tool) run(ctx context.Context, st service.WebSearchSettings, args json.
 		if timeout <= 0 {
 			timeout = LibraryDefaults.Timeout
 		}
-		cfg.HTTPClient = &http.Client{Transport: contactWebTransport, Timeout: timeout}
+		cfg.HTTPClient = &http.Client{Transport: t.recorded(contactWebTransport), Timeout: timeout}
 		cfg.GitHub = searchwire.GitHubConfig{Enabled: new(bool)}
 		for _, def := range searchwire.New(cfg).Tools() {
 			if def.Name == t.name {
@@ -393,7 +392,8 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 			client := t.omniRouteClient()
 			switch t.name {
 			case searchwire.ToolSearch:
-				out, err = client.search(ctx, p, args)
+				// The router picks the service, whatever model the thread runs on.
+				out, err = t.native(ctx, p, string(p.Aggregator)+"/search", func(ctx context.Context) (json.RawMessage, error) { return client.search(ctx, p, args) })
 			case searchwire.ToolFetch:
 				out, err = client.fetch(ctx, p, args)
 			}
@@ -401,7 +401,7 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 		case enum.OpenCode.MatchesEndpoint(p.Endpoint) && t.name == searchwire.ToolSearch && p.Model != "":
 			probeKey := p.Endpoint + "\x00" + p.Model
 			if !t.probeFailed(probeKey) {
-				out, err = t.openCodeClient().search(ctx, p, args)
+				out, err = t.native(ctx, p, p.Model, func(ctx context.Context) (json.RawMessage, error) { return t.openCodeClient().search(ctx, p, args) })
 				backend = openCodeBackend
 				if errors.Is(err, errNoWebSearchCall) {
 					t.markProbeFailed(probeKey)
@@ -412,7 +412,7 @@ func (t *Tool) Execute(ctx context.Context, call entity.ToolCall, _ service.Tool
 				fallbackNote = "provider native search skipped — this model does not execute web_search (learned from a previous call)"
 			}
 		case enum.ChatGPT.MatchesEndpoint(p.Endpoint) && t.name == searchwire.ToolSearch && p.Model != "":
-			out, err = t.chatGPTSearch(ctx, p, args, st)
+			out, err = t.native(ctx, p, p.Model, func(ctx context.Context) (json.RawMessage, error) { return t.chatGPTSearch(ctx, p, args, st) })
 			backend = chatGPTBackend
 			if err != nil {
 				if cerr := ctx.Err(); cerr != nil {

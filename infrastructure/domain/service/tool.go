@@ -210,6 +210,9 @@ type webProviderCtxKey struct{}
 // whose search executes through the provider's own model surface (e.g. the
 // OpenCode Responses web_search server tool).
 type WebProvider struct {
+	// ID and Service name the provider in the telemetry ledger.
+	ID         string
+	Service    enum.ProviderService
 	Aggregator enum.Aggregator
 	Endpoint   string
 	APIKey     string
@@ -222,7 +225,7 @@ type WebProvider struct {
 // WebProviderOf is a provider's web identity with model as the wire model
 // and key the resolved credential the caller obtained for the call.
 func WebProviderOf(prov *aggregate.Provider, model, key, accountID string) WebProvider {
-	return WebProvider{Aggregator: prov.Aggregator(), Endpoint: prov.Endpoint(), APIKey: key, AccountID: accountID, Model: model}
+	return WebProvider{ID: prov.ID(), Service: prov.ServiceKind(), Aggregator: prov.Aggregator(), Endpoint: prov.Endpoint(), APIKey: key, AccountID: accountID, Model: model}
 }
 
 // WithWebProvider binds the turn's provider identity for web tools.
