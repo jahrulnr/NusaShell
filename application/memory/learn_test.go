@@ -8,12 +8,13 @@ import (
 	"testing"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 	"github.com/jahrulnr/nusashell/infrastructure/redact"
 	repolearned "github.com/jahrulnr/nusashell/infrastructure/repository/learned"
 	repomemory "github.com/jahrulnr/nusashell/infrastructure/repository/memory"
@@ -37,15 +38,18 @@ type learnModel struct {
 	learnIn    string
 }
 
-func (m *learnModel) generate(_ context.Context, _, system, user string) (string, error) {
-	if system == prompt.SystemPrompt("memory-learn") {
+func (m *learnModel) generate(_ context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error) {
+	if call.Task != enum.TextTaskMemory {
+		return appconversation.TextAnswer{}, errors.New("memory ran the " + call.Task.String() + " task")
+	}
+	if call.Variant == "learn" {
 		m.calls = append(m.calls, "learn")
-		m.learnIn = user
-		return m.learnReply, m.learnErr
+		m.learnIn = call.User
+		return appconversation.TextAnswer{Text: m.learnReply}, m.learnErr
 	}
 	m.calls = append(m.calls, "short")
-	m.shortIn = user
-	return m.shortReply, m.shortErr
+	m.shortIn = call.User
+	return appconversation.TextAnswer{Text: m.shortReply}, m.shortErr
 }
 
 // learnFixture is a pass-ready app with the learned-lines port wired on

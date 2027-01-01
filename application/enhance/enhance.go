@@ -7,21 +7,18 @@ package appenhance
 import (
 	"context"
 	"strings"
-	"time"
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
-// Text asks the utility model for one plain answer — the seam thread
-// titles and Git's commit message use — *appconversation.ConversationApp
+// Text runs one-shot text tasks — *appconversation.ConversationApp
 // satisfies it.
 type Text interface {
-	Utility(ctx context.Context, convID, system, user string) (string, error)
+	RunText(ctx context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error)
 }
 
 // App is the instruction-rewrite use case.
@@ -34,12 +31,8 @@ func New(text Text) *App {
 	return &App{text: text}
 }
 
-const (
-	// enhanceTimeout bounds one rewrite waiting on the utility model.
-	enhanceTimeout = 2 * time.Minute
-	// enhanceNameRunes bounds the name the model reads as context.
-	enhanceNameRunes = 200
-)
+// enhanceNameRunes bounds the name the model reads as context.
+const enhanceNameRunes = 200
 
 // Enhance answers a rewrite of text for the field kind names. name is what
 // the text belongs to, as context for the model only. projectID names the
@@ -55,10 +48,6 @@ func (a *App) Enhance(ctx context.Context, kind enum.EnhanceKind, text, name, pr
 	if !limit.Fits(text) {
 		return "", apperror.New(400, "the text is longer than this field allows ("+limit.String()+"); shorten it first", nil)
 	}
-	ctx, cancel := context.WithTimeout(ctx, enhanceTimeout)
-	defer cancel()
-	system := prompt.SystemPrompt("enhance-" + kind.String())
-
 	var user strings.Builder
 	if name = strings.Join(strings.Fields(name), " "); name != "" {
 		if r := []rune(name); len(r) > enhanceNameRunes {
@@ -73,10 +62,12 @@ func (a *App) Enhance(ctx context.Context, kind enum.EnhanceKind, text, name, pr
 	} else {
 		ctx = dservice.WithoutProjectContent(ctx)
 	}
-	answer, err := a.text.Utility(ctx, "", system, user.String())
+	// The prompt is the field kind's; the time limit is the task's.
+	res, err := a.text.RunText(ctx, appconversation.TextCall{Task: enum.TextTaskEnhance, Variant: kind.String(), User: user.String()})
 	if err != nil {
 		return "", appconversation.UtilityError(err)
 	}
+	answer := res.Text
 	// A draft that is itself fenced or quoted keeps its marks: the model's
 	// matching marks are content, not wrapping. Anything else unwraps.
 	if appconversation.UnwrapAnswer(text) == text {

@@ -136,8 +136,8 @@ func (f fakePlaces) HostRoots(context.Context, appconversation.Place) ([]string,
 // fakeText is the utility model's one answer.
 type fakeText struct{ answer string }
 
-func (f fakeText) Utility(context.Context, string, string, string) (string, error) {
-	return f.answer, nil
+func (f fakeText) RunText(context.Context, appconversation.TextCall) (appconversation.TextAnswer, error) {
+	return appconversation.TextAnswer{Text: f.answer}, nil
 }
 
 func (f fakeText) UtilityWindow(context.Context) (int, int, error) {

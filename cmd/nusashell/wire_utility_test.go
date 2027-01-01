@@ -75,7 +75,8 @@ func TestUtilityCannotReachTheRoomModel(t *testing.T) {
 		return appconversation.UtilityRole{Provider: c.Models.Utility.Provider, Model: c.Models.Utility.Model}
 	})
 
-	_, err = eng.conversations.Utility(t.Context(), "room", "system", "user")
+	utility := appconversation.TextCall{Task: enum.TextTaskCommitMessage, ConversationID: "room", User: "user"}
+	_, err = eng.conversations.RunText(t.Context(), utility)
 	ae, ok := errors.AsType[apperror.IAppError](err)
 	if !ok || ae.StatusCode() != 409 {
 		t.Fatalf("skill-improvement Generate without models.utility = %v, want the 409", err)
@@ -87,10 +88,11 @@ func TestUtilityCannotReachTheRoomModel(t *testing.T) {
 	// Control: the same seam does reach its provider once assigned, so the
 	// zero above is the refusal, not a dead wire.
 	eng.conversations.UseUtility(func() appconversation.UtilityRole { return appconversation.UtilityRole{Provider: "gw1", Model: "m1"} })
-	got, err := eng.conversations.Utility(t.Context(), "room", "system", "user")
+	answer, err := eng.conversations.RunText(t.Context(), utility)
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := answer.Text
 	if got != "pong" || hits.Load() != 1 {
 		t.Fatalf("assigned utility = %q after %d calls, want pong after 1", got, hits.Load())
 	}

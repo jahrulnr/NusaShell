@@ -5737,7 +5737,7 @@ paths:
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
         - { name: service, in: query, required: false, schema: { type: string, enum: [unknown, openai_api, chatgpt_plan, other] }, description: "The billing service captured at dispatch; narrows the model triple so one provider id + model never merges ChatGPT-plan and OpenAI-API rows. Anything else is 400." }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, hello, commit_message, enhance, memory, agent_search, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] } }
         - { name: conversation, in: query, required: false, schema: { type: string }, description: Only calls made for this room. }
       responses:
         "200":
@@ -5835,7 +5835,7 @@ paths:
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
         - { name: service, in: query, required: false, schema: { type: string, enum: [unknown, openai_api, chatgpt_plan, other] } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, hello, commit_message, enhance, memory, agent_search, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] } }
         - { name: conversation, in: query, required: false, schema: { type: string } }
         - { name: status, in: query, required: false, schema: { type: string, enum: [ok, error] } }
       responses:
@@ -11881,7 +11881,7 @@ components:
         - type: object
           required: [purpose]
           properties:
-            purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] }
+            purpose: { type: string, enum: [turn, compact, keepalive, title, hello, commit_message, enhance, memory, agent_search, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] }
     TelemetryThreadRow:
       allOf:
         - $ref: "#/components/schemas/TelemetryTotals"
@@ -11919,7 +11919,7 @@ components:
         runtimeId: { type: string, description: "Provider id (harness) or agent id (agent)." }
         model: { type: string }
         service: { $ref: "#/components/schemas/ProviderService" }
-        purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] }
+        purpose: { type: string, enum: [turn, compact, keepalive, title, hello, commit_message, enhance, memory, agent_search, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] }
         stream: { type: boolean }
         failed: { type: boolean }
         statusCode: { type: integer }

@@ -16,7 +16,8 @@ import (
 	"sync"
 	"time"
 
-	appagent "github.com/jahrulnr/nusashell/application/agent"
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -86,10 +87,11 @@ type App struct {
 	// search, fetch, and media are the real tools, for Test. They read their
 	// settings from this app, so they arrive after it is built.
 	search, fetch, media dservice.Tool
-	// agents, agentRuntime, and agentWorkspace serve the acp backend. They
-	// bind late because the runtime is composed after the web tools.
+	// agents, text, and agentWorkspace serve the acp backend: the store
+	// lists the choices, the one-shot runner runs the search. They bind late
+	// because the runtime is composed after the web tools.
 	agents         drepo.Agent
-	agentRuntime   dservice.AgentRuntime
+	text           TextRunner
 	agentWorkspace string
 
 	mu       sync.Mutex
@@ -114,11 +116,17 @@ func (a *App) UseTools(search, fetch, media dservice.Tool) {
 	a.search, a.fetch, a.media = search, fetch, media
 }
 
-// UseAgents hands over the agent store and runtime the acp backend searches
-// through, plus the throwaway workspace their sessions open in. Call it once,
-// before serving.
-func (a *App) UseAgents(agents drepo.Agent, runtime dservice.AgentRuntime, workspace string) {
-	a.agents, a.agentRuntime, a.agentWorkspace = agents, runtime, workspace
+// TextRunner runs one-shot text tasks — *appconversation.ConversationApp
+// satisfies it.
+type TextRunner interface {
+	RunText(ctx context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error)
+}
+
+// UseAgents hands over the agent store the acp backend chooses from, the
+// one-shot runner its searches run through, and the throwaway workspace
+// their sessions open in. Call it once, before serving.
+func (a *App) UseAgents(agents drepo.Agent, text TextRunner, workspace string) {
+	a.agents, a.text, a.agentWorkspace = agents, text, workspace
 }
 
 // AgentWebSearch runs one search on the configured agent in a session opened
@@ -133,12 +141,8 @@ func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dser
 	if c.Agent == "" {
 		return dservice.WebAgentAnswer{}, apperror.New(409, "no search agent is chosen — Settings → Web search", nil)
 	}
-	if a.agents == nil || a.agentRuntime == nil {
+	if a.text == nil {
 		return dservice.WebAgentAnswer{}, apperror.New(503, "agent runtime unavailable", nil)
-	}
-	agent, err := a.agents.Load(ctx, c.Agent)
-	if err != nil {
-		return dservice.WebAgentAnswer{}, err
 	}
 	if limit <= 0 {
 		if c.Limit > 0 {
@@ -149,43 +153,19 @@ func (a *App) AgentWebSearch(ctx context.Context, query string, limit int) (dser
 	}
 	limit = min(limit, config.WebSearchLimitMax)
 
-	picks := make(valueobject.ConfigSelections, 0, len(c.AgentOptions)+1)
+	// The owner's session options ride over the agent's defaults. Without a
+	// mode among them the runner pins the most restrictive one the agent
+	// offers; a mode the owner chose is kept.
+	picks := make(valueobject.ConfigSelections, 0, len(c.AgentOptions))
 	for _, opt := range c.AgentOptions {
 		picks = append(picks, valueobject.ConfigSelection{ID: opt.ID, Value: opt.Value})
 	}
-	if _, picked := picks.Value("mode"); !picked {
-		modelID, _ := picks.Value("model")
-		offered, _, _, err := a.agentRuntime.Options(ctx, agent, "", modelID)
-		if err != nil {
-			a.d.Log.Debug("websearch: the agent's session options could not be read; using its configured mode", "agent", agent.ID(), "err", err)
-		} else {
-			for _, opt := range offered {
-				if opt.ID != "mode" {
-					continue
-				}
-				for _, want := range []string{"read-only", "readonly", "ask", "plan"} {
-					matched := ""
-					for _, choice := range opt.Choices {
-						if strings.EqualFold(choice.Value, want) {
-							matched = choice.Value
-							break
-						}
-					}
-					if matched == "" {
-						continue
-					}
-					picks = append(picks, valueobject.ConfigSelection{ID: "mode", Value: matched})
-					break
-				}
-				break
-			}
-		}
-	}
-
 	text := strings.NewReplacer("{{query}}", query, "{{limit}}", strconv.Itoa(limit)).Replace(prompt.UserPrompt("websearch-agent"))
-	res, err := appagent.OneShot(ctx, a.agents, a.agentRuntime, appagent.OneShotRequest{
-		AgentID: agent.ID(), Options: picks, Workspace: a.agentWorkspace,
-		Instructions: prompt.SystemPrompt("websearch-agent"), User: text,
+	// The search serves the turn that called the tool: its row is recorded
+	// against that room.
+	res, err := a.text.RunText(ctx, appconversation.TextCall{
+		Task: enum.TextTaskWebSearch, ConversationID: dservice.ConversationID(ctx), User: text,
+		Target: &appconversation.TextTarget{Agent: c.Agent, AgentOptions: picks, Workspace: a.agentWorkspace},
 	})
 	if err != nil {
 		return dservice.WebAgentAnswer{}, err

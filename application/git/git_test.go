@@ -16,6 +16,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -216,16 +217,21 @@ type fakeText struct {
 	utility func(ctx context.Context, convID, system, user string) (string, error)
 }
 
-func (f *fakeText) Utility(ctx context.Context, convID, system, user string) (string, error) {
+func (f *fakeText) RunText(ctx context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error) {
+	if call.Task != enum.TextTaskCommitMessage || call.Target != nil {
+		return appconversation.TextAnswer{}, fmt.Errorf("git ran the %s task", call.Task)
+	}
+	convID, system, user := call.ConversationID, prompt.SystemPrompt(call.Task.Prompt(call.Variant)), call.User
 	f.mu.Lock()
 	f.calls++
 	f.content, f.declared = dservice.ContentProjects(ctx), dservice.ContentDeclared(ctx)
 	f.convID, f.system, f.user = convID, system, user
 	f.mu.Unlock()
 	if f.utility != nil {
-		return f.utility(ctx, convID, system, user)
+		text, err := f.utility(ctx, convID, system, user)
+		return appconversation.TextAnswer{Text: text}, err
 	}
-	return f.answer, f.err
+	return appconversation.TextAnswer{Text: f.answer}, f.err
 }
 
 func (f *fakeText) UtilityWindow(context.Context) (int, int, error) {
@@ -1316,7 +1322,7 @@ func TestMessage(t *testing.T) {
 		})
 	})
 
-	t.Run("the model call's deadline is the message timeout, not the request's", func(t *testing.T) {
+	t.Run("the model call carries no request deadline; the task's limit applies in the runner", func(t *testing.T) {
 		r := newRig()
 		r.git.stagedOut = "+x\n"
 		r.git.statuses = []dservice.GitStatus{status()}
@@ -1330,11 +1336,16 @@ func TestMessage(t *testing.T) {
 			}
 			return "ok", nil
 		}
-		if _, err := r.app.Message(ctx, thread, folder); err != nil {
+		short, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if _, err := r.app.Message(short, thread, folder); err != nil {
 			t.Fatal(err)
 		}
-		if d := <-deadline; d <= 4*time.Minute {
-			t.Fatalf("model call deadline is %s away, want over 4 minutes", d)
+		if d := <-deadline; d != -1 {
+			t.Fatalf("model call deadline is %s away, want none: the call outlives the request", d)
+		}
+		if limit := enum.TextTaskCommitMessage.Timeout(); limit <= 4*time.Minute {
+			t.Fatalf("commit message task limit = %s, want over 4 minutes", limit)
 		}
 	})
 }

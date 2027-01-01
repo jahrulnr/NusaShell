@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -19,10 +21,10 @@ type fakeModel struct {
 	input string
 }
 
-func (f *fakeModel) generate(_ context.Context, _, _, user string) (string, error) {
+func (f *fakeModel) generate(_ context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error) {
 	f.calls++
-	f.input = user
-	return f.reply, f.err
+	f.input = call.User
+	return appconversation.TextAnswer{Text: f.reply}, f.err
 }
 
 func msg(t *testing.T, role enum.Role, id, text string) entity.Message {

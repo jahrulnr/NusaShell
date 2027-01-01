@@ -278,7 +278,7 @@ func newRoleEnv(t *testing.T) *roleEnv {
 var roleCases = map[string]func(*roleEnv) error{
 	"Utility": func(e *roleEnv) error {
 		e.setRole("utility", "away", "text")
-		_, err := e.eng.conversations.Utility(e.ctx(), e.convID, "sys", "user")
+		_, err := e.eng.conversations.RunText(e.ctx(), appconversation.TextCall{Task: enum.TextTaskCommitMessage, ConversationID: e.convID, User: "user"})
 		return err
 	},
 	"Embedding": func(e *roleEnv) error {
@@ -344,17 +344,19 @@ var roleCases = map[string]func(*roleEnv) error{
 	// picks the provider/model a new room binds at creation (serve.go),
 	// and every bound call passes the same admission. The func resolves
 	// the role the way room creation does, then runs a real model call
-	// for the room — GenerateUsage is the title/git path.
+	// for the room through the one-shot runner with the role's model named.
 	"Threads": func(e *roleEnv) error {
 		e.setRole("threads", "away", "text")
 		r := e.role("Threads")
-		_, _, err := e.eng.conversations.GenerateUsage(e.ctx(), e.convID, r.Provider, r.Model, "sys", "user")
+		_, err := e.eng.conversations.RunText(e.ctx(), appconversation.TextCall{Task: enum.TextTaskHello, ConversationID: e.convID, User: "user",
+			Target: &appconversation.TextTarget{Provider: r.Provider, Model: r.Model}})
 		return err
 	},
 	"Chat": func(e *roleEnv) error {
 		e.setRole("chat", "away", "text")
 		r := e.role("Chat")
-		_, _, err := e.eng.conversations.GenerateUsage(e.ctx(), e.convID, r.Provider, r.Model, "sys", "user")
+		_, err := e.eng.conversations.RunText(e.ctx(), appconversation.TextCall{Task: enum.TextTaskHello, ConversationID: e.convID, User: "user",
+			Target: &appconversation.TextTarget{Provider: r.Provider, Model: r.Model}})
 		return err
 	},
 }

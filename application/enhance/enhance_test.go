@@ -25,12 +25,15 @@ type fakeText struct {
 	err    error
 }
 
-func (f *fakeText) Utility(_ context.Context, convID, system, user string) (string, error) {
+func (f *fakeText) RunText(_ context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
-	f.convID, f.system, f.user = convID, system, user
-	return f.answer, f.err
+	if call.Task != enum.TextTaskEnhance || call.Target != nil {
+		return appconversation.TextAnswer{}, apperror.New(500, "enhance ran as "+call.Task.String(), nil)
+	}
+	f.convID, f.system, f.user = call.ConversationID, prompt.SystemPrompt(call.Task.Prompt(call.Variant)), call.User
+	return appconversation.TextAnswer{Text: f.answer}, f.err
 }
 
 func (f *fakeText) snapshot() (calls int, convID, system, user string) {

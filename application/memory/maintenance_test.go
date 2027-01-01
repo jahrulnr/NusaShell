@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -294,9 +296,9 @@ func TestMaintenanceRunConflict(t *testing.T) {
 	f := maintSetup(t, map[string][]entity.Message{"c_web": maintThread(t)})
 	f.rate(t, "c_web", "m_2", "dislike", noBullets)
 	release := make(chan struct{})
-	f.app.UseGenerator(func(context.Context, string, string, string) (string, error) {
+	f.app.UseGenerator(func(context.Context, appconversation.TextCall) (appconversation.TextAnswer, error) {
 		<-release
-		return ops(), nil
+		return appconversation.TextAnswer{Text: ops()}, nil
 	})
 
 	if err := f.app.StartMaintenance(t.Context(), *f.now); err != nil {

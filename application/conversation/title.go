@@ -3,28 +3,14 @@ package appconversation
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
-	appagent "github.com/jahrulnr/nusashell/application/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
-	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
-
-// GenerateUsage asks an explicitly named provider model for one
-// plain-text answer and answers the tokens it reported — the caller
-// (the guard, ADR-0015 §4) names the model itself; no role lookup
-// happens here.
-func (app *ConversationApp) GenerateUsage(ctx context.Context, convID, providerID, modelID, system, user string) (string, valueobject.Usage, error) {
-	return app.depsSnapshot().GenerateUsage(ctx, convID, providerID, modelID, system, user)
-}
 
 // titleInputRunes bounds the owner's line the utility model reads; the
 // start of a message says what it is about.
@@ -51,11 +37,6 @@ type UtilityRole struct {
 	Model      string
 }
 
-// utilityAgentSlot is the process-wide one-slot gate on utility agent
-// calls: a throwaway ACP session is expensive to start, so a second
-// caller never queues behind the first.
-var utilityAgentSlot sync.Mutex
-
 // UseUtility sets where the utility model comes from. fn is read on each
 // use, so a change in Settings applies at once; nil or an empty role
 // turns utility tasks off.
@@ -80,25 +61,6 @@ func (app *ConversationApp) utilityRole() UtilityRole {
 // answers when no utility model is assigned, so a client can point to
 // Settings → Models without reading the message.
 const ErrCodeUtilityUnassigned = "utility_unassigned"
-
-// Utility asks the utility model for one plain-text answer: no tools, no
-// history, nothing kept. Without a utility model it is a 409; a busy
-// utility agent is a bounded 409 too — Git and memory inherit it through
-// here rather than blocking behind another call's session.
-func (app *ConversationApp) Utility(ctx context.Context, convID, system, user string) (string, error) {
-	role := app.utilityRole()
-	if role.Agent != "" {
-		if !utilityAgentSlot.TryLock() {
-			return "", apperror.New(409, "the utility agent is busy — retry", nil)
-		}
-		defer utilityAgentSlot.Unlock()
-		return app.utilityAgent(ctx, convID, role, enum.CallPurposeUtility, system, user)
-	}
-	if role.Provider == "" || role.Model == "" {
-		return "", apperror.NewCoded(409, ErrCodeUtilityUnassigned, "no utility model is assigned — Settings → Models", nil)
-	}
-	return app.depsSnapshot().Generate(ctx, convID, role.Provider, role.Model, system, user)
-}
 
 // UtilityError maps a failed utility call for a caller that answers a
 // request: the deadline is a 504 and a cancel a 408; every other error
@@ -152,93 +114,6 @@ func isQuote(r rune) bool {
 	return strings.ContainsRune(`"'“”‘’`, r)
 }
 
-// utilityAgent runs one throwaway agent turn for a utility task and
-// records its model_calls row against the calling room. The slot is the
-// caller's: Utility holds it and answers busy, AutoTitle holds it and
-// skips.
-func (app *ConversationApp) utilityAgent(ctx context.Context, convID string, role UtilityRole, purpose enum.CallPurpose, system, user string) (string, error) {
-	deps := app.depsSnapshot()
-	if deps.Agents == nil || deps.AgentRuntime == nil {
-		return "", apperror.New(503, "agent runtime unavailable", nil)
-	}
-	start := time.Now()
-	// The call serves the named room (its title, a commit message): bind
-	// the id so the local-models-only gate reads the room's project — an
-	// agent is refused only where the room's own project switched on.
-	if convID != "" {
-		ctx = dservice.WithConversationID(ctx, convID)
-	}
-	res, err := appagent.OneShot(ctx, deps.Agents, deps.AgentRuntime, appagent.OneShotRequest{
-		AgentID: role.Agent, Model: role.AgentModel, RestrictMode: true,
-		Workspace: app.utilityWorkspace, Instructions: system, User: user,
-	})
-	cut := err == nil && res.Finish == enum.FinishReasonLength
-	if cut {
-		// An answer cut at the output limit is a failure, not text: it
-		// keeps the provider path's 502 and never reaches the 409 mapping.
-		err = apperror.New(502, "the model's answer was cut at its output limit", nil)
-	}
-	app.recordUtilityCall(ctx, convID, role.Agent, res.Model, role.AgentModel, purpose, start, res.Usage, res.CostUSD, err)
-	if cut {
-		return "", err
-	}
-	if err != nil {
-		// A configured utility agent that cannot serve is a broken role,
-		// not an upstream to retry around: the caller gets a bounded 409
-		// and nothing falls back to another runtime. Cancellation and a
-		// genuinely unavailable runtime keep their own answers; the cause
-		// stays wrapped for logs and the recorded row.
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-			apperror.As(err).StatusCode() == 503 {
-			return "", err
-		}
-		return "", apperror.New(409, fmt.Sprintf("the utility agent %q cannot serve — check Settings → Models", role.Agent), err)
-	}
-	return res.Text, nil
-}
-
-// recordUtilityCall writes the one-shot's telemetry row. Recording never
-// breaks the caller — a failed insert is dropped, and the row rides
-// WithoutCancel so a canceled turn still lands. usage and costUSD are what
-// the agent reported for the call; zero and nil when it reported none.
-func (app *ConversationApp) recordUtilityCall(ctx context.Context, convID, agentID, reported, attempted string, purpose enum.CallPurpose, start time.Time, usage valueobject.Usage, costUSD *float64, callErr error) {
-	deps := app.depsSnapshot()
-	if deps.Calls == nil {
-		return
-	}
-	model := reported
-	if model == "" {
-		model = attempted
-	}
-	call := valueobject.ModelCall{
-		At:             start,
-		ConversationID: convID,
-		Runtime:        enum.RuntimeAgent,
-		RuntimeID:      agentID,
-		Model:          model,
-		// An agent call has no provider endpoint to classify.
-		Service:    enum.ServiceUnknown,
-		Purpose:    purpose,
-		Input:      usage.InputTokens(),
-		CacheRead:  usage.CacheReadTokens(),
-		CacheWrite: usage.CacheWriteTokens(),
-		Output:     usage.OutputTokens(),
-		CostUSD:    costUSD,
-		// Agent rows keep the catalog estimate: when the agent reports
-		// no cost, a public price list may fill it.
-		EstimateEligible: true,
-		DurationMS:       time.Since(start).Milliseconds(),
-	}
-	if callErr != nil {
-		appErr := apperror.As(callErr)
-		call.Failed = true
-		call.StatusCode = appErr.StatusCode()
-		call.ErrorKind = apperror.TelemetryKind(callErr)
-		call.Error = valueobject.CutErrorMessage(appErr.Error())
-	}
-	_ = deps.Calls.Record(context.WithoutCancel(ctx), call)
-}
-
 // UtilityWindow answers the assigned utility model's window and max output in
 // tokens: the owner's usable window when set, else the catalog maximum; 0
 // means the catalog does not know, so the caller applies its own fallback.
@@ -278,12 +153,10 @@ func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutpu
 // it, and that stays. A title is never worth failing anything over:
 // callers log the error and keep the default title.
 func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error {
-	role := app.utilityRole()
-	if role.Agent == "" && (role.Provider == "" || role.Model == "") {
+	if role := app.utilityRole(); role.Agent == "" && (role.Provider == "" || role.Model == "") {
 		return nil
 	}
-	deps := app.depsSnapshot()
-	conv, err := deps.Convs.Load(ctx, convID)
+	conv, err := app.depsSnapshot().Convs.Load(ctx, convID)
 	if err != nil {
 		return err
 	}
@@ -316,26 +189,16 @@ func (app *ConversationApp) AutoTitle(ctx context.Context, convID string) error 
 	// The line travels quoted inside an instruction: sent bare as the user
 	// turn, a small model answers it instead of naming it.
 	input := strings.Replace(prompt.UserPrompt("title"), "{{message}}", line, 1)
-	var raw string
-	if role.Agent != "" {
-		// A title is never worth queueing behind another utility call:
-		// a busy agent leaves the default title standing.
-		if !utilityAgentSlot.TryLock() {
-			return nil
-		}
-		defer utilityAgentSlot.Unlock()
-		text, err := app.utilityAgent(ctx, convID, role, enum.CallPurposeTitle, prompt.SystemPrompt("title"), input)
-		if err != nil {
-			return err
-		}
-		raw = text
-	} else {
-		var err error
-		raw, err = deps.Generate(valueobject.WithCallPurpose(ctx, enum.CallPurposeTitle), convID, role.Provider, role.Model, prompt.SystemPrompt("title"), input)
-		if err != nil {
-			return err
-		}
+	answer, err := app.RunText(ctx, TextCall{Task: enum.TextTaskTitle, ConversationID: convID, User: input})
+	if errors.Is(err, ErrUtilityBusy) {
+		// A title is never worth queueing behind another utility call: a
+		// busy agent leaves the default title standing.
+		return nil
 	}
+	if err != nil {
+		return err
+	}
+	raw := answer.Text
 	title := cleanTitle(raw)
 	if title == "" {
 		return nil

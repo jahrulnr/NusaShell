@@ -2803,3 +2803,67 @@ func TestMigration0090ModelCallUnits(t *testing.T) {
 		t.Fatalf("indexes = %d, %v; want both back", indexes, err)
 	}
 }
+
+// Migration 0091 gives each one-shot text task its own purpose. A database
+// at the 0.2.1 schema (0074) carrying utility, title and turn rows comes out
+// of every later rebuild with those rows unchanged — a utility row stays
+// utility, since nothing tells which task wrote it — and the new purposes
+// are accepted while an unknown one is still refused.
+func TestMigration0091TextTaskPurposesFrom021(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 74))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		at      int
+		purpose string
+	}{{1, "utility"}, {2, "title"}, {3, "turn"}} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,conversation_id,runtime,runtime_id,model,purpose,input,output,cost_usd,duration_ms)
+			VALUES(?,'room','agent','claude','m1',?,10,5,0.25,900)`, row.at, row.purpose); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	rows, err := db.QueryContext(ctx, `SELECT at_ms,purpose,conversation_id,runtime_id,model,input,output,cost_usd,duration_ms FROM model_calls ORDER BY at_ms`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var at, in, out, dur int
+		var purpose, conv, rid, model string
+		var cost float64
+		if err := rows.Scan(&at, &purpose, &conv, &rid, &model, &in, &out, &cost, &dur); err != nil {
+			t.Fatal(err)
+		}
+		if conv != "room" || rid != "claude" || model != "m1" || in != 10 || out != 5 || cost != 0.25 || dur != 900 {
+			t.Fatalf("row %d changed across the rebuilds: %s %s %s %d %d %v %d", at, conv, rid, model, in, out, cost, dur)
+		}
+		got = append(got, purpose)
+	}
+	rows.Close()
+	if strings.Join(got, ",") != "utility,title,turn" {
+		t.Fatalf("purposes after migrating = %v, want utility,title,turn unchanged", got)
+	}
+	for _, p := range []string{"hello", "commit_message", "enhance", "memory", "agent_search"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(10,'agent','claude',?)`, p); err != nil {
+			t.Fatalf("purpose %q refused: %v", p, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,purpose) VALUES(11,'harness','gw1','bogus')`); err == nil {
+		t.Fatal("purpose CHECK accepted 'bogus'")
+	}
+	var indexes int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='model_calls' AND name IN ('model_calls_at','model_calls_conversation')`).Scan(&indexes); err != nil || indexes != 2 {
+		t.Fatalf("indexes after the rebuild = %d, %v — want both", indexes, err)
+	}
+}

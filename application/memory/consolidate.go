@@ -8,17 +8,20 @@ import (
 	"strings"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
-// Generator asks the utility model for one plain-text answer.
-type Generator func(ctx context.Context, convID, system, user string) (string, error)
+// Generator runs a one-shot text task — the memory steps run
+// enum.TextTaskMemory with their step as the variant.
+// (*appconversation.ConversationApp).RunText is the one in production.
+type Generator func(ctx context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error)
 
 // UseGenerator sets the model consolidation asks. The conversation use case
 // that owns the utility model is built after memory, so it arrives late;
@@ -129,7 +132,8 @@ func (a *App) Consolidate(ctx context.Context, convID string, sealed []entity.Me
 	}
 	in.WriteString("</sealed_conversation>\n")
 
-	raw, err := generate(ctx, convID, prompt.SystemPrompt("memory-consolidate"), in.String())
+	answer, err := generate(ctx, appconversation.TextCall{Task: enum.TextTaskMemory, Variant: "consolidate", ConversationID: convID, User: in.String()})
+	raw := answer.Text
 	if err != nil {
 		return 0, err
 	}

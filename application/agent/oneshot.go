@@ -88,7 +88,13 @@ func OneShot(ctx context.Context, agents drepo.Agent, runtime dservice.AgentRunt
 	options := agent.SessionOptions(req.Options)
 	if req.RestrictMode {
 		if _, picked := req.Options.Value("mode"); !picked {
-			options = pinRestrictiveMode(ctx, runtime, agent, conv.ID(), options)
+			// The probe asks for the modes of the model the turn will run:
+			// the explicit pick, else the merged options' model.
+			model := req.Model
+			if model == "" {
+				model, _ = options.Value("model")
+			}
+			options = pinRestrictiveMode(ctx, runtime, agent, conv.ID(), model, options)
 		}
 	}
 
@@ -180,8 +186,8 @@ var restrictiveModeOrder = []string{"read-only", "readonly", "ask", "plan"}
 // value the agent's session offers. A probe that fails leaves the options
 // as configured — the approval callback still bounds what the session may
 // do, and the prompt itself reports a dead agent.
-func pinRestrictiveMode(ctx context.Context, runtime dservice.AgentRuntime, agent *aggregate.Agent, conversationID string, options valueobject.ConfigSelections) valueobject.ConfigSelections {
-	offered, _, _, err := runtime.Options(ctx, agent, conversationID, "")
+func pinRestrictiveMode(ctx context.Context, runtime dservice.AgentRuntime, agent *aggregate.Agent, conversationID, model string, options valueobject.ConfigSelections) valueobject.ConfigSelections {
+	offered, _, _, err := runtime.Options(ctx, agent, conversationID, model)
 	if err != nil {
 		return options
 	}

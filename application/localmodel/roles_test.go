@@ -15,7 +15,7 @@ import (
 var roleCoverage = map[string]string{
 	"Threads":       "resolveProvider → LocalGate.Admit (turn, resume, wake); job turn tests",
 	"Chat":          "channel rooms resolve through the same resolveProvider → Admit",
-	"Utility":       "Generate/GenerateUsage → resolveProvider → Admit (title, git message, hello)",
+	"Utility":       "RunText → GenerateText → resolveProvider → Admit (title, git message, enhance, memory, hello)",
 	"Embedding":     "services.Embedding = Embedding(inner, gate); threadsearch/filesearch/memory declare content",
 	"Rerank":        "services.Rerank = Rerank(inner, gate); memory recall declares scope",
 	"Transcription": "services.Transcription = Transcription(inner, gate); offline engines are not wrapped by design",

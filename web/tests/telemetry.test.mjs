@@ -11,7 +11,7 @@ import {
   seriesColors, seriesColor, resetSeriesColors, foldSeries, breakdownSeries, bucketTotals,
   bucketLabel, modelValue, parseModelValue, usageParams, callsParams, filters,
   niceAxis, dayTime, setFilters, setModelsQuery,
-  modelKey, modelTripleKey, serviceAmbiguous, serviceLabel, serviceNamed, serviceOf, serviceVisible, SERVICE_LABELS,
+  modelKey, modelTripleKey, serviceAmbiguous, serviceLabel, serviceNamed, serviceOf, serviceVisible, SERVICE_LABELS, PURPOSE_LABELS,
 } from '../lib/telemetry.js';
 
 installDOM();
@@ -652,4 +652,13 @@ test('the overview marks estimates and shows units per purpose', async () => {
   } finally {
     render(null, host);
   }
+});
+
+// Each one-shot text task records its own purpose; the page names every one
+// instead of printing the raw value.
+test('the one-shot text task purposes have labels', () => {
+  assert.deepEqual(
+    ['title', 'hello', 'commit_message', 'enhance', 'memory', 'agent_search'].map((p) => PURPOSE_LABELS[p]),
+    ['Title', 'Model check', 'Commit message', 'Enhance', 'Memory', 'Agent web search'],
+  );
 });

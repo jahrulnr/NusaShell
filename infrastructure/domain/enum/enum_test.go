@@ -189,6 +189,7 @@ func TestParseNoticeSeverity(t *testing.T) {
 func TestParseCallPurposeMedia(t *testing.T) {
 	for _, v := range []CallPurpose{
 		CallPurposeTurn, CallPurposeCompact, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility,
+		CallPurposeHello, CallPurposeCommitMessage, CallPurposeEnhance, CallPurposeMemory, CallPurposeAgentSearch,
 		CallPurposeImage, CallPurposeVideo, CallPurposeSpeech, CallPurposeTranscription, CallPurposeMusic,
 	} {
 		if got, ok := ParseCallPurpose(v.String()); !ok || got != v {

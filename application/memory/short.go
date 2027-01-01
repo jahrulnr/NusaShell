@@ -7,10 +7,12 @@ import (
 	"strings"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // ShortMemory answers the owner's short memory for the owner's settings
@@ -182,7 +184,8 @@ func (a *App) shortStep(ctx context.Context, now time.Time, lastOK time.Time, ge
 	}
 	in.WriteString("</owner_messages>\n")
 
-	raw, err := generate(ctx, convID, prompt.SystemPrompt("memory-short"), in.String())
+	answer, err := generate(ctx, appconversation.TextCall{Task: enum.TextTaskMemory, Variant: "short", ConversationID: convID, User: in.String()})
+	raw := answer.Text
 	if err != nil {
 		return err
 	}

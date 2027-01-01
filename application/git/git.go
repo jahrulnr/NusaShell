@@ -18,6 +18,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
@@ -29,10 +30,11 @@ type Places interface {
 	HostRoots(ctx context.Context, p appconversation.Place) ([]string, error)
 }
 
-// Text asks the utility model for one plain answer — the seam thread titles
-// use — and reports the model's window so the request can be sized to it.
+// Text runs one-shot text tasks and reports the utility model's window so
+// the request can be sized to it — *appconversation.ConversationApp
+// satisfies it.
 type Text interface {
-	Utility(ctx context.Context, convID, system, user string) (string, error)
+	RunText(ctx context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error)
 	UtilityWindow(ctx context.Context) (window, maxOutput int, err error)
 }
 
@@ -118,11 +120,6 @@ const (
 	localTimeout = 30 * time.Second
 	// networkTimeout bounds a pull or a push.
 	networkTimeout = 2 * time.Minute
-	// messageTimeout bounds the model call behind a commit message. It stays
-	// under the ten minutes the browser waits, and above the provider
-	// adapters' own idle limits, so a slow model finishes and a stalled one
-	// fails with its own error first.
-	messageTimeout = 5 * time.Minute
 )
 
 // RepoView is one of the place's folders and whether the host's git serves it.
@@ -500,7 +497,8 @@ func (a *App) Message(request context.Context, p appconversation.Place, root str
 	if err != nil {
 		return "", err
 	}
-	system := prompt.SystemPrompt("commit-message")
+	// The runner sends the task's own prompt; its length sizes the budget.
+	system := prompt.SystemPrompt(enum.TextTaskCommitMessage.Prompt(""))
 	budget := messageBudget(window, maxOutput, len(system))
 	readLimit := min(budget+(1<<20), maxDiffRead)
 	staged, cut, err := a.git.Staged(ctx, repo.Root, readLimit)
@@ -540,10 +538,13 @@ func (a *App) Message(request context.Context, p appconversation.Place, root str
 	// prompt is part of the key, so a changed index is a new call.
 	call := dservice.WithContentOf(dservice.WithoutProjectContent(context.WithoutCancel(ctx)), dservice.ProjectsHolding(projects, listed, repo.Root)...)
 	key := strings.Join([]string{p.ConversationID, listed, repo.Root, user}, "\x00")
+	// The task's time limit (enum.TextTaskCommitMessage) stays under the ten
+	// minutes the browser waits, and above the provider adapters' own idle
+	// limits, so a slow model finishes and a stalled one fails with its own
+	// error first.
 	written := a.writing.DoChan(key, func() (any, error) {
-		call, cancel := context.WithTimeout(call, messageTimeout)
-		defer cancel()
-		return a.text.Utility(call, p.ConversationID, system, user)
+		res, err := a.text.RunText(call, appconversation.TextCall{Task: enum.TextTaskCommitMessage, ConversationID: p.ConversationID, User: user})
+		return res.Text, err
 	})
 	var answer string
 	select {

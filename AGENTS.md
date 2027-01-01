@@ -49,7 +49,7 @@ it is:
 |---|---|---|
 | A room role | It needs a thread that exists for one job, such as NusaBoss, its heartbeat, or a fusion's sidekick | `enum.RoomRole` and `valueobject.RoomMarks`. Every policy is a method there |
 | A turn origin | Something other than the owner starts a turn in a room that already exists, such as a chat channel, an automation, or a system event | `enum.TurnOriginKind` and its predicates |
-| A one-shot text task | One model call with no thread, such as a title, a commit message, or a prompt rewrite | `ConversationApp.Utility`, with its prompt in `infrastructure/prompt` |
+| A one-shot text task | One model call with no thread, such as a title, a commit message, or a prompt rewrite | A value of `enum.TextTask` (its purpose, prompt, and time limit), run through `ConversationApp.RunText`, with its prompt in `infrastructure/prompt` and its purpose in a numbered `migration/`. A direct `OneShot` or `GenerateText` call fails a source test |
 
 Which program runs the turn (`enum.Runtime`), leading a fusion, and the
 sandbox mark are not roles. A room has one role at most, and

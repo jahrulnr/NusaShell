@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // ErrMaintenanceRunning refuses a second pass while one runs: the
@@ -277,7 +278,8 @@ func (a *App) feedbackGroup(ctx context.Context, convID string, rows []drepo.Mes
 	}
 	in.WriteString("</feedback>\n")
 
-	raw, err := generate(ctx, convID, prompt.SystemPrompt("memory-feedback"), in.String())
+	answer, err := generate(ctx, appconversation.TextCall{Task: enum.TextTaskMemory, Variant: "feedback", ConversationID: convID, User: in.String()})
+	raw := answer.Text
 	if err != nil {
 		return 0, a.groupError(firstErr, err)
 	}

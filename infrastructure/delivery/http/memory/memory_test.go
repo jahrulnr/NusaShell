@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	"github.com/gin-gonic/gin"
 
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
@@ -474,9 +476,9 @@ func TestMaintenanceStatusJSON(t *testing.T) {
 
 func TestMaintenanceRunConflict(t *testing.T) {
 	release := make(chan struct{})
-	r, _, fb := maintenanceApp(t, func(context.Context, string, string, string) (string, error) {
+	r, _, fb := maintenanceApp(t, func(context.Context, appconversation.TextCall) (appconversation.TextAnswer, error) {
 		<-release
-		return `{"ops":[]}`, nil
+		return appconversation.TextAnswer{Text: `{"ops":[]}`}, nil
 	})
 	rateReply(t, fb, "Jangan pakai bullet list di jawaban panjang")
 

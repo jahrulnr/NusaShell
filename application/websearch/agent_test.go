@@ -11,6 +11,11 @@ import (
 	"testing"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appjob "github.com/jahrulnr/nusashell/application/job"
+	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
+
 	"github.com/jahrulnr/nusashell/application/setting"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -46,6 +51,8 @@ type searchRuntime struct {
 	commandDeletes []string
 	approvalAnswer []string
 }
+
+func (r *searchRuntime) Shutdown(context.Context) error { return nil }
 
 func (r *searchRuntime) Exclusive(ctx context.Context, _ string, fn func(context.Context) error) error {
 	return fn(ctx)
@@ -132,8 +139,34 @@ func (s *countingSettings) SetMany(values map[string]string) ([]byte, error) {
 	return s.Settings.SetMany(values)
 }
 
+// searchCalls is the telemetry sink: the runner records one row per search.
+type searchCalls struct {
+	mu   sync.Mutex
+	rows []valueobject.ModelCall
+}
+
+func (c *searchCalls) Record(_ context.Context, row valueobject.ModelCall) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rows = append(c.rows, row)
+	return nil
+}
+func (c *searchCalls) List(context.Context, drepo.ModelCallQuery) ([]valueobject.ModelCall, error) {
+	return nil, nil
+}
+func (c *searchCalls) Usage(context.Context, drepo.UsageQuery) (valueobject.UsageReport, error) {
+	return valueobject.UsageReport{}, nil
+}
+func (c *searchCalls) Prune(context.Context, time.Time) (int64, error) { return 0, nil }
+func (c *searchCalls) recorded() []valueobject.ModelCall {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]valueobject.ModelCall(nil), c.rows...)
+}
+
 type acpFixture struct {
 	app       *App
+	calls     *searchCalls
 	runtime   *searchRuntime
 	repo      drepo.Agent
 	workspace string
@@ -191,13 +224,30 @@ func newACPFixture(t *testing.T, mutate func(*config.WebSearchConfig)) acpFixtur
 		},
 	}}}
 	workspace := t.TempDir()
-	app.UseAgents(repo, rt, workspace)
-	return acpFixture{app: app, runtime: rt, repo: repo, workspace: workspace, settings: counted}
+	// The real one-shot runner over the fake runtime: the search's session,
+	// mode pin, approvals, cleanup, and usage row are the runner's.
+	calls := &searchCalls{}
+	runner := appconversation.New(
+		repoconversation.NewConversationRepository(t.TempDir()),
+		repoprovider.NewProviderRepository(t.TempDir(), secrets),
+		map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: appjob.EnvironmentBundle{}},
+		config.NewConfig(), nil, "", nil, nil,
+		appconversation.WithAgents(repo, repo, rt),
+		appconversation.WithModelCalls(calls),
+		appconversation.WithUtilityWorkspace(t.TempDir()),
+	)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = runner.Shutdown(ctx)
+	})
+	app.UseAgents(repo, runner, workspace)
+	return acpFixture{app: app, calls: calls, runtime: rt, repo: repo, workspace: workspace, settings: counted}
 }
 
 func TestAgentWebSearchPromptsOneThrowawayReadOnlySession(t *testing.T) {
 	fx := newACPFixture(t, nil)
-	answer, err := fx.app.AgentWebSearch(context.Background(), "latest Go version", 0)
+	answer, err := fx.app.AgentWebSearch(dservice.WithConversationID(context.Background(), "c_turn"), "latest Go version", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +288,15 @@ func TestAgentWebSearchPromptsOneThrowawayReadOnlySession(t *testing.T) {
 	if len(commandDeletes) != 1 || commandDeletes[0] != got.Conversation.ID() {
 		t.Fatalf("command reports dropped = %v for conversation %s", commandDeletes, got.Conversation.ID())
 	}
+	// The search is billed usage: one agent_search row against the turn's room.
+	rows := fx.calls.recorded()
+	if len(rows) != 1 {
+		t.Fatalf("model_calls rows = %d, want 1", len(rows))
+	}
+	if row := rows[0]; row.Purpose != enum.CallPurposeAgentSearch || row.Runtime != enum.RuntimeAgent || row.RuntimeID != "searcher" ||
+		row.Model != "fake-smart" || row.ConversationID != "c_turn" || row.Failed {
+		t.Fatalf("recorded call = %+v, want one ok agent_search row for searcher/fake-smart in c_turn", row)
+	}
 }
 
 func TestAgentWebSearchOwnersModePickWins(t *testing.T) {
@@ -265,6 +324,9 @@ func TestAgentWebSearchDiscardsWhenPromptFails(t *testing.T) {
 	fx.runtime.promptErr = boom
 	if _, err := fx.app.AgentWebSearch(context.Background(), "query", 0); !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want prompt failure", err)
+	}
+	if rows := fx.calls.recorded(); len(rows) != 1 || !rows[0].Failed || rows[0].Purpose != enum.CallPurposeAgentSearch {
+		t.Fatalf("recorded = %+v, want one failed agent_search row", rows)
 	}
 	got, _, discards, _ := fx.runtime.snapshot()
 	if len(discards) != 1 || discards[0].conversationID != got.Conversation.ID() || discards[0].sessionID != "sess-search" {

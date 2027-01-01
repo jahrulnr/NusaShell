@@ -6,17 +6,10 @@ import (
 	"strings"
 	"time"
 
-	appagent "github.com/jahrulnr/nusashell/application/agent"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
-
-// helloTimeout is the agent probe's budget: the wizard's proof call must
-// never outlive it, and an abandoned request cancels it sooner through
-// the request context.
-const helloTimeout = 90 * time.Second
 
 // helloMaxRunes bounds the greeting the wizard shows.
 const helloMaxRunes = 280
@@ -42,7 +35,9 @@ type HelloResult struct {
 
 // Hello asks one connected model or agent for its first words — the
 // wizard's proof that it really answers, which a model list is not. One
-// billed call, recorded as utility; no conversation is stored.
+// billed call, recorded as hello; no conversation is stored. The task's
+// time limit (enum.TextTaskHello) answers 504; an abandoned request
+// cancels the call sooner.
 func (app *ConversationApp) Hello(ctx context.Context, in HelloInput) (HelloResult, error) {
 	providerID := strings.TrimSpace(in.ProviderID)
 	agentID := strings.TrimSpace(in.AgentID)
@@ -61,36 +56,19 @@ func (app *ConversationApp) Hello(ctx context.Context, in HelloInput) (HelloResu
 		return HelloResult{}, apperror.New(400, "name a model of the provider", nil)
 	}
 
-	parent := ctx
-	ctx, cancel := context.WithTimeout(parent, helloTimeout)
-	defer cancel()
 	// A greeting is owner-typed text with no room and no project behind
 	// it: it declares no project content for the local-models-only gate.
 	ctx = dservice.WithoutProjectContent(ctx)
-
-	start := time.Now()
-	user := "Language: " + language
-	var raw string
-	var err error
-	if providerID != "" {
-		raw, err = app.depsSnapshot().Generate(ctx, "", providerID, modelID, prompt.SystemPrompt("hello"), user)
-	} else {
-		deps := app.depsSnapshot()
-		// Not utilityAgent: its failure rewrite points at Settings →
-		// Models, and here the owner must read the agent's own error.
-		res, oneErr := appagent.OneShot(ctx, deps.Agents, deps.AgentRuntime, appagent.OneShotRequest{
-			AgentID: agentID, Model: modelID, RestrictMode: true,
-			Workspace: app.utilityWorkspace, Instructions: prompt.SystemPrompt("hello"), User: user,
-		})
-		app.recordUtilityCall(ctx, "", agentID, res.Model, modelID, enum.CallPurposeUtility, start, res.Usage, res.CostUSD, oneErr)
-		raw, err = res.Text, oneErr
+	target := &TextTarget{Provider: providerID, Model: modelID}
+	if agentID != "" {
+		target = &TextTarget{Agent: agentID, Model: modelID}
 	}
+	start := time.Now()
+	answer, err := app.RunText(ctx, TextCall{Task: enum.TextTaskHello, User: "Language: " + language, Target: target})
 	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded && parent.Err() == nil {
-			return HelloResult{}, apperror.New(408, "no answer within 90 seconds", err)
-		}
 		return HelloResult{}, err
 	}
+	raw := answer.Text
 
 	reply := strings.Join(strings.Fields(raw), " ")
 	if reply == "" {

@@ -13,17 +13,20 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// Generate asks a provider's model for one plain-text answer to a single
-// instruction: no tools, no history, nothing persisted. Utility tasks
-// such as naming a thread use it; convID only labels the call.
-func (d Deps) Generate(ctx context.Context, convID, providerID, modelID, system, user string) (string, error) {
-	text, _, err := d.GenerateUsage(ctx, convID, providerID, modelID, system, user)
-	return text, err
+// GeneratedText is a provider's one plain-text answer: its text, why the
+// model stopped, and the tokens the provider reported. Whether the finish
+// makes the text usable is the caller's decision (the one-shot runner).
+type GeneratedText struct {
+	Text   string
+	Finish enum.FinishReason
+	Usage  valueobject.Usage
 }
 
-// GenerateUsage is Generate that also answers the tokens the provider
-// reported for the call.
-func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, system, user string) (string, valueobject.Usage, error) {
+// GenerateText asks a provider's model for one plain-text answer to a
+// single instruction: no tools, no history, nothing persisted. The one-shot
+// runner (appconversation.RunText) is its only caller; convID only labels
+// the call.
+func (d Deps) GenerateText(ctx context.Context, convID, providerID, modelID, system, user string) (GeneratedText, error) {
 	if convID == "" {
 		// A call with no room of its own records no conversation: the
 		// scratch aggregate's generated id would read as a deleted thread.
@@ -38,38 +41,35 @@ func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, sy
 	}
 	scratch, err := aggregate.NewConversation(convID)
 	if err != nil {
-		return "", valueobject.Usage{}, err
+		return GeneratedText{}, err
 	}
 	driver, err := d.environment(ctx, scratch)
 	if err != nil {
-		return "", valueobject.Usage{}, err
+		return GeneratedText{}, err
 	}
 	prov, model, svc, err := d.resolveProvider(ctx, convID, scratch, driver, providerID, modelID)
 	if err != nil {
-		return "", valueobject.Usage{}, err
+		return GeneratedText{}, err
 	}
 	scratch.SetSystemPrompt(system)
 	msg, err := entity.NewMessage(enum.RoleUser, user)
 	if err != nil {
-		return "", valueobject.Usage{}, err
+		return GeneratedText{}, err
 	}
 	scratch.Append(msg)
 	bearer, err := d.credential(ctx, prov)
 	if err != nil {
-		return "", scratch.Usage(), err
+		return GeneratedText{Usage: scratch.Usage()}, err
 	}
 	reply, sendErr := svc.Send(ctx, scratch, prov, bearer.Token, bearer.AccountID, model.ApplyUnknownContextDefaults(), nil)
 	scratch.ApplyReply(reply)
 	if sendErr != nil {
-		return "", scratch.Usage(), sendErr
+		return GeneratedText{Usage: scratch.Usage()}, sendErr
 	}
 	msgs := scratch.Messages()
 	if len(msgs) < 2 {
-		return "", scratch.Usage(), apperror.New(502, "the model gave no answer", fmt.Errorf("provider %s model %s appended nothing", providerID, modelID))
+		return GeneratedText{Usage: scratch.Usage()}, apperror.New(502, "the model gave no answer", fmt.Errorf("provider %s model %s appended nothing", providerID, modelID))
 	}
 	last := msgs[len(msgs)-1]
-	if last.FinishReason() == enum.FinishReasonLength {
-		return "", scratch.Usage(), apperror.New(502, "the model's answer was cut at its output limit", nil)
-	}
-	return strings.TrimSpace(last.Content()), scratch.Usage(), nil
+	return GeneratedText{Text: strings.TrimSpace(last.Content()), Finish: last.FinishReason(), Usage: scratch.Usage()}, nil
 }

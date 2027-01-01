@@ -440,11 +440,11 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// After a compaction the utility model reads what the owner said in
 	// the sealed part and suggests memories for Settings → Memory. It runs
 	// beside the turn and never fails it.
-	eng.memory.UseGenerator(eng.conversations.Utility)
+	eng.memory.UseGenerator(eng.conversations.RunText)
 	eng.conversations.OnCompacted(func(convID string, sealed []entity.Message) {
 		go func() {
-			memCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-			defer cancel()
+			// The memory task's own time limit bounds the model call.
+			memCtx := context.WithoutCancel(ctx)
 			if n, err := eng.memory.Consolidate(memCtx, convID, sealed); err != nil {
 				slog.Warn("could not read a compacted thread for memories", "conversation", convID, "err", err)
 			} else if n > 0 {
@@ -457,9 +457,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			return
 		}
 		go func() {
-			titleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-			defer cancel()
-			if err := eng.conversations.AutoTitle(titleCtx, convID); err != nil {
+			// The title task's own time limit bounds the model call.
+			if err := eng.conversations.AutoTitle(context.WithoutCancel(ctx), convID); err != nil {
 				slog.Warn("could not name the thread", "conversation", convID, "err", err)
 			}
 		}()

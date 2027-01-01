@@ -9,13 +9,14 @@ import (
 	"strings"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	appprofile "github.com/jahrulnr/nusashell/application/profile"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
-	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
 
 // learnOpProject suggests a memory for one project: what the owner showed
@@ -186,7 +187,8 @@ func (a *App) learnStep(ctx context.Context, now time.Time, lastOK time.Time, ge
 	}
 	in.WriteString("</owner_messages>\n")
 
-	raw, err := generate(ctx, convID, prompt.SystemPrompt("memory-learn"), in.String())
+	answer, err := generate(ctx, appconversation.TextCall{Task: enum.TextTaskMemory, Variant: "learn", ConversationID: convID, User: in.String()})
+	raw := answer.Text
 	if err != nil {
 		return 0, err
 	}

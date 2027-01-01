@@ -16,6 +16,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 	repoagent "github.com/jahrulnr/nusashell/infrastructure/repository/agent"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
@@ -31,19 +32,21 @@ type utilityAgentRuntime struct {
 	prompts   int
 	options   int
 	promptErr error
-	answer    string
-	model     string
-	finish    enum.FinishReason
-	discards  int
-	deleted   []string
+	// block holds Prompt until its context ends, for the time-limit case.
+	block    bool
+	answer   string
+	model    string
+	finish   enum.FinishReason
+	discards int
+	deleted  []string
 }
 
-func (r *utilityAgentRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
+func (r *utilityAgentRuntime) Prompt(ctx context.Context, p dservice.AgentPrompt, _ event.TurnEventHandler, approve dservice.Approver) error {
 	r.mu.Lock()
 	r.prompt = p
 	r.prompts++
 	err := r.promptErr
-	answer, model, finish := r.answer, r.model, r.finish
+	answer, model, finish, block := r.answer, r.model, r.finish, r.block
 	r.mu.Unlock()
 	p.Conversation.SetAgentSession("sess-utility")
 	if approve != nil {
@@ -60,6 +63,10 @@ func (r *utilityAgentRuntime) Prompt(_ context.Context, p dservice.AgentPrompt, 
 	}
 	if err != nil {
 		return err
+	}
+	if block {
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	if answer == "" {
 		answer = "utility answer"
@@ -152,6 +159,13 @@ func utilityAgentFixture(t *testing.T, rt *utilityAgentRuntime) (*ConversationAp
 	return app, calls, agents
 }
 
+// utilityText runs a task served by the utility role — the commit
+// message — through the runner and answers its text.
+func utilityText(ctx context.Context, app *ConversationApp, convID, user string) (string, error) {
+	answer, err := app.RunText(ctx, TextCall{Task: enum.TextTaskCommitMessage, ConversationID: convID, User: user})
+	return answer.Text, err
+}
+
 func agentRole() UtilityRole { return UtilityRole{Agent: "util-agent", AgentModel: "util-model"} }
 
 func TestUtilityAgentAnswersAndRecords(t *testing.T) {
@@ -159,7 +173,7 @@ func TestUtilityAgentAnswersAndRecords(t *testing.T) {
 	app, calls, _ := utilityAgentFixture(t, rt)
 	app.UseUtility(func() UtilityRole { return agentRole() })
 
-	got, err := app.Utility(t.Context(), "room-1", "sys", "user text")
+	got, err := utilityText(t.Context(), app, "room-1", "user text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +187,7 @@ func TestUtilityAgentAnswersAndRecords(t *testing.T) {
 	if discards != 1 || len(deleted) != 1 {
 		t.Fatalf("cleanup: discards=%d deletes=%v", discards, deleted)
 	}
-	if rt.prompt.Workspace == "" || rt.prompt.Instructions != "sys" || rt.prompt.Model != "util-model" {
+	if rt.prompt.Workspace == "" || rt.prompt.Instructions != prompt.SystemPrompt("commit-message") || rt.prompt.Model != "util-model" {
 		t.Fatalf("prompt wiring = %+v", rt.prompt)
 	}
 	if mode, _ := rt.prompt.Options.Value("mode"); mode != "plan" {
@@ -185,7 +199,7 @@ func TestUtilityAgentAnswersAndRecords(t *testing.T) {
 	}
 	row := rows[0]
 	if row.Runtime != enum.RuntimeAgent || row.RuntimeID != "util-agent" || row.Model != "agent-model-1" ||
-		row.Purpose != enum.CallPurposeUtility || row.ConversationID != "room-1" || row.Failed {
+		row.Purpose != enum.CallPurposeCommitMessage || row.ConversationID != "room-1" || row.Failed {
 		t.Fatalf("recorded call = %+v", row)
 	}
 }
@@ -197,7 +211,7 @@ func TestUtilityAgentBusyIs409(t *testing.T) {
 
 	utilityAgentSlot.Lock()
 	defer utilityAgentSlot.Unlock()
-	_, err := app.Utility(t.Context(), "room-1", "sys", "user")
+	_, err := utilityText(t.Context(), app, "room-1", "user")
 	if ae := apperror.As(err); ae.StatusCode() != 409 {
 		t.Fatalf("busy Utility err = %v, want 409", err)
 	}
@@ -224,7 +238,7 @@ func TestUtilityAgentMissingIsNotAFallback(t *testing.T) {
 	app, calls, _ := utilityAgentFixture(t, rt)
 	app.UseUtility(func() UtilityRole { return UtilityRole{Agent: "gone"} })
 
-	_, err := app.Utility(t.Context(), "room-1", "sys", "user")
+	_, err := utilityText(t.Context(), app, "room-1", "user")
 	if ae := apperror.As(err); ae.StatusCode() != 409 {
 		t.Fatalf("missing agent err = %v, want a bounded 409 — never a fallback", err)
 	}
@@ -239,7 +253,7 @@ func TestUtilityAgentMissingIsNotAFallback(t *testing.T) {
 func TestUtilityAgentWithoutRuntimeIs503(t *testing.T) {
 	app, _ := fixture(t, okHandler)
 	app.UseUtility(func() UtilityRole { return agentRole() })
-	_, err := app.Utility(t.Context(), "room", "sys", "user")
+	_, err := utilityText(t.Context(), app, "room", "user")
 	if ae := apperror.As(err); ae.StatusCode() != 503 {
 		t.Fatalf("no agent deps err = %v, want 503", err)
 	}
@@ -250,7 +264,7 @@ func TestUtilityAgentFailureStillRecords(t *testing.T) {
 	app, calls, _ := utilityAgentFixture(t, rt)
 	app.UseUtility(func() UtilityRole { return agentRole() })
 
-	_, err := app.Utility(t.Context(), "room-9", "sys", "user")
+	_, err := utilityText(t.Context(), app, "room-9", "user")
 	if err == nil {
 		t.Fatal("want the prompt failure")
 	}
@@ -259,7 +273,7 @@ func TestUtilityAgentFailureStillRecords(t *testing.T) {
 		t.Fatalf("cleanup after failure: prompts=%d discards=%d deletes=%v", prompts, discards, deleted)
 	}
 	rows := calls.recorded()
-	if len(rows) != 1 || !rows[0].Failed || rows[0].Purpose != enum.CallPurposeUtility {
+	if len(rows) != 1 || !rows[0].Failed || rows[0].Purpose != enum.CallPurposeCommitMessage {
 		t.Fatalf("recorded = %+v, want one failed utility row", rows)
 	}
 }
@@ -353,7 +367,7 @@ func TestUtilityAgentLengthFinishIs502(t *testing.T) {
 	app, calls, _ := utilityAgentFixture(t, rt)
 	app.UseUtility(func() UtilityRole { return agentRole() })
 
-	got, err := app.Utility(t.Context(), "room-1", "sys", "user")
+	got, err := utilityText(t.Context(), app, "room-1", "user")
 	if ae := apperror.As(err); ae.StatusCode() != 502 {
 		t.Fatalf("cut Utility = %v (answer %q), want 502", err, got)
 	}
@@ -362,7 +376,7 @@ func TestUtilityAgentLengthFinishIs502(t *testing.T) {
 		t.Fatalf("model_calls rows = %d, want 1", len(rows))
 	}
 	row := rows[0]
-	if !row.Failed || row.StatusCode != 502 || row.Purpose != enum.CallPurposeUtility {
+	if !row.Failed || row.StatusCode != 502 || row.Purpose != enum.CallPurposeCommitMessage {
 		t.Fatalf("recorded call = %+v, want one failed 502 utility row", row)
 	}
 }
@@ -374,7 +388,7 @@ func TestUtilityAgentEmptyConversationID(t *testing.T) {
 	app, calls, _ := utilityAgentFixture(t, rt)
 	app.UseUtility(func() UtilityRole { return agentRole() })
 
-	got, err := app.Utility(t.Context(), "", "sys", "user")
+	got, err := utilityText(t.Context(), app, "", "user")
 	if err != nil {
 		t.Fatal(err)
 	}

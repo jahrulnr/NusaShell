@@ -876,7 +876,6 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err := os.MkdirAll(wsDir, 0o700); err != nil {
 		return nil, err
 	}
-	webSearch.UseAgents(agentRepo, agentRuntime, wsDir)
 
 	personaRepo := repopersona.New(db)
 	fusionRepo := repofusion.New(db)
@@ -950,6 +949,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithMessageFeedbacks(feedbackRepo),
 		appconversation.WithModelCalls(calls),
 		appconversation.WithHooks(hooksApp, hookRunner, dir))
+	// The acp web-search backend runs each search as a one-shot text task,
+	// in the same throwaway workspace the utility agent uses.
+	webSearch.UseAgents(agentRepo, conversations, wsDir)
 	conversations.UseMediaDescriptions(descriptions)
 	// One confinement, built from host facts, serves every consumer: the
 	// conversation jobs bind a confined room's tools and scope from it,

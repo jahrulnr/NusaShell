@@ -136,7 +136,7 @@ func TestUtilityWithoutAssignmentNeverReachesAProvider(t *testing.T) {
 	app, calls := guaranteeFixture(t, &roomHits, &utilHits)
 	ctx := t.Context()
 
-	_, err := app.Utility(ctx, "room", "system", "user")
+	_, err := utilityText(ctx, app, "room", "user")
 	ae, ok := errors.AsType[apperror.IAppError](err)
 	if !ok || ae.StatusCode() != 409 {
 		t.Fatalf("Utility without an assignment = %v, want the 409", err)
@@ -163,7 +163,7 @@ func TestUtilityReachesOnlyTheAssignedProvider(t *testing.T) {
 	app, calls := guaranteeFixture(t, &roomHits, &utilHits)
 	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw2", Model: "m2"} })
 
-	got, err := app.Utility(t.Context(), "room", "system", "user")
+	got, err := utilityText(t.Context(), app, "room", "user")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestUtilityReachesOnlyTheAssignedProvider(t *testing.T) {
 		t.Fatalf("model_calls rows = %d, want 1", len(rows))
 	}
 	row := rows[0]
-	if row.Purpose != enum.CallPurposeUtility || row.RuntimeID != "gw2" || row.Model != "m2" || row.Failed {
+	if row.Purpose != enum.CallPurposeCommitMessage || row.RuntimeID != "gw2" || row.Model != "m2" || row.Failed {
 		t.Fatalf("recorded call = purpose %q runtime %q model %q failed %v — want utility/gw2/m2 ok", row.Purpose, row.RuntimeID, row.Model, row.Failed)
 	}
 }
@@ -202,28 +202,22 @@ func lengthHandler(hits *atomic.Int32) http.HandlerFunc {
 }
 
 // An answer the model cut at its output limit is a failure, not text: the
-// provider path's Utility and GenerateUsage both answer the 502, and the
-// usage the call reported still comes back for the caller's books.
+// runner answers the 502, and the provider's own row still carries the
+// usage the call reported.
 func TestUtilityProviderLengthFinishIs502(t *testing.T) {
 	var roomHits, utilHits atomic.Int32
-	app, _ := guaranteeFixtureHandlers(t, countingHandler(&roomHits), lengthHandler(&utilHits))
+	app, calls := guaranteeFixtureHandlers(t, countingHandler(&roomHits), lengthHandler(&utilHits))
 	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw2", Model: "m2"} })
 
-	if _, err := app.Utility(t.Context(), "room", "system", "user"); apperror.As(err).StatusCode() != 502 {
-		t.Fatalf("Utility on a cut answer = %v, want 502", err)
+	if text, err := utilityText(t.Context(), app, "room", "user"); apperror.As(err).StatusCode() != 502 || text != "" {
+		t.Fatalf("a cut answer = %q, %v — want no text and 502", text, err)
 	}
-	text, usage, err := app.GenerateUsage(t.Context(), "room", "gw2", "m2", "system", "user")
-	if apperror.As(err).StatusCode() != 502 {
-		t.Fatalf("GenerateUsage on a cut answer = %v, want 502", err)
+	if utilHits.Load() != 1 {
+		t.Fatalf("utility provider calls = %d, want 1", utilHits.Load())
 	}
-	if text != "" {
-		t.Fatalf("GenerateUsage returned text %q on a cut answer", text)
-	}
-	if usage.Total() != 15 {
-		t.Fatalf("usage = %+v, want the reported 15 total tokens", usage)
-	}
-	if utilHits.Load() != 2 {
-		t.Fatalf("utility provider calls = %d, want 2", utilHits.Load())
+	rows := calls.recorded()
+	if len(rows) != 1 || rows[0].Purpose != enum.CallPurposeCommitMessage || rows[0].Input+rows[0].Output != 15 {
+		t.Fatalf("recorded = %+v, want one commit_message row with the reported 15 tokens", rows)
 	}
 }
 
@@ -234,7 +228,7 @@ func TestUtilityProviderEmptyConversationID(t *testing.T) {
 	app, calls := guaranteeFixture(t, &roomHits, &utilHits)
 	app.UseUtility(func() UtilityRole { return UtilityRole{Provider: "gw2", Model: "m2"} })
 
-	got, err := app.Utility(t.Context(), "", "system", "user")
+	got, err := utilityText(t.Context(), app, "", "user")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +239,7 @@ func TestUtilityProviderEmptyConversationID(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("model_calls rows = %d, want 1", len(rows))
 	}
-	if rows[0].Purpose != enum.CallPurposeUtility || rows[0].Failed || rows[0].ConversationID != "" {
+	if rows[0].Purpose != enum.CallPurposeCommitMessage || rows[0].Failed || rows[0].ConversationID != "" {
 		t.Fatalf("recorded call = %+v, want one ok utility row with no conversation", rows[0])
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -310,10 +312,10 @@ func TestForgetTopicWaitsForPass(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	f.app.UseGenerator(func(context.Context, string, string, string) (string, error) {
+	f.app.UseGenerator(func(context.Context, appconversation.TextCall) (appconversation.TextAnswer, error) {
 		close(entered)
 		<-release
-		return ops(), nil
+		return appconversation.TextAnswer{Text: ops()}, nil
 	})
 	runDone := make(chan error, 1)
 	go func() { runDone <- f.app.RunMaintenance(t.Context(), f.now) }()

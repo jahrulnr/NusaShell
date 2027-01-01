@@ -135,7 +135,7 @@ func TestMemoryConsolidationEval(t *testing.T) {
 		if err := json.Unmarshal(raw, &c); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		got, rawOps := runEvalCase(t, eng.conversations.Utility, c)
+		got, rawOps := runEvalCase(t, eng.conversations.RunText, c)
 		hit := make([]bool, len(got))
 		for _, e := range c.Expect {
 			expected++
@@ -225,15 +225,16 @@ func runEvalCase(t *testing.T, generate appmemory.Generator, c evalCase) ([]appm
 		}
 	}
 	rawOps := 0
-	app.UseGenerator(func(ctx context.Context, convID, system, user string) (string, error) {
-		reply, err := generate(ctx, convID, system, user)
+	app.UseGenerator(func(ctx context.Context, call appconversation.TextCall) (appconversation.TextAnswer, error) {
+		answer, err := generate(ctx, call)
+		reply := answer.Text
 		var parsed struct {
 			Ops []json.RawMessage `json:"ops"`
 		}
 		if i, j := strings.Index(reply, "{"), strings.LastIndex(reply, "}"); i >= 0 && j > i && json.Unmarshal([]byte(reply[i:j+1]), &parsed) == nil {
 			rawOps = len(parsed.Ops)
 		}
-		return reply, err
+		return answer, err
 	})
 	var sealed []entity.Message
 	for _, m := range c.Messages {

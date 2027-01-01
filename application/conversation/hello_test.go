@@ -232,9 +232,9 @@ func TestHelloAgentGreetsAndRecords(t *testing.T) {
 		t.Fatalf("one-shot user text = %q, want Language: id-ID", got)
 	}
 	rows := calls.recorded()
-	if len(rows) != 1 || rows[0].Purpose != enum.CallPurposeUtility ||
+	if len(rows) != 1 || rows[0].Purpose != enum.CallPurposeHello ||
 		rows[0].RuntimeID != "util-agent" || rows[0].ConversationID != "" || rows[0].Failed {
-		t.Fatalf("recorded = %+v, want one utility row against no conversation", rows)
+		t.Fatalf("recorded = %+v, want one hello row against no conversation", rows)
 	}
 }
 
@@ -250,8 +250,8 @@ func TestHelloAgentErrorIsItsOwn(t *testing.T) {
 		t.Fatalf("err = %v — the utility role's rewrite must not leak into hello", err)
 	}
 	rows := calls.recorded()
-	if len(rows) != 1 || !rows[0].Failed || rows[0].Purpose != enum.CallPurposeUtility {
-		t.Fatalf("recorded = %+v, want one failed utility row", rows)
+	if len(rows) != 1 || !rows[0].Failed || rows[0].Purpose != enum.CallPurposeHello {
+		t.Fatalf("recorded = %+v, want one failed hello row", rows)
 	}
 }
 
