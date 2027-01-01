@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,7 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 	})
 	t.Cleanup(app.Shutdown)
 
+	// A finished job leaves the list; a failed one stays there.
 	wait := func(j appllama.Job) {
 		t.Helper()
 		for {
@@ -114,16 +116,12 @@ func TestLocalModelsDoTheirJob(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, now := range st.Jobs {
-				if now.ID != j.ID {
-					continue
-				}
-				switch now.Phase {
-				case dservice.LlamaPhaseDone:
-					return
-				case dservice.LlamaPhaseFailed, dservice.LlamaPhaseStopped:
-					t.Fatalf("%s: %s\n%s", now.Label, now.Error, app.Log())
-				}
+			i := slices.IndexFunc(st.Jobs, func(now appllama.Job) bool { return now.ID == j.ID })
+			if i < 0 {
+				return
+			}
+			if now := st.Jobs[i]; now.Phase == dservice.LlamaPhaseFailed {
+				t.Fatalf("%s: %s\n%s", now.Label, now.Error, app.Log())
 			}
 			if ctx.Err() != nil {
 				t.Fatalf("still %+v\n%s", st.Jobs, app.Log())
