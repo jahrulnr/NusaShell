@@ -196,3 +196,77 @@ type DockerFresh struct {
 	// Volume: the working folder was made now too, and is empty.
 	Volume bool
 }
+
+// Actions of DockerSetupOffer.
+const (
+	DockerActionInstall = "install"
+	DockerActionStart   = "start"
+	// DockerActionJoin lets this user into the docker group.
+	DockerActionJoin = "join"
+	// DockerActionLinux switches Docker Desktop to Linux containers.
+	DockerActionLinux = "linux"
+	// DockerActionNone: only the owner can take the next step.
+	DockerActionNone = ""
+)
+
+// DockerTerms are terms the owner accepts before NusaShell may pass an
+// accept flag on.
+type DockerTerms struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+
+// DockerSetupOffer is the next step toward a usable Docker: what one click
+// would do here, and the commands that do the same by hand.
+type DockerSetupOffer struct {
+	Action string `json:"action"`
+	// CanRun: NusaShell can take the step itself.
+	CanRun bool `json:"canRun"`
+	// Title says the step in a few words, Text what stands in the way.
+	Title string `json:"title"`
+	Text  string `json:"text"`
+	// Steps are what the click does, in order.
+	Steps []string `json:"steps,omitempty"`
+	// Notes are said before the click: a password window, a restart.
+	Notes []string `json:"notes,omitempty"`
+	// Commands do it by hand.
+	Commands []string     `json:"commands,omitempty"`
+	Terms    *DockerTerms `json:"terms,omitempty"`
+}
+
+// DockerGuide is the written way to install Docker on this computer.
+type DockerGuide struct {
+	System   string               `json:"system"`
+	Sections []DockerGuideSection `json:"sections"`
+}
+
+// DockerGuideSection is one part of the guide.
+type DockerGuideSection struct {
+	Title    string   `json:"title"`
+	Text     string   `json:"text,omitempty"`
+	Commands []string `json:"commands,omitempty"`
+	LinkText string   `json:"linkText,omitempty"`
+	LinkURL  string   `json:"linkUrl,omitempty"`
+}
+
+// Restarts a setup can end with.
+const (
+	DockerRestartComputer = "computer"
+	DockerRestartSession  = "session"
+)
+
+// DockerSetupRun is one click.
+type DockerSetupRun struct {
+	Action string `json:"action"`
+	// AcceptTerms: the owner accepted DockerSetupOffer.Terms in the dialog.
+	AcceptTerms bool `json:"acceptTerms"`
+}
+
+// DockerSetup installs Docker and mends what keeps it from being used.
+type DockerSetup interface {
+	Offer(ctx context.Context, st DockerStatus) DockerSetupOffer
+	Guide(ctx context.Context) DockerGuide
+	// Run takes the step. restart names what has to happen before Docker can
+	// answer, "" for nothing. ready is asked whether Docker answers yet.
+	Run(ctx context.Context, in DockerSetupRun, ready func(context.Context) bool, step func(string), log io.Writer) (restart string, err error)
+}

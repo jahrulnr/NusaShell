@@ -58,7 +58,6 @@ func (s DockerSettings) Idle() time.Duration {
 	return time.Duration(s.IdleMinutes) * time.Minute
 }
 
-
 func (s DockerSettings) normalized() (DockerSettings, error) {
 	s.Folder = strings.TrimSpace(s.Folder)
 	if s.Folder == "" {
