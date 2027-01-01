@@ -102,6 +102,9 @@ func gatedStack(t *testing.T) (*ConversationApp, *repoconversation.ConversationR
 			Tools:    map[string]dservice.Tool{"gated": tool},
 		}},
 		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
+	// A follow-up turn may outlive the test body; its worker stops before the
+	// data directory goes.
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 	seed, _ := aggregate.NewConversation("room")
 	seed.SetTools([]valueobject.ToolSchema{tool.Schema()})
 	seed.SetProviderID("gw1")
@@ -252,6 +255,9 @@ func parkedStack(t *testing.T) (*ConversationApp, *repoconversation.Conversation
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
 		}},
 		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
+	// A follow-up turn may outlive the test body; its worker stops before the
+	// data directory goes.
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 	seed, _ := aggregate.NewConversation("room")
 	seed.SetProviderID("gw1")
 	seed.SetModelID("m1")

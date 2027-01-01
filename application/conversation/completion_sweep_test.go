@@ -146,6 +146,10 @@ func TestCompletionSweepDeliversFinishParkedBeforeShutdown(t *testing.T) {
 	if n := recordsInHistory(t, app2, "c_sweep"); n != 1 {
 		t.Fatalf("the sweep wrote %d completion records, want exactly one", n)
 	}
+	// The wake writes the completion to history before it asks the provider,
+	// so the count is read once its turn is over.
+	waitFor(t, "the wake turn asking the provider", func() bool { return calls.Load() > turnCalls })
+	waitIdle(t, app2, "c_sweep")
 	if got := calls.Load() - turnCalls; got != 1 {
 		t.Fatalf("provider calls after the sweep = %d, want exactly the one wake turn", got)
 	}

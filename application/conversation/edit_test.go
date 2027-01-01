@@ -322,6 +322,7 @@ func TestEditPreemptsRunningTool(t *testing.T) {
 			Tools:    map[string]dservice.Tool{"blocking": tool},
 		}},
 		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 	seed, _ := aggregate.NewConversation("room")
 	seed.SetTools([]valueobject.ToolSchema{tool.Schema()})
 	seed.SetProviderID("gw1")

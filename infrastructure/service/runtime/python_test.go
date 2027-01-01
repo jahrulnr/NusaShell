@@ -75,7 +75,8 @@ func TestHostPythonReusedWithoutDownload(t *testing.T) {
 func TestHostPythonDiscoveredAfterConstruction(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
 	t.Setenv("PATH", t.TempDir())
 	root := t.TempDir()
 	p := NewPython(reporuntime.NewLocal(root), root).(*Python)
@@ -85,6 +86,16 @@ func TestHostPythonDiscoveredAfterConstruction(t *testing.T) {
 	}
 	valid := filepath.Join(bin, "python3")
 	if err := os.WriteFile(valid, []byte(fakeInterpreter), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Debian and Ubuntu put a PATH in /etc/environment, which ranks ahead of
+	// the home directories, so their own python3 would win. The user's file
+	// outranks both on any host.
+	envd := filepath.Join(xdg, "environment.d")
+	if err := os.MkdirAll(envd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(envd, "99-path.conf"), []byte("PATH="+bin+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	p.artifact = func(context.Context) (artifact, error) {

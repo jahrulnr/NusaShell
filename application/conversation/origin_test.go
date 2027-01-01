@@ -193,6 +193,9 @@ func originStack(t *testing.T, svc dservice.TextModelService) (*ConversationApp,
 			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: svc},
 		}},
 		config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
+	// A follow-up turn may outlive the test body; its worker stops before the
+	// data directory goes.
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 	seed, _ := aggregate.NewConversation("room")
 	seed.SetProviderID("gw1")
 	seed.SetModelID("m1")
