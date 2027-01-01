@@ -115,8 +115,12 @@ func (r *ConversationRepository) SnapshotRoom(ctx context.Context, id, dstDir st
 // skipRoomEntry reports whether a room entry is store debris rather than
 // room content. The skip names are the store's own write-protocol debris,
 // which only ever sits at the room root — a tool-output file is content
-// whatever its name holds.
+// whatever its name holds. The history folder is skipped whole: it is written
+// from the messages the copy already has, and written again when needed.
 func skipRoomEntry(rel, name string) bool {
+	if first, _, nested := strings.Cut(filepath.ToSlash(rel), "/"); nested && first == historyDir {
+		return true
+	}
 	return filepath.Dir(rel) == "." && (name == lockFileName || transientName(name))
 }
 

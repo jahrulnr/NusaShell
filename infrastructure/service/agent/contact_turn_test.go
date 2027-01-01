@@ -89,7 +89,7 @@ func TestContactTurnAlwaysAskAndIsolation(t *testing.T) {
 	restricted := in
 	restricted.Inputs = []entity.Message{user}
 	restricted.AlwaysAsk = true
-	// The job withholds Transcript for a contact turn; the runtime's recap
+	// The job withholds History for a contact turn; the runtime's recap
 	// then reads only the room's filtered ReplayWindow.
 	// Scoped rules with no owner memory: the profile must not be read.
 	rules := valueobject.AccessRules{

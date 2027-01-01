@@ -18,14 +18,32 @@ import (
 // history holds it, so the original may change or go without moving a byte
 // of what was already sent. The same bytes from the same path are one copy,
 // and a file already in this conversation's store is referenced as it is.
-// Transcript answers the one file a conversation's written history lives
-// in: each Open replaces it whole when the writer closes, so a thread
-// keeps a single current snapshot however often one is written.
+// History answers the folder a conversation's readable past is written to,
+// made when it is missing.
 type ToolOutput interface {
 	Reserve(ctx context.Context, conversationID, callID string) (ToolOutputSpill, error)
 	Keep(ctx context.Context, conversationID, callID, mediaType string, data []byte) (valueobject.Attachment, error)
 	KeepRead(ctx context.Context, conversationID, sourcePath, mediaType string, data []byte) (valueobject.Attachment, error)
-	Transcript(ctx context.Context, conversationID string) (ToolOutputSpill, error)
+	History(ctx context.Context, conversationID string) (RoomHistory, error)
+}
+
+// RoomHistory is the folder one conversation keeps its past in for agents
+// that read it with their own tools. Everything in it is written from the
+// stored conversation and can be written again, so the store drops it where
+// keeping it would be wrong: an edit, a clear, a fork, and a backup never
+// carry it on. Names are relative to the folder, with forward slashes.
+type RoomHistory interface {
+	Path() string
+	// Names lists the files the folder holds.
+	Names() ([]string, error)
+	Read(name string) ([]byte, error)
+	// Write replaces one file whole: a reader meets the old file or the new
+	// one, never half of it.
+	Write(name string, data []byte) error
+	Remove(name string) error
+	// Kept answers how a file the conversation already stores beside its
+	// history is reached from the folder; "" when path is no such file.
+	Kept(path string) string
 }
 
 type ToolOutputSpill interface {

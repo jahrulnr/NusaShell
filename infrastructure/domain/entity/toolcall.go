@@ -156,12 +156,16 @@ func (t ToolCall) OutputWithMiddleTruncateWindow(head, tail string, total int, r
 // the recovery path. A failed spill has nothing to read, so callers keep a
 // plain error ref there.
 func SpillRef(path string, cappedMiB int) string {
-	const hint = " (read it with read_file or grep it with exec)"
 	if cappedMiB > 0 {
-		return fmt.Sprintf("spilled output (truncated at %d MiB): %s%s", cappedMiB, path, hint)
+		return fmt.Sprintf("spilled output (truncated at %d MiB): %s%s", cappedMiB, path, spillHint)
 	}
-	return "full output: " + path + hint
+	return spillWhole + path + spillHint
 }
+
+const (
+	spillWhole = "full output: "
+	spillHint  = " (read it with read_file or grep it with exec)"
+)
 
 func outputHead(s string, budget int) string {
 	if budget <= 0 {
@@ -259,6 +263,16 @@ func (t ToolCall) OutputBudget() int { return t.outputBudget }
 // complete output of an oversized result was written. Empty when no spill
 // copy exists.
 func (t ToolCall) SpillRef() string { return t.spillRef }
+
+// SpillPath is the file SpillRef names when it holds the complete output,
+// "" when there is none or it was capped.
+func (t ToolCall) SpillPath() string {
+	rest, whole := strings.CutPrefix(t.spillRef, spillWhole)
+	if !whole {
+		return ""
+	}
+	return strings.TrimSuffix(rest, spillHint)
+}
 
 // SetSpillRef records the spill reference for this call's result. The turn
 // boundary sets it when it writes the complete copy; repository hydration
