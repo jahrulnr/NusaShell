@@ -13,8 +13,10 @@ import (
 // bundles, reopen. Its fields are seams — the platform file wires the real
 // commands and waits, tests wire fakes.
 type bundleSwap struct {
-	unpack   func(zipPath, dir string) error
-	running  func() bool
+	unpack func(zipPath, dir string) error
+	// running answers an error when it cannot tell, which is never the same
+	// as "not running": the swap would pull the bundle from under the app.
+	running  func() (bool, error)
 	quit     func()
 	kill     func()
 	open     func() error
@@ -43,14 +45,22 @@ func (s bundleSwap) replace(zipPath, appPath string) error {
 	if info, err := os.Stat(fresh); err != nil || !info.IsDir() {
 		return fmt.Errorf("the Desktop archive has no %s", filepath.Base(appPath))
 	}
-	wasRunning := s.running()
+	wasRunning, err := s.running()
+	if err != nil {
+		return fmt.Errorf("NusaShell Desktop was not replaced, because it may be running: %w", err)
+	}
 	if wasRunning {
 		s.quit()
-		if !s.waitExit(s.quitWait) {
+		gone, err := s.waitExit(s.quitWait)
+		if err == nil && !gone {
 			s.kill()
-			if !s.waitExit(s.killWait) {
-				return errors.New("NusaShell Desktop did not quit, so it was not replaced")
-			}
+			gone, err = s.waitExit(s.killWait)
+		}
+		if err != nil {
+			return fmt.Errorf("NusaShell Desktop was not replaced, because it may still be running: %w", err)
+		}
+		if !gone {
+			return errors.New("NusaShell Desktop did not quit, so it was not replaced")
 		}
 	}
 	old := appPath + ".old"
@@ -80,14 +90,15 @@ func (s bundleSwap) replace(zipPath, appPath string) error {
 }
 
 // waitExit polls running every poll until the app is gone or wait passes.
-func (s bundleSwap) waitExit(wait time.Duration) bool {
+func (s bundleSwap) waitExit(wait time.Duration) (gone bool, err error) {
 	deadline := time.Now().Add(wait)
 	for {
-		if !s.running() {
-			return true
+		running, err := s.running()
+		if err != nil || !running {
+			return err == nil, err
 		}
 		if !time.Now().Before(deadline) {
-			return false
+			return false, nil
 		}
 		time.Sleep(s.poll)
 	}

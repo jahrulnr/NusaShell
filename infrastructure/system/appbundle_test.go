@@ -75,7 +75,7 @@ func TestReplaceNotRunning(t *testing.T) {
 	calls := &swapCalls{}
 	s := fastSwap()
 	s.unpack = unpackBundle(t)
-	s.running = func() bool { return false }
+	s.running = func() (bool, error) { return false, nil }
 	s.quit = func() { calls.quit++ }
 	s.kill = func() { calls.kill++ }
 	s.open = func() error { calls.open++; return nil }
@@ -101,7 +101,7 @@ func TestReplaceQuitsAfterQuit(t *testing.T) {
 	running := true
 	s := fastSwap()
 	s.unpack = unpackBundle(t)
-	s.running = func() bool { return running }
+	s.running = func() (bool, error) { return running, nil }
 	s.quit = func() { calls.quit++; running = false }
 	s.kill = func() { calls.kill++ }
 	s.open = func() error { calls.open++; return nil }
@@ -124,7 +124,7 @@ func TestReplaceDiesOnKill(t *testing.T) {
 	running := true
 	s := fastSwap()
 	s.unpack = unpackBundle(t)
-	s.running = func() bool { return running }
+	s.running = func() (bool, error) { return running, nil }
 	s.quit = func() { calls.quit++ } // ignored: app does not quit
 	s.kill = func() { calls.kill++; running = false }
 	s.open = func() error { calls.open++; return nil }
@@ -146,7 +146,7 @@ func TestReplaceNeverExits(t *testing.T) {
 	calls := &swapCalls{}
 	s := fastSwap()
 	s.unpack = unpackBundle(t)
-	s.running = func() bool { return true }
+	s.running = func() (bool, error) { return true, nil }
 	s.quit = func() { calls.quit++ }
 	s.kill = func() { calls.kill++ }
 	s.open = func() error { calls.open++; return nil }
@@ -172,7 +172,7 @@ func TestReplaceArchiveLacksBundle(t *testing.T) {
 	runningCalls := 0
 	s := fastSwap()
 	s.unpack = func(_, _ string) error { return nil } // writes nothing
-	s.running = func() bool { runningCalls++; return false }
+	s.running = func() (bool, error) { runningCalls++; return false, nil }
 
 	err := s.replace("archive.zip", appPath)
 	if err == nil || err.Error() != "the Desktop archive has no NusaShell.app" {
@@ -205,7 +205,7 @@ func TestReplaceFreshInstall(t *testing.T) {
 	appPath, _ := appPathFor(t)
 	s := fastSwap()
 	s.unpack = unpackBundle(t)
-	s.running = func() bool { return false }
+	s.running = func() (bool, error) { return false, nil }
 	s.quit = func() {}
 	s.kill = func() {}
 	s.open = func() error { return nil }
@@ -215,5 +215,36 @@ func TestReplaceFreshInstall(t *testing.T) {
 	}
 	if got := readMarker(t, appPath); got != "new" {
 		t.Fatalf("marker = %q, want new", got)
+	}
+}
+
+// Not being able to tell is not "not running": the app stays as it was.
+func TestReplaceRefusesWhenItCannotTellWhetherTheAppRuns(t *testing.T) {
+	for name, failAt := range map[string]int{"before the quit": 1, "while it quits": 2} {
+		t.Run(name, func(t *testing.T) {
+			appPath, parent := appPathFor(t)
+			writeMarker(t, appPath, "old")
+			asked := 0
+			s := bundleSwap{
+				unpack: unpackBundle(t),
+				running: func() (bool, error) {
+					if asked++; asked >= failAt {
+						return false, errors.New("pgrep: not found")
+					}
+					return true, nil
+				},
+				quit: func() {}, kill: func() { t.Error("killed on a guess") }, open: func() error { return nil },
+				poll: time.Millisecond, quitWait: 20 * time.Millisecond, killWait: 20 * time.Millisecond,
+			}
+			if err := s.replace("z.zip", appPath); err == nil || !strings.Contains(err.Error(), "pgrep: not found") {
+				t.Fatalf("err = %v", err)
+			}
+			if got := readMarker(t, appPath); got != "old" {
+				t.Fatalf("the app was replaced: %q", got)
+			}
+			if left := leftovers(t, parent); len(left) != 0 {
+				t.Fatalf("left behind: %v", left)
+			}
+		})
 	}
 }

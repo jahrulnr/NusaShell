@@ -3,6 +3,7 @@
 package system
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"time"
@@ -22,8 +23,17 @@ func ReplaceAppBundle(zipPath, appPath, bundleID string) error {
 			}
 			return nil
 		},
-		running: func() bool {
-			return exec.Command("pgrep", "-f", appPath+"/Contents/MacOS/").Run() == nil
+		running: func() (bool, error) {
+			// pgrep exits 1 when nothing matches; anything else is pgrep
+			// itself failing.
+			err := exec.Command("pgrep", "-f", appPath+"/Contents/MacOS/").Run()
+			if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+				return false, nil
+			}
+			if err != nil {
+				return false, fmt.Errorf("pgrep: %w", err)
+			}
+			return true, nil
 		},
 		quit: func() {
 			_ = exec.Command("osascript", "-e", `quit app id "`+bundleID+`"`).Run()
