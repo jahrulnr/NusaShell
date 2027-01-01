@@ -24,15 +24,14 @@ type Elicitor func(ctx context.Context, e valueobject.Elicitation) (valueobject.
 // ends; on ctx end it returns ctx's error and the runtime declines.
 type Approver func(ctx context.Context, req valueobject.ApprovalRequest) (optionID string, err error)
 
-// ThreadTranscript locates a thread's written history.
-type ThreadTranscript struct {
-	// Path is the JSONL file, one message per line, tool outputs included.
-	Path string
-	// Fields describes the shape of one line.
-	Fields string
-	// LiveSeq is the seq of the first message of the live context; the
-	// messages before it are sealed history only the file still holds.
-	LiveSeq int
+// ThreadHistory locates the folder a thread's past is written to for agents
+// that search it with their own tools. Zero when nothing was said yet.
+type ThreadHistory struct {
+	// Dir is the folder; its index.md says what is in it.
+	Dir string
+	// Seqs answers a live message's seq by its id: its position in the whole
+	// thread, the number the folder and the conversation tools use.
+	Seqs map[string]int
 }
 
 // LearnedSkills is where a room's turns may write learned skills and the
@@ -65,11 +64,12 @@ type AgentPrompt struct {
 	// — already joined into ExtraFolders — and the standing rule that says
 	// so. Isolated turns drop it with the room stores.
 	LearnedSkills LearnedSkills
-	// Transcript writes the whole thread before Input, sealed history
-	// included, to a file the agent can read. The runtime calls it only for
-	// a session that has to be told about earlier messages. Nil, or an
-	// error, leaves the recap without a file.
-	Transcript func(ctx context.Context) (ThreadTranscript, error)
+	// History brings the thread's history folder up to the message before
+	// Inputs, sealed history included, and says where it is. The runtime
+	// calls it before every prompt, so what the agent finds there is current
+	// when its own context is new, or was compacted. Nil, or an error, leaves
+	// the agent without the folder.
+	History func(ctx context.Context) (ThreadHistory, error)
 	// Inputs are the user messages this prompt carries, in history order.
 	// At least one, except a follow, which sends none.
 	Inputs []entity.Message

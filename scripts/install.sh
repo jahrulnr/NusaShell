@@ -201,6 +201,7 @@ install_tools() {
   local base=() media=() list="" pm install packages failed="" shown="" allowed=1
   command -v git >/dev/null 2>&1 || { base+=(git); list+=$'  git      projects and plugins\n'; }
   command -v unzip >/dev/null 2>&1 || { base+=(unzip); list+=$'  unzip    installing Kiro CLI\n'; }
+  command -v jq >/dev/null 2>&1 || { base+=(jq); list+=$'  jq       agents reading JSON files\n'; }
   command -v ffmpeg >/dev/null 2>&1 || { media+=(ffmpeg); list+=$'  ffmpeg   offline voice input (a large download)\n'; }
   [ -n "$list" ] || return 0
   printf 'Some NusaShell features need packages this machine does not have:\n%s' "$list"
@@ -247,6 +248,18 @@ install_tools() {
   [ "$pm" != pacman ] || install="pacman -Syu --needed"
   [ -z "$failed" ] ||
     echo "nusashell install: could not install$failed. NusaShell works without them; run as root later: $install$failed" >&2
+}
+
+# offer_jq_mac offers the one of those packages macOS may lack that Homebrew
+# brings as a small program. Newer macOS versions have their own jq. Without
+# Homebrew, a terminal, or a yes, nothing happens: NusaShell works without it.
+offer_jq_mac() {
+  ! command -v jq >/dev/null 2>&1 || return 0
+  command -v brew >/dev/null 2>&1 || return 0
+  ( : < /dev/tty ) 2>/dev/null || return 0
+  ask_yes "Agents read JSON files faster with jq, which this Mac does not have. Install it with Homebrew?" || return 0
+  brew install jq </dev/null ||
+    echo "nusashell install: could not install jq. NusaShell works without it; to try again: brew install jq" >&2
 }
 
 # desktop_repo_ready returns 0 when the signed APT repository's Release file
@@ -360,9 +373,10 @@ else
   "$tmp/$asset" serve install "${forward_args[@]}" </dev/null
 fi
 
-if [ "$os_name" = linux ]; then
-  install_tools
-fi
+case "$os_name" in
+  linux) install_tools ;;
+  darwin) offer_jq_mac ;;
+esac
 
 # Desktop failures after Core are installed keep Core and say so.
 desktop_fail() {

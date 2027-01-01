@@ -53,61 +53,6 @@ func (r *ToolOutputRepository) Reserve(ctx context.Context, conversationID, call
 	return toolOutputSpill{path: path}, nil
 }
 
-// transcriptFile is the one snapshot of a thread's history its folder holds.
-const transcriptFile = "transcript.jsonl"
-
-// transcriptSpill writes the snapshot beside its final name and renames it
-// into place on Close: a reader never meets a half-written file, a link
-// planted at the name is replaced rather than followed, and a write that
-// failed leaves the previous snapshot as it was.
-type transcriptSpill struct{ dir, path string }
-
-func (s transcriptSpill) Reference() string { return s.path }
-
-func (s transcriptSpill) Open() (io.WriteCloser, error) {
-	f, err := os.CreateTemp(s.dir, ".transcript-*.jsonl")
-	if err != nil {
-		return nil, err
-	}
-	return &replacingFile{File: f, path: s.path}, nil
-}
-
-type replacingFile struct {
-	*os.File
-	path   string
-	failed bool
-}
-
-func (f *replacingFile) Write(p []byte) (int, error) {
-	n, err := f.File.Write(p)
-	if err != nil {
-		f.failed = true
-	}
-	return n, err
-}
-
-func (f *replacingFile) Close() error {
-	err := f.File.Close()
-	if err == nil && f.failed {
-		err = fmt.Errorf("transcript %s: an earlier write failed", f.path)
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), f.path)
-	}
-	if err != nil {
-		os.Remove(f.Name())
-	}
-	return err
-}
-
-func (r *ToolOutputRepository) Transcript(ctx context.Context, conversationID string) (drepo.ToolOutputSpill, error) {
-	dir, err := r.outputDir(ctx, conversationID)
-	if err != nil {
-		return nil, err
-	}
-	return transcriptSpill{dir: dir, path: filepath.Join(dir, transcriptFile)}, nil
-}
-
 // mediaExt names stored media for its type, so a kept file opens as what
 // it is wherever its path is shown or reused.
 var mediaExt = map[string]string{
@@ -230,21 +175,34 @@ func (r *ToolOutputRepository) outputDir(ctx context.Context, conversationID str
 		return "", err
 	}
 	convDir := filepath.Join(r.root, conversationID)
+	if err := realRoom(convDir, conversationID); err != nil {
+		return "", err
+	}
+	return ownedDir(convDir, toolOutputDir)
+}
+
+// realRoom checks that the conversation is a directory of the store.
+func realRoom(convDir, conversationID string) error {
 	// Stat follows links. A conversation directory that is itself a
 	// symlink would make the spill Mkdir land at the link target, outside
 	// the store. Lstat sees the link; only a real directory is a room.
 	info, err := os.Lstat(convDir)
 	if err != nil {
-		return "", fmt.Errorf("exec conversation %s unavailable: %w", conversationID, err)
+		return fmt.Errorf("exec conversation %s unavailable: %w", conversationID, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("exec conversation %s is a symlink", conversationID)
+		return fmt.Errorf("exec conversation %s is a symlink", conversationID)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("exec conversation %s is not a directory", conversationID)
+		return fmt.Errorf("exec conversation %s is not a directory", conversationID)
 	}
-	spillDir := filepath.Join(convDir, toolOutputDir)
-	if err := os.Mkdir(spillDir, 0o700); err != nil && !os.IsExist(err) {
+	return nil
+}
+
+// ownedDir makes one of a room's own folders, private to the user.
+func ownedDir(parent, name string) (string, error) {
+	dir := filepath.Join(parent, name)
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
 		return "", fmt.Errorf("exec output dir: %w", err)
 	}
 	// A planted symlink would redirect the spill outside the store —
@@ -253,10 +211,10 @@ func (r *ToolOutputRepository) outputDir(ctx context.Context, conversationID str
 	// non-directories cannot redirect a write: the exclusive create
 	// on the joined path fails, and the caller reports that failure
 	// through the spill it reserved.
-	if info, err := os.Lstat(spillDir); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("exec output dir %s is a symlink", spillDir)
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("exec output dir %s is a symlink", dir)
 	}
-	return spillDir, nil
+	return dir, nil
 }
 
 func safeName(callID string) string {

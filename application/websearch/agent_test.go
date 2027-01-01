@@ -261,7 +261,7 @@ func TestAgentWebSearchPromptsOneThrowawayReadOnlySession(t *testing.T) {
 	if len(got.Inputs) == 0 || !strings.Contains(got.Inputs[0].Content(), "Query: latest Go version") || !strings.Contains(got.Inputs[0].Content(), "up to 7 pages") {
 		t.Fatalf("rendered input = %q", got.Inputs[0].Content())
 	}
-	if got.Workspace != fx.workspace || len(got.ExtraFolders) != 0 || len(got.MCPServers) != 0 || got.Model != "" || got.Persona != "" || got.Transcript != nil {
+	if got.Workspace != fx.workspace || len(got.ExtraFolders) != 0 || len(got.MCPServers) != 0 || got.Model != "" || got.Persona != "" || got.History != nil {
 		t.Fatalf("prompt wiring = %+v", got)
 	}
 	want := []valueobject.ConfigSelection{{ID: "mode", Value: "Read-Only"}, {ID: "effort", Value: "high"}, {ID: "model", Value: "fake-smart"}}

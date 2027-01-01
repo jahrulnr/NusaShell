@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -639,6 +640,25 @@ func (m Message) OwnerChat() bool {
 		return false
 	}
 	return valueobject.OwnerChat(m.origin, &m.chat)
+}
+
+// Speaker names who wrote the message for a reader of the thread: the
+// runtime and model behind a reply, when recorded, and for a user line what
+// From answers, with the owner's own lines as "User".
+func (m Message) Speaker() string {
+	if m.role == enum.RoleAssistant {
+		if by := m.author.Label(); by != "" {
+			return "Assistant (" + by + ")"
+		}
+		return "Assistant"
+	}
+	from := m.From()
+	if from == "" || from == "owner" {
+		return "User"
+	}
+	r := []rune(from)
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
 }
 
 // From names who sent this user line, in one line a reader can show.

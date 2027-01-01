@@ -212,9 +212,9 @@ cat > "$FIX/bin/id" <<'EOF'
 #!/usr/bin/env bash
 if [ -n "${FAKE_ID_U:-}" ]; then echo "$FAKE_ID_U"; else exec /usr/bin/id "$@"; fi
 EOF
-# git, unzip and ffmpeg stand in for the system packages install_tools
+# git, unzip, jq and ffmpeg stand in for the system packages install_tools
 # looks for; the package managers log their argv to PM_LOG.
-for t in git unzip ffmpeg; do
+for t in git unzip jq ffmpeg; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$FIX/bin/$t"
 done
 for pm in dnf yum pacman apk zypper; do
@@ -247,7 +247,7 @@ EOF
 chmod +x "$FIX/bin/"*
 
 # realbin holds links to the real tools install.sh and the stubs call, so a
-# test PATH can drop /usr/bin entirely and keep git, unzip, ffmpeg and every
+# test PATH can drop /usr/bin entirely and keep git, unzip, jq, ffmpeg and every
 # package manager out. Package-manager stubs live in $FIX/bin and are linked
 # per case.
 REALBIN=$FIX/realbin
@@ -814,7 +814,7 @@ expect_lacks "mingw ps exit 7: core asset never downloaded" "$(file_text "$WORK/
 # mkcase DIR EXCLUDE... links every stub but the excluded names into DIR, so
 # a case gets exactly the tools it wants on PATH (with $REALBIN for the real
 # ones). install_tools cases run with PATH=$CB:$REALBIN — no /usr/bin, so no
-# real git, unzip, ffmpeg or package manager can leak in.
+# real git, unzip, jq, ffmpeg or package manager can leak in.
 mkcase() {
   local dir=$1 f b; shift
   mkdir -p "$dir"
@@ -831,7 +831,7 @@ printf 'y\nn\n' > "$WORK/in_tools_y"
 printf '\nn\n' > "$WORK/in_tools_enter"
 printf 'n\nn\n' > "$WORK/in_tools_n"
 
-# T1: everything present — the default stubs satisfy all three tools, so
+# T1: everything present — the default stubs satisfy all four tools, so
 # install_tools returns before it looks for a package manager or sudo.
 reset_logs
 out=$(setsid env "DISPLAY=:99" "${BASE_ENV[@]}" bash "$INSTALL" --no-service 2>&1); code=$?
@@ -841,35 +841,36 @@ expect_eq "tools all present: no apt" "" "$(file_text "$WORK/apt.log")"
 expect_eq "tools all present: no pm" "" "$(file_text "$WORK/pm.log")"
 expect_eq "tools all present: no sudo" "" "$(file_text "$WORK/sudo.log")"
 
-# T2a: user with a terminal answers y — the list names all three, apt-get
-# update runs, then git+unzip, then ffmpeg as its own step; the Desktop
+# T2a: user with a terminal answers y — the list names all four, apt-get
+# update runs, then git+unzip+jq, then ffmpeg as its own step; the Desktop
 # offer still follows and 'n' keeps Core only.
-CB=$WORK/c2a; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c2a; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" python3 "$FIX/pty_run.py" "$WORK/in_tools_y" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools y: exit 0" 0 "$code"
 expect_has "tools y: list header" "$out" "Some NusaShell features need packages this machine does not have:"
 expect_has "tools y: git line" "$out" "git      projects and plugins"
 expect_has "tools y: unzip line" "$out" "unzip    installing Kiro CLI"
+expect_has "tools y: jq line" "$out" "jq       agents reading JSON files"
 expect_has "tools y: ffmpeg line" "$out" "ffmpeg   offline voice input (a large download)"
 expect_has "tools y: question" "$out" "Install now with apt-get?"
 expect_has "tools y: apt update" "$(file_text "$WORK/apt.log")" "apt-get update"
-expect_has "tools y: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "tools y: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip jq"
 expect_has "tools y: media install" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
 expect_has "tools y: desktop offer follows" "$out" "Do you want desktop app?"
 expect_lacks "tools y: no desktop install" "$(file_text "$WORK/apt.log")" "nusashell-desktop"
 expect_has "tools y: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
 
 # T2b: Enter means yes too.
-CB=$WORK/c2b; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c2b; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" python3 "$FIX/pty_run.py" "$WORK/in_tools_enter" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools Enter: exit 0" 0 "$code"
-expect_has "tools Enter: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "tools Enter: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip jq"
 expect_has "tools Enter: media install" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
 
 # T3: answer n — nothing is installed, exit 0, the Desktop offer still runs.
-CB=$WORK/c3; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c3; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" python3 "$FIX/pty_run.py" "$WORK/in_tools_n" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools n: exit 0" 0 "$code"
@@ -881,7 +882,7 @@ expect_has "tools n: core installed" "$(file_text "$WORK/serve.log")" "serve ins
 
 # T4: the terminal closes without an answer — same as n. --no-desktop keeps
 # the Desktop question out so the single EOF lands on the tools question.
-CB=$WORK/c4; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c4; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" python3 "$FIX/pty_run.py" "$WORK/in_eof" bash "$INSTALL" --no-service --no-desktop 2>&1); code=$?
 expect_eq "tools EOF: exit 0" 0 "$code"
@@ -891,32 +892,32 @@ expect_has "tools EOF: question asked" "$out" "Install now with apt-get?"
 expect_has "tools EOF: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
 
 # T5: root installs without a question and without sudo.
-CB=$WORK/c5; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c5; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools root: exit 0" 0 "$code"
 expect_has "tools root: list still printed" "$out" "Some NusaShell features"
 expect_lacks "tools root: no question" "$out" "Install now with"
 expect_has "tools root: apt update" "$(file_text "$WORK/apt.log")" "apt-get update"
-expect_has "tools root: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "tools root: base install" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip jq"
 expect_has "tools root: media install" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
 expect_eq "tools root: no sudo" "" "$(file_text "$WORK/sudo.log")"
 
 # T6: no terminal — the command is printed, nothing runs, exit 0.
-CB=$WORK/c6; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c6; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools no-tty: exit 0" 0 "$code"
-expect_has "tools no-tty: command printed" "$out" "To add them, run as root: apt-get install -y git unzip ffmpeg"
+expect_has "tools no-tty: command printed" "$out" "To add them, run as root: apt-get install -y git unzip jq ffmpeg"
 expect_eq "tools no-tty: no apt" "" "$(file_text "$WORK/apt.log")"
 expect_has "tools no-tty: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"
 
 # T7: sudo missing — same printed command.
-CB=$WORK/c7; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper sudo
+CB=$WORK/c7; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper sudo
 reset_logs
 out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools no-sudo: exit 0" 0 "$code"
-expect_has "tools no-sudo: command printed" "$out" "To add them, run as root: apt-get install -y git unzip ffmpeg"
+expect_has "tools no-sudo: command printed" "$out" "To add them, run as root: apt-get install -y git unzip jq ffmpeg"
 expect_eq "tools no-sudo: no apt" "" "$(file_text "$WORK/apt.log")"
 
 # T8: only ffmpeg missing — one list line, one install step.
@@ -930,40 +931,40 @@ expect_lacks "tools ffmpeg-only: no unzip line" "$out" "unzip    installing"
 expect_eq "tools ffmpeg-only: no base install" "$(file_text "$WORK/apt.log" | grep -c 'install -y git')" "0"
 expect_has "tools ffmpeg-only: media install" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
 
-# T9: git and unzip install, ffmpeg fails — exit 0 and the message names
+# T9: git, unzip and jq install, ffmpeg fails — exit 0 and the message names
 # only ffmpeg.
-CB=$WORK/c9; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c9; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "APT_FAIL_MATCH=ffmpeg" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools ffmpeg-fail: exit 0" 0 "$code"
-expect_has "tools ffmpeg-fail: base still installed" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "tools ffmpeg-fail: base still installed" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip jq"
 expect_has "tools ffmpeg-fail: message" "$out" "could not install ffmpeg."
 expect_has "tools ffmpeg-fail: rerun hint" "$out" "run as root later: apt-get install -y ffmpeg"
 expect_lacks "tools ffmpeg-fail: git not named" "$out" "could not install git"
 
 # T9b: a refused sudo password is asked for once, not at every step.
-CB=$WORK/c9b; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c9b; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(env "DISPLAY=:99" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "SUDO_DENY=1" python3 "$FIX/pty_run.py" "$WORK/in_tools_y" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools sudo-denied: exit 0" 0 "$code"
 expect_eq "tools sudo-denied: asked once" "sudo true" "$(file_text "$WORK/sudo.log")"
 expect_eq "tools sudo-denied: no apt" "" "$(file_text "$WORK/apt.log")"
-expect_has "tools sudo-denied: message" "$out" "could not install git unzip ffmpeg."
+expect_has "tools sudo-denied: message" "$out" "could not install git unzip jq ffmpeg."
 expect_has "tools sudo-denied: desktop offer follows" "$out" "Do you want desktop app?"
 
 # T9c: a pacman that cannot find the packages needs a synced database, so
 # the printed command upgrades the system.
-CB=$WORK/c9c; mkcase "$CB" git unzip ffmpeg apt-get dnf yum apk zypper
+CB=$WORK/c9c; mkcase "$CB" git unzip jq ffmpeg apt-get dnf yum apk zypper
 reset_logs
 out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "PM_EXIT=1" "OS_RELEASE=$FIX/os/arch" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "tools pacman-fail: exit 0" 0 "$code"
-expect_has "tools pacman-fail: hint" "$out" "run as root later: pacman -Syu --needed git unzip ffmpeg"
+expect_has "tools pacman-fail: hint" "$out" "run as root later: pacman -Syu --needed git unzip jq ffmpeg"
 
 # T10: os-release picks the manager; dnf/yum install ffmpeg-free instead.
 run_pm_case() { # name osrelease-fixture pm1 [pm2...]
   local name=$1 fixture=$2; shift 2
   local cb=$WORK/pm-$name
-  mkcase "$cb" git unzip ffmpeg apt-get dnf yum pacman apk zypper
+  mkcase "$cb" git unzip jq ffmpeg apt-get dnf yum pacman apk zypper
   for pm in "$@"; do ln -sf "$FIX/bin/$pm" "$cb/$pm"; done
   reset_logs
   out=$(setsid env "${BASE_ENV[@]}" "PATH=$cb:$REALBIN" "FAKE_ID_U=0" "OS_RELEASE=$FIX/os/$fixture" bash "$INSTALL" --no-service 2>&1)
@@ -972,62 +973,62 @@ run_pm_case() { # name osrelease-fixture pm1 [pm2...]
 }
 run_pm_case "debian" debian apt-get
 expect_has "debian: update" "$(file_text "$WORK/apt.log")" "apt-get update"
-expect_has "debian: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "debian: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip jq"
 expect_has "debian: media" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
 expect_eq "debian: no pm log" "" "$(file_text "$WORK/pm.log")"
 
 run_pm_case "ubuntu" ubuntu apt-get
-expect_has "ubuntu: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "ubuntu: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip jq"
 expect_has "ubuntu: media" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
 
 run_pm_case "linuxmint" linuxmint apt-get
-expect_has "linuxmint: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "linuxmint: base" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip jq"
 
 run_pm_case "fedora" fedora dnf
-expect_has "fedora: base" "$(file_text "$WORK/pm.log")" "dnf install -y git unzip"
+expect_has "fedora: base" "$(file_text "$WORK/pm.log")" "dnf install -y git unzip jq"
 expect_has "fedora: media ffmpeg-free" "$(file_text "$WORK/pm.log")" "dnf install -y ffmpeg-free"
 if grep -q 'install -y ffmpeg$' "$WORK/pm.log"; then bad "fedora: plain ffmpeg installed"; else ok "fedora: no plain ffmpeg"; fi
 expect_eq "fedora: no apt" "" "$(file_text "$WORK/apt.log")"
 
 run_pm_case "rocky-yum" rocky yum
-expect_has "rocky-yum: base" "$(file_text "$WORK/pm.log")" "yum install -y git unzip"
+expect_has "rocky-yum: base" "$(file_text "$WORK/pm.log")" "yum install -y git unzip jq"
 expect_has "rocky-yum: media ffmpeg-free" "$(file_text "$WORK/pm.log")" "yum install -y ffmpeg-free"
 
 run_pm_case "arch" arch pacman
-expect_has "arch: base" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip"
+expect_has "arch: base" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip jq"
 expect_has "arch: media" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm ffmpeg"
 
 run_pm_case "manjaro" manjaro pacman
-expect_has "manjaro: base" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip"
+expect_has "manjaro: base" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip jq"
 
 run_pm_case "alpine" alpine apk
-expect_has "alpine: base" "$(file_text "$WORK/pm.log")" "apk add --no-cache git unzip"
+expect_has "alpine: base" "$(file_text "$WORK/pm.log")" "apk add --no-cache git unzip jq"
 expect_has "alpine: media" "$(file_text "$WORK/pm.log")" "apk add --no-cache ffmpeg"
 
 run_pm_case "tumbleweed" opensuse-tumbleweed zypper
-expect_has "tumbleweed: base" "$(file_text "$WORK/pm.log")" "zypper --non-interactive install git unzip"
+expect_has "tumbleweed: base" "$(file_text "$WORK/pm.log")" "zypper --non-interactive install git unzip jq"
 expect_has "tumbleweed: media" "$(file_text "$WORK/pm.log")" "zypper --non-interactive install ffmpeg"
 
 # T11: arch with apt-get also on PATH still picks pacman — the family's
 # manager is tried before the PATH fallback.
-CB=$WORK/c11; mkcase "$CB" git unzip ffmpeg dnf yum apk zypper
+CB=$WORK/c11; mkcase "$CB" git unzip jq ffmpeg dnf yum apk zypper
 ln -sf "$FIX/bin/pacman" "$CB/pacman"; ln -sf "$FIX/bin/apt-get" "$CB/apt-get"
 reset_logs
 out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "OS_RELEASE=$FIX/os/arch" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "arch+apt: exit 0" 0 "$code"
-expect_has "arch+apt: pacman ran" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip"
+expect_has "arch+apt: pacman ran" "$(file_text "$WORK/pm.log")" "pacman -S --needed --noconfirm git unzip jq"
 expect_eq "arch+apt: apt unused" "" "$(file_text "$WORK/apt.log")"
 
 # T12a: unknown distro falls back to a manager on PATH.
-CB=$WORK/c12a; mkcase "$CB" git unzip ffmpeg apt-get dnf yum pacman apk zypper
+CB=$WORK/c12a; mkcase "$CB" git unzip jq ffmpeg apt-get dnf yum pacman apk zypper
 ln -sf "$FIX/bin/dnf" "$CB/dnf"
 reset_logs
 out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "OS_RELEASE=$FIX/os/unknown" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "unknown+dnf: exit 0" 0 "$code"
-expect_has "unknown+dnf: dnf ran" "$(file_text "$WORK/pm.log")" "dnf install -y git unzip"
+expect_has "unknown+dnf: dnf ran" "$(file_text "$WORK/pm.log")" "dnf install -y git unzip jq"
 
 # T12b: unknown distro and no manager — the sentence, exit 0.
-CB=$WORK/c12b; mkcase "$CB" git unzip ffmpeg apt-get dnf yum pacman apk zypper
+CB=$WORK/c12b; mkcase "$CB" git unzip jq ffmpeg apt-get dnf yum pacman apk zypper
 reset_logs
 out=$(setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "OS_RELEASE=$FIX/os/unknown" bash "$INSTALL" --no-service 2>&1); code=$?
 expect_eq "unknown none: exit 0" 0 "$code"
@@ -1036,7 +1037,7 @@ expect_eq "unknown none: no apt" "" "$(file_text "$WORK/apt.log")"
 expect_eq "unknown none: no pm" "" "$(file_text "$WORK/pm.log")"
 
 # T13: macOS never runs install_tools, even with every tool missing.
-CB=$WORK/c13; mkcase "$CB" git unzip ffmpeg apt-get dnf yum pacman apk zypper sudo
+CB=$WORK/c13; mkcase "$CB" git unzip jq ffmpeg apt-get dnf yum pacman apk zypper sudo
 reset_logs
 out=$(env "${MAC_ENV[@]}" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service --no-desktop 2>&1); code=$?
 expect_eq "mac tools: exit 0" 0 "$code"
@@ -1044,14 +1045,40 @@ expect_lacks "mac tools: no list" "$out" "Some NusaShell features"
 expect_eq "mac tools: no apt" "" "$(file_text "$WORK/apt.log")"
 expect_eq "mac tools: no pm" "" "$(file_text "$WORK/pm.log")"
 
+# T13b: macOS with Homebrew and no jq — a terminal is asked, n and no
+# terminal install nothing, and a Mac that has jq is never asked.
+CB=$WORK/c13b; mkcase "$CB" jq sudo
+printf '#!/usr/bin/env bash\necho "brew $*" >> "$PM_LOG"\nexit "${PM_EXIT:-0}"\n' > "$CB/brew"; chmod +x "$CB/brew"
+mac_jq() { # answers-file [VAR=value...]
+  local answers=$1; shift
+  reset_logs
+  out=$(env "${MAC_ENV[@]}" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "$@" python3 "$FIX/pty_run.py" "$answers" bash "$INSTALL" --no-service --no-desktop 2>&1); code=$?
+}
+mac_jq "$WORK/in_tools_y"
+expect_eq "mac jq y: exit 0" 0 "$code"
+expect_eq "mac jq y: installed" "brew install jq" "$(file_text "$WORK/pm.log")"
+mac_jq "$WORK/in_tools_n"
+expect_has "mac jq n: asked" "$out" "Install it with Homebrew?"
+expect_eq "mac jq n: nothing installed" "" "$(file_text "$WORK/pm.log")"
+mac_jq "$WORK/in_tools_y" "PM_EXIT=1"
+expect_eq "mac jq fail: exit 0" 0 "$code"
+expect_has "mac jq fail: message" "$out" "could not install jq"
+reset_logs
+out=$(setsid env "${MAC_ENV[@]}" "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" bash "$INSTALL" --no-service --no-desktop 2>&1); code=$?
+expect_eq "mac jq no-tty: exit 0" 0 "$code"
+expect_eq "mac jq no-tty: nothing installed" "" "$(file_text "$WORK/pm.log")"
+ln -sf "$FIX/bin/jq" "$CB/jq"
+mac_jq "$WORK/in_tools_y"
+expect_lacks "mac jq present: not asked" "$out" "Homebrew"
+
 # T14: piped through stdin with an apt stub that drains stdin — every apt
 # call carries </dev/null, so the rest of the script still runs.
-CB=$WORK/c14; mkcase "$CB" git unzip ffmpeg dnf yum pacman apk zypper
+CB=$WORK/c14; mkcase "$CB" git unzip jq ffmpeg dnf yum pacman apk zypper
 reset_logs
 out=$(cat "$INSTALL" | setsid env "${BASE_ENV[@]}" "PATH=$CB:$REALBIN" "FAKE_ID_U=0" "APT_EAT_STDIN=1" bash -s -- --no-service 2>&1); code=$?
 expect_eq "piped stdin: exit 0" 0 "$code"
 expect_has "piped stdin: update ran" "$(file_text "$WORK/apt.log")" "apt-get update"
-expect_has "piped stdin: base install ran" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip"
+expect_has "piped stdin: base install ran" "$(file_text "$WORK/apt.log")" "apt-get install -y git unzip jq"
 expect_has "piped stdin: media install ran" "$(file_text "$WORK/apt.log")" "apt-get install -y ffmpeg"
 expect_has "piped stdin: script reached the end" "$out" "NusaShell Desktop skipped"
 expect_has "piped stdin: core installed" "$(file_text "$WORK/serve.log")" "serve install --no-service"

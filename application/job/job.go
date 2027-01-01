@@ -213,8 +213,8 @@ type Deps struct {
 	// Approvals holds the permission requests those agents raise. All
 	// three may be nil when the composition registers no agent runtime.
 	Agents drepo.Agent
-	// ToolOutputs keeps the transcript a fresh agent session is pointed at;
-	// nil sends the recap without one.
+	// ToolOutputs keeps the history folder a room's agent reads; nil leaves
+	// it without one.
 	ToolOutputs  drepo.ToolOutput
 	AgentRuntime dservice.AgentRuntime
 	// AgentCatalog is the persisted per-agent offered surface — what a pick
