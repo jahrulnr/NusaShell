@@ -71,6 +71,18 @@ func RunWorkloadExec([]string) error {
 
 // WindowsHostMemoryBytes returns total physical memory or zero on a failed probe.
 func WindowsHostMemoryBytes() int64 {
+	total, _ := windowsMemory()
+	return total
+}
+
+// AvailableMemoryBytes returns the physical memory programs can take right
+// now, or zero on a failed probe.
+func AvailableMemoryBytes() int64 {
+	_, free := windowsMemory()
+	return free
+}
+
+func windowsMemory() (total, available int64) {
 	var status struct {
 		Length, MemoryLoad           uint32
 		TotalPhys, AvailPhys         uint64
@@ -81,7 +93,7 @@ func WindowsHostMemoryBytes() int64 {
 	status.Length = uint32(unsafe.Sizeof(status))
 	ok, _, _ := globalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status)))
 	if ok == 0 {
-		return 0
+		return 0, 0
 	}
-	return int64(status.TotalPhys)
+	return int64(status.TotalPhys), int64(status.AvailPhys)
 }

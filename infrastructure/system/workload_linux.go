@@ -575,13 +575,19 @@ func PreferOOMKill(pid int) error {
 }
 
 // HostMemoryBytes reports MemTotal — the automatic total cap's base.
-func HostMemoryBytes() int64 {
+func HostMemoryBytes() int64 { return memInfo("MemTotal:") }
+
+// AvailableMemoryBytes reports MemAvailable — what programs can take right
+// now, counting the file cache the kernel gives back. Zero when unknown.
+func AvailableMemoryBytes() int64 { return memInfo("MemAvailable:") }
+
+func memInfo(key string) int64 {
 	raw, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
 		return 0
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
-		if !strings.HasPrefix(line, "MemTotal:") {
+		if !strings.HasPrefix(line, key) {
 			continue
 		}
 		fields := strings.Fields(line)
