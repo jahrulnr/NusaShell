@@ -126,6 +126,14 @@ func TestLiveContainer(t *testing.T) {
 			t.Fatalf("still running:\n%s", out)
 		}
 	})
+	t.Run("out of memory", func(t *testing.T) {
+		if out, exit := run(t, remote.Command{Script: "kill -9 $$"}); exit.Code != 137 || strings.Contains(out, "out of memory") {
+			t.Fatalf("a plain kill: out = %q, exit = %+v", out, exit)
+		}
+		if out, exit := run(t, remote.Command{Script: "exec tail /dev/zero"}); exit.Code != 137 || !strings.Contains(out, "out of memory") {
+			t.Fatalf("out = %q, exit = %+v", out, exit)
+		}
+	})
 	t.Run("canceled start", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		p, err := box.Start(ctx, remote.Command{Script: "sleep 303"})

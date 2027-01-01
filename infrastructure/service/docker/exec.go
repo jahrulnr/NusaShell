@@ -255,12 +255,11 @@ func (e *exitError) Error() string {
 // Process is one running command in a container. Read drains its merged
 // output.
 type Process struct {
-	box  *Box
-	s    *stream
-	out  io.Reader
-	pid  int
-	tty  bool
-	note func() string
+	box *Box
+	s   *stream
+	out io.Reader
+	pid int
+	tty bool
 
 	exited chan struct{}
 	ended  sync.Once
@@ -423,10 +422,8 @@ func (p *Process) Wait() remote.Exit {
 func (p *Process) Drain(w io.Writer) remote.Exit {
 	hangUp := func() { _ = p.s.conn.Close() }
 	exit := remote.Drain(p, w, p.Wait, hangUp, hangUp)
-	if exit.Err == nil && exit.Code == 137 && p.note != nil {
-		if note := p.note(); note != "" {
-			_, _ = io.WriteString(w, "\n"+note+"\n")
-		}
+	if exit.Err == nil && exit.Code == 137 && p.box.starved() {
+		_, _ = io.WriteString(w, "\nThe container ran out of memory, and its kernel stopped this command.\n")
 	}
 	_ = p.s.conn.Close()
 	return exit
@@ -480,6 +477,16 @@ func (p *Process) signal(name string) error {
 		return nil // the container itself stopped, and everything with it
 	}
 	return err
+}
+
+// starved reports whether the kernel has stopped something in the container
+// for want of memory. Exit code 137 alone does not tell that from a kill.
+func (b *Box) starved() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	defer cancel()
+	out, err := b.outputAs(ctx, "", `cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null; :`, nil)
+	_, count, found := strings.Cut(string(out), "oom_kill ")
+	return err == nil && found && !strings.HasPrefix(count, "0")
 }
 
 // gone reports an answer that means the container does not run.

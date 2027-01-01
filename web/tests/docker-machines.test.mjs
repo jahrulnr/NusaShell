@@ -152,7 +152,7 @@ test('a container deleted elsewhere goes when the server says so', async () => {
   routes({ 'GET /api/docker/containers': () => ({ items }) });
   await loadDockerContainers();
   items = [];
-  resourceChanged('docker-container', 'dkr_1');
+  resourceChanged({ kind: 'docker-container', id: 'dkr_1' });
   await until(() => state.dockerContainers.items.length === 0, 'the list never read again');
 });
 
