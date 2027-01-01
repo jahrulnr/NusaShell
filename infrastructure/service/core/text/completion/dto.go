@@ -159,9 +159,13 @@ type UsageBody struct {
 	TotalTokens      int  `json:"total_tokens"`
 	PromptDetails    struct {
 		CachedTokens *int `json:"cached_tokens"`
+		// OpenRouter and Venice report the cache write here, Alibaba and
+		// Venice as the creation spelling.
+		CacheWrite         *int `json:"cache_write_tokens"`
+		CacheCreationInput *int `json:"cache_creation_input_tokens"`
 	} `json:"prompt_tokens_details"`
 	CacheWrite *int `json:"cache_write_tokens"`
-	// Anthropic-via-OpenRouter spells cache write differently.
+	// LiteLLM and NanoGPT keep Anthropic's spelling beside the total.
 	CacheCreationInput *int `json:"cache_creation_input_tokens"`
 }
 

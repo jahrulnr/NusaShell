@@ -77,6 +77,7 @@ type openCodeResponsesResponse struct {
 		TotalTokens  *int `json:"total_tokens"`
 		InputDetails struct {
 			CachedTokens *int `json:"cached_tokens"`
+			CacheWrite   *int `json:"cache_write_tokens"`
 		} `json:"input_tokens_details"`
 	} `json:"usage"`
 }
@@ -115,7 +116,7 @@ func (c *openCodeClient) search(ctx context.Context, p service.WebProvider, args
 	}
 	service.CallMeterOf(ctx).Add(service.CallUsage{
 		Input: response.Usage.InputTokens, CacheRead: response.Usage.InputDetails.CachedTokens,
-		Output: response.Usage.OutputTokens, Total: response.Usage.TotalTokens,
+		CacheWrite: response.Usage.InputDetails.CacheWrite, Output: response.Usage.OutputTokens, Total: response.Usage.TotalTokens,
 	})
 
 	var (

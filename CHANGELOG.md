@@ -125,6 +125,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- **Telemetry and price estimates count prompt-cache writes.** OpenAI's newest models, OpenRouter, Venice, and Alibaba report them in a place NusaShell did not read, so they were shown and priced as ordinary input. They now have their own count and rate, in chats, one-shot tasks, and web searches a provider runs. Calls recorded before this keep the old split.
 - **A Python that cannot run here is no longer downloaded.** On Linux, NusaShell took the glibc build of its private Python whenever it could not tell which C library the system uses, so a musl system without `ldd` got one that does not start. It now looks at the installed loader too, and when that does not tell either, it asks you to install Python instead of guessing.
 - **A damaged document converter repairs itself.** A stored `office2pdf` that no longer runs was used anyway and failed on the first conversion. It is now checked on each launch and downloaded again when it is broken.
 - **On Windows and macOS, a browser counts as working only after it started.** NusaShell called a Chrome it had only found installed, and an install done, without starting it, so a missing system file showed up on the first page. An install now ends by starting the browser out of sight, **Settings → Tools → Browser** marks one that has only been found, a browser that fails to start is named and the next one found is used, and `nusashell browser status` checks it for you.

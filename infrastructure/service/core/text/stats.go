@@ -23,6 +23,29 @@ func TokenCount(n *int) int {
 	return *n
 }
 
+// FirstCount picks one counter among the places a provider may report it:
+// the first that counts something, else the first reported at all. Gateways
+// repeat one number under several spellings, so they are never added up.
+func FirstCount(counts ...*int) *int {
+	var reported *int
+	for _, n := range counts {
+		if n != nil && *n != 0 {
+			return n
+		}
+		if reported == nil {
+			reported = n
+		}
+	}
+	return reported
+}
+
+// WrittenWithin reads a cache write as part of an inclusive input total. A
+// gateway that counts writes outside its total keeps its answer: only the
+// part that fits leaves the uncached input.
+func WrittenWithin(total, cacheRead, cacheWrite *int) int {
+	return min(TokenCount(cacheWrite), max(0, TokenCount(total)-TokenCount(cacheRead)))
+}
+
 // Attempt accumulates the per-request metrics one provider call leaves
 // behind: Send constructs it just before the POST (the clock starts there),
 // the stream reader calls MarkFirst on the first payload event, and Record

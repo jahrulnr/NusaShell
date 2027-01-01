@@ -127,20 +127,23 @@ func decodeUsage(u *UsageBody) (valueobject.Usage, error) {
 	if u == nil {
 		return valueobject.Usage{}, nil
 	}
-	cacheWrite := coretext.TokenCount(u.CacheWrite)
-	if cacheWrite == 0 {
-		cacheWrite = coretext.TokenCount(u.CacheCreationInput)
-	}
-	return valueobject.NewUsageFromTotal(coretext.TokenCount(u.PromptTokens), coretext.TokenCount(u.PromptDetails.CachedTokens), cacheWrite, u.CompletionTokens)
+	raw := u.rawUsage()
+	cacheWrite := coretext.WrittenWithin(raw.Input, raw.CacheRead, coretext.FirstCount(raw.CacheWrite, raw.CacheCreationInput))
+	return valueobject.NewUsageFromTotal(coretext.TokenCount(raw.Input), coretext.TokenCount(raw.CacheRead), cacheWrite, u.CompletionTokens)
 }
 
-// rawUsage preserves both cache-write aliases exactly as the wire reported
-// them; normalized decoding still follows the existing cacheWrite-first rule.
+// rawUsage preserves both cache-write spellings as the wire reported them,
+// inside prompt_tokens_details or beside it; normalized decoding takes the
+// cacheWrite one first.
 func (u *UsageBody) rawUsage() valueobject.RawTokenUsage {
 	if u == nil {
 		return valueobject.RawTokenUsage{}
 	}
-	return valueobject.RawTokenUsage{Input: u.PromptTokens, CacheRead: u.PromptDetails.CachedTokens, CacheWrite: u.CacheWrite, CacheCreationInput: u.CacheCreationInput}
+	return valueobject.RawTokenUsage{
+		Input: u.PromptTokens, CacheRead: u.PromptDetails.CachedTokens,
+		CacheWrite:         coretext.FirstCount(u.PromptDetails.CacheWrite, u.CacheWrite),
+		CacheCreationInput: coretext.FirstCount(u.PromptDetails.CacheCreationInput, u.CacheCreationInput),
+	}
 }
 
 // statusError builds the routing-facing error for a non-200 response via

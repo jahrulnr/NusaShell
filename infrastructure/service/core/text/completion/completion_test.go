@@ -2144,6 +2144,11 @@ func TestRawUsageStreamAbsenceZeroHitAndWriteAliases(t *testing.T) {
 		{"reported zero", `{"prompt_tokens":0,"completion_tokens":5,"total_tokens":5,"prompt_tokens_details":{"cached_tokens":0}}`, 0, 0, 0, new(0), new(0), nil, nil},
 		{"cache write alias", `{` + base + `,"cache_write_tokens":7}`, 53, 40, 7, new(100), new(40), new(7), nil},
 		{"cache creation alias", `{` + base + `,"cache_creation_input_tokens":9}`, 51, 40, 9, new(100), new(40), nil, new(9)},
+		{"nested cache write", `{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":7}}`, 53, 40, 7, new(100), new(40), new(7), nil},
+		{"nested cache creation", `{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":40,"cache_creation_input_tokens":9}}`, 51, 40, 9, new(100), new(40), nil, new(9)},
+		{"one write under every spelling counts once", `{"prompt_tokens":100,"completion_tokens":5,"cache_write_tokens":9,"cache_creation_input_tokens":9,"prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":9,"cache_creation_input_tokens":9}}`, 51, 40, 9, new(100), new(40), new(9), new(9)},
+		{"nested zero keeps the count beside it", `{"prompt_tokens":100,"completion_tokens":5,"cache_creation_input_tokens":9,"prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":0,"cache_creation_input_tokens":0}}`, 51, 40, 9, new(100), new(40), new(0), new(9)},
+		{"write beyond the total keeps the answer", `{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":500}}`, 0, 40, 60, new(100), new(40), new(500), nil},
 		{"explicit zero write keeps creation fallback normalized", `{` + base + `,"cache_write_tokens":0,"cache_creation_input_tokens":9}`, 51, 40, 9, new(100), new(40), new(0), new(9)},
 	}
 	for _, tc := range cases {

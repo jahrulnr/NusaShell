@@ -119,7 +119,7 @@ func TestChoosePostsTheDecisionsShape(t *testing.T) {
 }
 
 // Without a confidence field the pick's probability stands in; with
-// neither, confidence stays nil. Cached input tokens leave the uncached
+// neither, confidence stays nil. Cache reads and writes leave the uncached
 // count.
 func TestChooseConfidenceFallbackAndUsage(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -127,12 +127,12 @@ func TestChooseConfidenceFallbackAndUsage(t *testing.T) {
 		wantConf  *float64
 		wantInput int
 	}{
-		"probabilities": {`{"type":"choice","choice":"deny","probabilities":{"allow":0.1,"deny":0.9}}`, new(0.9), 90},
-		"neither":       {`{"type":"choice","choice":"escalate"}`, nil, 90},
+		"probabilities": {`{"type":"choice","choice":"deny","probabilities":{"allow":0.1,"deny":0.9}}`, new(0.9), 70},
+		"neither":       {`{"type":"choice","choice":"escalate"}`, nil, 70},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprintf(w, `{"model":"m","answers":{"answer":%s},"usage":{"input_tokens":100,"output_tokens":3,"input_tokens_details":{"cached_tokens":10}}}`, tc.answer)
+				fmt.Fprintf(w, `{"model":"m","answers":{"answer":%s},"usage":{"input_tokens":100,"output_tokens":3,"input_tokens_details":{"cached_tokens":10,"cache_write_tokens":20}}}`, tc.answer)
 			}))
 			defer srv.Close()
 			ans, err := service(srv).Choose(context.Background(),
@@ -146,7 +146,7 @@ func TestChooseConfidenceFallbackAndUsage(t *testing.T) {
 			if tc.wantConf != nil && *ans.Confidence != *tc.wantConf {
 				t.Fatalf("confidence = %v, want %v", *ans.Confidence, *tc.wantConf)
 			}
-			if ans.Usage.InputTokens() != tc.wantInput || ans.Usage.CacheReadTokens() != 10 || ans.Usage.OutputTokens() != 3 {
+			if ans.Usage.InputTokens() != tc.wantInput || ans.Usage.CacheReadTokens() != 10 || ans.Usage.CacheWriteTokens() != 20 || ans.Usage.OutputTokens() != 3 {
 				t.Fatalf("usage = %+v", ans.Usage)
 			}
 		})

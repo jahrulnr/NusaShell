@@ -130,7 +130,9 @@ For a dependency-free Go web-chat and one-shot request example, see
 ## Prompt caching (cost control)
 
 - Cache hits show up as `usage.input_tokens_details.cached_tokens` (and
-  `cache_write_tokens` on GPT-5.6+) — bill cached input at a large discount.
+  `input_tokens_details.cache_write_tokens` on GPT-5.6+) — bill cached input
+  at a large discount and writes above the input rate; `input_tokens`
+  includes both.
 - **Cache-affecting settings** (any change invalidates reuse from that token
   onward): `model`, `tools` (names/schemas/order), `parallel_tool_calls`,
   `text.format`, `reasoning.effort`, `text.verbosity`, `context_management`.

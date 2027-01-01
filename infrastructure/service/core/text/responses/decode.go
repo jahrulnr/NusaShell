@@ -153,15 +153,17 @@ func decodeUsage(u *UsageBody) (valueobject.Usage, error) {
 	if u == nil {
 		return valueobject.Usage{}, nil
 	}
-	return valueobject.NewUsageFromTotal(coretext.TokenCount(u.InputTokens), coretext.TokenCount(u.InputDetails.CachedTokens), coretext.TokenCount(u.CacheWrite), u.OutputTokens)
+	raw := u.rawUsage()
+	return valueobject.NewUsageFromTotal(coretext.TokenCount(raw.Input), coretext.TokenCount(raw.CacheRead), coretext.WrittenWithin(raw.Input, raw.CacheRead, raw.CacheWrite), u.OutputTokens)
 }
 
-// rawUsage preserves the cache-related counters Responses reported.
+// rawUsage preserves the cache-related counters Responses reported. OpenAI
+// and OpenRouter put the cache write in input_tokens_details.
 func (u *UsageBody) rawUsage() valueobject.RawTokenUsage {
 	if u == nil {
 		return valueobject.RawTokenUsage{}
 	}
-	return valueobject.RawTokenUsage{Input: u.InputTokens, CacheRead: u.InputDetails.CachedTokens, CacheWrite: u.CacheWrite}
+	return valueobject.RawTokenUsage{Input: u.InputTokens, CacheRead: u.InputDetails.CachedTokens, CacheWrite: coretext.FirstCount(u.InputDetails.CacheWrite, u.CacheWrite)}
 }
 
 // statusError builds the routing-facing error for a non-200 response. The

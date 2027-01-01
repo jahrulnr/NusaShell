@@ -77,7 +77,7 @@ response.completed                     (carries final usage + full output)
   resolution; log it with every response).
 - **Usage details** on the terminal event:
   `usage.input_tokens_details.cached_tokens` (cache hits) and
-  `cache_write_tokens` (GPT-5.6+) — needed for real cost accounting, not just
+  `input_tokens_details.cache_write_tokens` (GPT-5.6+) — needed for real cost accounting, not just
   `total_tokens`.
 - Never JSON-parse a partial buffer; only parse complete `data:` payloads.
 - Structured outputs streamed as text deltas are **not** valid JSON until the

@@ -13,6 +13,7 @@ type CallUsage struct {
 	Input      *int
 	MediaInput int // the image or audio part of Input
 	CacheRead  *int
+	CacheWrite *int
 	Output     *int
 	Total      *int
 	Seconds    float64
@@ -89,8 +90,8 @@ func (m *CallMeter) Usage() (CallUsage, int) {
 func addUsage(a, b CallUsage) CallUsage {
 	return CallUsage{
 		Input: addCount(a.Input, b.Input), MediaInput: a.MediaInput + b.MediaInput,
-		CacheRead: addCount(a.CacheRead, b.CacheRead),
-		Output:    addCount(a.Output, b.Output), Total: addCount(a.Total, b.Total),
+		CacheRead: addCount(a.CacheRead, b.CacheRead), CacheWrite: addCount(a.CacheWrite, b.CacheWrite),
+		Output: addCount(a.Output, b.Output), Total: addCount(a.Total, b.Total),
 		Seconds: a.Seconds + b.Seconds, Searches: a.Searches + b.Searches,
 		CostUSD: addCount(a.CostUSD, b.CostUSD),
 	}
@@ -117,9 +118,11 @@ func (u CallUsage) Apply(c *valueobject.ModelCall) {
 		}
 		return *n
 	}
-	c.RawUsage.Input, c.RawUsage.CacheRead, c.RawUsage.Output, c.RawUsage.Total = u.Input, u.CacheRead, u.Output, u.Total
+	c.RawUsage.Input, c.RawUsage.CacheRead, c.RawUsage.CacheWrite = u.Input, u.CacheRead, u.CacheWrite
+	c.RawUsage.Output, c.RawUsage.Total = u.Output, u.Total
 	c.CacheRead = min(count(u.CacheRead), count(u.Input))
-	c.Input = count(u.Input) - c.CacheRead
+	c.CacheWrite = min(count(u.CacheWrite), count(u.Input)-c.CacheRead)
+	c.Input = count(u.Input) - c.CacheRead - c.CacheWrite
 	c.Output = count(u.Output)
 	if u.Input == nil && u.Total != nil {
 		c.Input = max(0, count(u.Total)-c.Output)

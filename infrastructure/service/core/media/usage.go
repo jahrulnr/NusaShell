@@ -39,6 +39,7 @@ type tokenDetails struct {
 	ImageTokens  int  `json:"image_tokens"`
 	AudioTokens  int  `json:"audio_tokens"`
 	CachedTokens *int `json:"cached_tokens"`
+	CacheWrite   *int `json:"cache_write_tokens"`
 }
 
 // usdTicks is how many xAI cost ticks make one US dollar.
@@ -79,7 +80,7 @@ func (a answerUsage) usage() dservice.CallUsage {
 		for _, d := range []*tokenDetails{u.InputDetails, u.InputDetail, u.PromptDetails} {
 			if d != nil {
 				out.MediaInput = d.ImageTokens + d.AudioTokens
-				out.CacheRead = d.CachedTokens
+				out.CacheRead, out.CacheWrite = d.CachedTokens, d.CacheWrite
 				break
 			}
 		}

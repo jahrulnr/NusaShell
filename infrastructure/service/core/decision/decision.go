@@ -101,6 +101,7 @@ func (s *Service) Choose(ctx context.Context, prov *aggregate.Provider, key stri
 			Cost         *float64 `json:"cost"`
 			Details      *struct {
 				CachedTokens int `json:"cached_tokens"`
+				CacheWrite   int `json:"cache_write_tokens"`
 			} `json:"input_tokens_details"`
 		} `json:"usage"`
 	}
@@ -116,11 +117,11 @@ func (s *Service) Choose(ctx context.Context, prov *aggregate.Provider, key stri
 		out.Model = model.ID()
 	}
 	if got.Usage != nil {
-		cached := 0
+		cached, written := 0, 0
 		if got.Usage.Details != nil {
-			cached = max(got.Usage.Details.CachedTokens, 0)
+			cached, written = max(got.Usage.Details.CachedTokens, 0), max(got.Usage.Details.CacheWrite, 0)
 		}
-		if u, uerr := valueobject.NewUsage(max(got.Usage.InputTokens-cached, 0), cached, 0, max(got.Usage.OutputTokens, 0)); uerr == nil {
+		if u, uerr := valueobject.NewUsage(max(got.Usage.InputTokens-cached-written, 0), cached, written, max(got.Usage.OutputTokens, 0)); uerr == nil {
 			out.Usage = u
 		}
 		out.CostUSD = got.Usage.Cost

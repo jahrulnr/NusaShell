@@ -318,8 +318,10 @@ the adapter-namespaced key `completion.reasoning_content` in
 `optionalContent`, and re-emitted on the next request — domain never
 interprets it. `decodeUsage` routes through `NewUsageFromTotal` because
 `prompt_tokens` on this surface is an *inclusive* total with cached tokens as
-a subset; it also accepts both `cache_write_tokens` and Anthropic-via-OpenRouter's
-`cache_creation_input_tokens` spelling.
+a subset. The cache write is read from `cache_write_tokens` or
+`cache_creation_input_tokens`, inside `prompt_tokens_details` (OpenRouter,
+Venice, Alibaba) or beside it (LiteLLM, NanoGPT); a provider that repeats it
+under several spellings is counted once.
 
 ### Streaming
 
@@ -478,7 +480,8 @@ Two deliberate stances define the request leg:
 `function_call` ↔ `function_call_output` pair on `call_id`; a call's
 output attachments nest inside its own `function_call_output`, under the
 same attachment rules as a message. `usage` is
-*inclusive* (`input_tokens` contains `cached_tokens`) → `NewUsageFromTotal`.
+*inclusive* (`input_tokens` contains `cached_tokens` and
+`input_tokens_details.cache_write_tokens`) → `NewUsageFromTotal`.
 Streaming is named SSE: text/reasoning deltas stream live,
 `response.completed` carries the full response and is the commit point (the
 loop closes on it rather than waiting for server EOF), with accumulated

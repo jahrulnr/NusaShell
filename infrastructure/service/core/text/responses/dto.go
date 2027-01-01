@@ -141,6 +141,7 @@ type UsageBody struct {
 	CacheWrite   *int `json:"cache_write_tokens"`
 	InputDetails struct {
 		CachedTokens *int `json:"cached_tokens"`
+		CacheWrite   *int `json:"cache_write_tokens"`
 	} `json:"input_tokens_details"`
 }
 

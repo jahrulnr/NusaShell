@@ -1700,17 +1700,22 @@ func TestOtherTextFilesArriveAsText(t *testing.T) {
 
 func TestRawUsageStreamAbsenceZeroAndHit(t *testing.T) {
 	cases := []struct {
-		name             string
-		usage            string
-		wantInput        int
-		wantCacheRead    int
-		wantRawInput     *int
-		wantRawCacheRead *int
+		name              string
+		usage             string
+		wantInput         int
+		wantCacheRead     int
+		wantCacheWrite    int
+		wantRawInput      *int
+		wantRawCacheRead  *int
+		wantRawCacheWrite *int
 	}{
-		{"reported cache hit", `,"usage":{"input_tokens":100,"output_tokens":15,"input_tokens_details":{"cached_tokens":40}}`, 60, 40, new(100), new(40)},
-		{"usage without nested details", `,"usage":{"input_tokens":100,"output_tokens":15}`, 100, 0, new(100), nil},
-		{"omitted", "", 0, 0, nil, nil},
-		{"reported zero", `,"usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":{"cached_tokens":0}}`, 0, 0, new(0), new(0)},
+		{"reported cache hit", `,"usage":{"input_tokens":100,"output_tokens":15,"input_tokens_details":{"cached_tokens":40}}`, 60, 40, 0, new(100), new(40), nil},
+		{"nested cache write", `,"usage":{"input_tokens":100,"output_tokens":15,"input_tokens_details":{"cached_tokens":40,"cache_write_tokens":7}}`, 53, 40, 7, new(100), new(40), new(7)},
+		{"cache write beside the total", `,"usage":{"input_tokens":100,"output_tokens":15,"cache_write_tokens":7,"input_tokens_details":{"cached_tokens":40}}`, 53, 40, 7, new(100), new(40), new(7)},
+		{"write beyond the total keeps the answer", `,"usage":{"input_tokens":100,"output_tokens":15,"input_tokens_details":{"cached_tokens":40,"cache_write_tokens":500}}`, 0, 40, 60, new(100), new(40), new(500)},
+		{"usage without nested details", `,"usage":{"input_tokens":100,"output_tokens":15}`, 100, 0, 0, new(100), nil, nil},
+		{"omitted", "", 0, 0, 0, nil, nil, nil},
+		{"reported zero", `,"usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}`, 0, 0, 0, new(0), new(0), new(0)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1732,11 +1737,12 @@ func TestRawUsageStreamAbsenceZeroAndHit(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := calls.last(t)
-			if rec.Input != tc.wantInput || rec.CacheRead != tc.wantCacheRead {
-				t.Fatalf("normalized usage = in %d read %d, want %d/%d: %+v", rec.Input, rec.CacheRead, tc.wantInput, tc.wantCacheRead, rec)
+			if rec.Input != tc.wantInput || rec.CacheRead != tc.wantCacheRead || rec.CacheWrite != tc.wantCacheWrite {
+				t.Fatalf("normalized usage = in %d read %d write %d, want %d/%d/%d: %+v", rec.Input, rec.CacheRead, rec.CacheWrite, tc.wantInput, tc.wantCacheRead, tc.wantCacheWrite, rec)
 			}
 			assertRawCounter(t, "input", rec.RawUsage.Input, tc.wantRawInput)
 			assertRawCounter(t, "cache read", rec.RawUsage.CacheRead, tc.wantRawCacheRead)
+			assertRawCounter(t, "cache write", rec.RawUsage.CacheWrite, tc.wantRawCacheWrite)
 			if rec.RawUsage.Output != nil || rec.RawUsage.Total != nil {
 				t.Fatalf("Responses raw output/total must stay unreported: %+v", rec.RawUsage)
 			}

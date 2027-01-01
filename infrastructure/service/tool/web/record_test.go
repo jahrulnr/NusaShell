@@ -94,7 +94,7 @@ func TestKeyedSearchesAreRecorded(t *testing.T) {
 func TestProviderSearchIsRecorded(t *testing.T) {
 	client := &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
 		return omniResponse(`{"output":[{"type":"web_search_call","action":{"type":"open_page","url":"https://go.dev"}}],
-			"usage":{"input_tokens":1200,"output_tokens":80,"total_tokens":1280,"input_tokens_details":{"cached_tokens":200}}}`), nil
+			"usage":{"input_tokens":1200,"output_tokens":80,"total_tokens":1280,"input_tokens_details":{"cached_tokens":200,"cache_write_tokens":300}}}`), nil
 	})}
 	tool := toolWithClient(t, stubDef("search", `{"query":"fallback","results":[]}`, nil), client)
 	calls := &ledger{}
@@ -110,7 +110,7 @@ func TestProviderSearchIsRecorded(t *testing.T) {
 		t.Fatalf("rows = %+v, want one", calls.rows)
 	}
 	row := calls.rows[0]
-	if row.RuntimeID != "zen" || row.Model != "deepseek-v4-flash" || row.Input != 1000 || row.CacheRead != 200 || row.Output != 80 || row.Units.Searches != 1 {
+	if row.RuntimeID != "zen" || row.Model != "deepseek-v4-flash" || row.Input != 700 || row.CacheRead != 200 || row.CacheWrite != 300 || row.Output != 80 || row.Units.Searches != 1 {
 		t.Fatalf("row = %+v", row)
 	}
 }
