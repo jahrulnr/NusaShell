@@ -127,6 +127,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 ### Fixed
 
 - **A file in the current folder no longer swallows a command.** In a folder with a file called `config`, `nusashell config show` lost its first word, and `nusashell version` started the server next to a file called `version`, or `VERSION` on macOS and Windows. The command now wins in every folder.
+- **`install.ps1 -Uninstall` finishes when there is no logon task.** After a `-NoService` install, or with the task stopped, Windows PowerShell stopped at the missing task and removed nothing.
 - **Telemetry and price estimates count prompt-cache writes.** OpenAI's newest models, OpenRouter, Venice, and Alibaba report them in a place NusaShell did not read, so they were shown and priced as ordinary input. They now have their own count and rate, in chats, one-shot tasks, and web searches a provider runs. Calls recorded before this keep the old split.
 - **A Python that cannot run here is no longer downloaded.** On Linux, NusaShell took the glibc build of its private Python whenever it could not tell which C library the system uses, so a musl system without `ldd` got one that does not start. It now looks at the installed loader too, and when that does not tell either, it asks you to install Python instead of guessing.
 - **A damaged document converter repairs itself.** A stored `office2pdf` that no longer runs was used anyway and failed on the first conversion. It is now checked on each launch and downloaded again when it is broken.

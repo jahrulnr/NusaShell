@@ -153,6 +153,8 @@ jobs:
         env:
           NUSASHELL_RELEASE_MIRROR: http://localhost:8899
         run: |
+          # Drawing the progress bar takes 5.1 longer than the download itself.
+          $ProgressPreference = 'SilentlyContinue'
           $root = Join-Path $env:RUNNER_TEMP 'mirror'
           $script = Join-Path $PWD 'scripts\release-mirror.ps1'
           # PowerShell 7 reads the mirror script as the UTF-8 it is.

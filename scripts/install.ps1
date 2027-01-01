@@ -145,9 +145,13 @@ function Remove-FromUserPath {
 }
 
 if ($Uninstall) {
+    # schtasks reports a task that is not running or not there on stderr,
+    # which Windows PowerShell 5.1 turns into a terminating error under Stop.
+    $ErrorActionPreference = 'Continue'
     schtasks /End /TN $taskName 2>$null | Out-Null
     schtasks /Delete /TN $taskName /F 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { Write-Host "Removed scheduled task '$taskName'." }
+    $ErrorActionPreference = 'Stop'
     Wait-Installable $binary
     if (Test-Path -LiteralPath $binary) {
         Remove-Item -LiteralPath $binary -Force

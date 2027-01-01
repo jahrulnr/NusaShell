@@ -14,7 +14,7 @@ import (
 )
 
 // userPathPlace names what AddUserPath and RemoveUserPath change on Windows.
-const userPathPlace = "the PATH of your Windows account"
+const userPathPlace = "your account's environment variables"
 
 // userEnvironmentKey holds the user's environment variables.
 const userEnvironmentKey = `Environment`
