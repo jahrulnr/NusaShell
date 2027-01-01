@@ -28,7 +28,24 @@ const (
 	CallPurposeSpeech        CallPurpose = "speech"
 	CallPurposeTranscription CallPurpose = "transcription"
 	CallPurposeMusic         CallPurpose = "music"
+	// CallPurposeEmbedding turns texts into vectors.
+	CallPurposeEmbedding CallPurpose = "embedding"
+	// CallPurposeRerank scores documents against a query.
+	CallPurposeRerank CallPurpose = "rerank"
+	// CallPurposeSearch is one web search.
+	CallPurposeSearch CallPurpose = "search"
 )
+
+// MediaPurposes are the purposes whose answer is a file or a transcript.
+// Their price is per image, second, character, or output token, so a count
+// of input tokens alone prices none of them.
+var MediaPurposes = []CallPurpose{
+	CallPurposeImage, CallPurposeVideo, CallPurposeSpeech, CallPurposeTranscription, CallPurposeMusic,
+}
+
+// UnitPurposes are the purposes the unit price list covers; every other
+// purpose is a text call, priced by the token from the text price list.
+var UnitPurposes = append([]CallPurpose{CallPurposeEmbedding, CallPurposeRerank, CallPurposeSearch}, MediaPurposes...)
 
 // String returns the stored purpose value.
 func (p CallPurpose) String() string { return string(p) }
@@ -37,7 +54,8 @@ func (p CallPurpose) String() string { return string(p) }
 func ParseCallPurpose(v string) (CallPurpose, bool) {
 	switch p := CallPurpose(v); p {
 	case CallPurposeTurn, CallPurposeCompact, CallPurposeKeepAlive, CallPurposeTitle, CallPurposeGuard, CallPurposeUtility,
-		CallPurposeImage, CallPurposeVideo, CallPurposeSpeech, CallPurposeTranscription, CallPurposeMusic:
+		CallPurposeImage, CallPurposeVideo, CallPurposeSpeech, CallPurposeTranscription, CallPurposeMusic,
+		CallPurposeEmbedding, CallPurposeRerank, CallPurposeSearch:
 		return p, true
 	}
 	return "", false

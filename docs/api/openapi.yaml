@@ -5737,7 +5737,7 @@ paths:
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
         - { name: service, in: query, required: false, schema: { type: string, enum: [unknown, openai_api, chatgpt_plan, other] }, description: "The billing service captured at dispatch; narrows the model triple so one provider id + model never merges ChatGPT-plan and OpenAI-API rows. Anything else is 400." }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] } }
         - { name: conversation, in: query, required: false, schema: { type: string }, description: Only calls made for this room. }
       responses:
         "200":
@@ -5835,7 +5835,7 @@ paths:
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
         - { name: service, in: query, required: false, schema: { type: string, enum: [unknown, openai_api, chatgpt_plan, other] } }
-        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
+        - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] } }
         - { name: conversation, in: query, required: false, schema: { type: string } }
         - { name: status, in: query, required: false, schema: { type: string, enum: [ok, error] } }
       responses:
@@ -11828,7 +11828,7 @@ components:
     TelemetryTotals:
       type: object
       description: "Aggregated model-call totals over one set of rows. `input` is uncached input. `costUsd` is null when no call in the set carried a price. `avgTtftMs` is 0 when no call had a TTFT sample."
-      required: [requests, failed, input, cacheRead, cacheWrite, output, costUsd, pricedRequests, estimatedRequests, avgDurationMs, avgTtftMs]
+      required: [requests, failed, input, cacheRead, cacheWrite, output, costUsd, pricedRequests, estimatedRequests, estimatedCostUsd, images, characters, seconds, searches, avgDurationMs, avgTtftMs]
       properties:
         requests: { type: integer, format: int64 }
         failed: { type: integer, format: int64 }
@@ -11838,7 +11838,12 @@ components:
         output: { type: integer, format: int64 }
         costUsd: { type: number, format: double, nullable: true }
         pricedRequests: { type: integer, format: int64 }
-        estimatedRequests: { type: integer, format: int64, description: "Calls whose cost is an estimate from OpenRouter's public price list; a subset of pricedRequests." }
+        estimatedRequests: { type: integer, format: int64, description: "Calls whose cost is an estimate at public or API prices rather than a charge; a subset of pricedRequests." }
+        estimatedCostUsd: { type: number, format: double, description: "The estimated calls' part of costUsd; 0 when none was estimated." }
+        images: { type: integer, format: int64, description: "Images generated." }
+        characters: { type: integer, format: int64, description: "Characters read aloud by speech calls." }
+        seconds: { type: number, format: double, description: "Seconds of audio or video made or transcribed." }
+        searches: { type: integer, format: int64, description: "Search or rerank queries." }
         avgDurationMs: { type: integer, format: int64 }
         avgTtftMs: { type: integer, format: int64 }
     TelemetrySeriesRow:
@@ -11876,7 +11881,7 @@ components:
         - type: object
           required: [purpose]
           properties:
-            purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
+            purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] }
     TelemetryThreadRow:
       allOf:
         - $ref: "#/components/schemas/TelemetryTotals"
@@ -11889,7 +11894,7 @@ components:
     TelemetryRawUsage:
       type: object
       required: [input, cacheRead, cacheWrite, cacheCreationInput, output, total]
-      description: Token counters exactly as the runtime last reported them on the wire. Null means the counter was not reported (including rows written before migration 0080); numeric zero is a reported zero. Raw output and total are recorded for ACP only. Normalized usage and pricing do not derive from these fields.
+      description: Token counters exactly as the runtime last reported them on the wire. Null means the counter was not reported (including rows written before migration 0080); numeric zero is a reported zero. Raw output and total are recorded for ACP turns and for media, embedding, rerank, and search calls. Normalized usage and pricing do not derive from these fields.
       properties:
         input: { type: integer, nullable: true }
         cacheRead: { type: integer, nullable: true }
@@ -11903,7 +11908,7 @@ components:
       description: "The billing service a provider endpoint belonged to when the call was dispatched — `openai_api` for api.openai.com, `chatgpt_plan` for chatgpt.com, `other` for every other provider endpoint, `unknown` for agent calls and rows written before migration 0089. Captured at dispatch, so an endpoint edit never reclassifies old rows."
     TelemetryCall:
       type: object
-      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, service, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, rawUsage, outputEstimated, modelMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
+      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, service, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, mediaInput, images, characters, seconds, searches, resolution, rawUsage, outputEstimated, modelMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
       properties:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
@@ -11914,7 +11919,7 @@ components:
         runtimeId: { type: string, description: "Provider id (harness) or agent id (agent)." }
         model: { type: string }
         service: { $ref: "#/components/schemas/ProviderService" }
-        purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
+        purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank, search] }
         stream: { type: boolean }
         failed: { type: boolean }
         statusCode: { type: integer }
@@ -11925,11 +11930,17 @@ components:
         cacheRead: { type: integer }
         cacheWrite: { type: integer }
         output: { type: integer }
+        mediaInput: { type: integer, description: "The image and audio part of input; 0 when the provider did not split it." }
+        images: { type: integer, description: "Images the call generated." }
+        characters: { type: integer, description: "Characters the call read aloud." }
+        seconds: { type: number, format: double, description: "Seconds of audio or video the call made or transcribed, reported by the provider or read from the file; 0 when neither says." }
+        searches: { type: integer, description: "Search or rerank queries the provider counted." }
+        resolution: { type: string, description: "The image or video size asked for (`2k`, `720p`); empty when none was." }
         rawUsage: { $ref: "#/components/schemas/TelemetryRawUsage" }
-        outputEstimated: { type: boolean, description: "True when output is an estimate for an ACP agent turn; never feeds cost." }
+        outputEstimated: { type: boolean, description: "True when output is an estimate for an ACP agent turn. It feeds a cost estimate only beside input the agent reported." }
         modelMs: { type: integer, format: int64, description: "Time the model had the work, the basis of the row's speed; 0 when unmeasured." }
-        costUsd: { type: number, format: double, nullable: true, description: "Reported by the provider's rate card or the agent, or estimated (see costEstimated). Null when no price is known." }
-        costEstimated: { type: boolean, description: "True when costUsd is estimated from OpenRouter's public price list because neither the provider nor the agent reported a price." }
+        costUsd: { type: number, format: double, nullable: true, description: "What the provider or agent reported, or its own price for the model times the usage, or an estimate (see costEstimated). Null when no price is known." }
+        costEstimated: { type: boolean, description: "True when costUsd is not a charge: a public list price because nobody reported one, or the API price of a call a ChatGPT plan covers." }
         durationMs: { type: integer, format: int64 }
         ttftMs: { type: integer, format: int64 }
         requestBytes: { type: integer }
@@ -13859,7 +13870,7 @@ components:
       properties:
         media:
           type: string
-          enum: [image, video, speech, transcription, music]
+          enum: [image, video, speech, transcription, music, embedding, rerank, search]
           description: The model's media type. A speech, speech-to-text, or music model answers one implicit endpoint of the fields its adapter sends.
         status:
           type: string

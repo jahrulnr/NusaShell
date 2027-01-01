@@ -35,18 +35,7 @@ func capModelGroups(groups []valueobject.UsageGroup, limit int) ([]valueobject.U
 	}
 	other := &valueobject.UsageModelsOther{Count: int64(len(groups) - limit)}
 	for _, g := range groups[limit:] {
-		other.Requests += g.Requests
-		other.Failed += g.Failed
-		other.Input += g.Input
-		other.CacheRead += g.CacheRead
-		other.CacheWrite += g.CacheWrite
-		other.Output += g.Output
-		other.CostUSD += g.CostUSD
-		other.Priced += g.Priced
-		other.Estimated += g.Estimated
-		other.DurationMS += g.DurationMS
-		other.TTFTMS += g.TTFTMS
-		other.TTFTCount += g.TTFTCount
+		other.Add(g.UsageTotals)
 	}
 	return groups[:limit], other
 }
@@ -136,18 +125,7 @@ func capUsageSeries(series []valueobject.UsageBucket, kept []valueobject.UsageGr
 			folded.Model = "other"
 			hasFolded = true
 		}
-		folded.Requests += b.Requests
-		folded.Failed += b.Failed
-		folded.Input += b.Input
-		folded.CacheRead += b.CacheRead
-		folded.CacheWrite += b.CacheWrite
-		folded.Output += b.Output
-		folded.CostUSD += b.CostUSD
-		folded.Priced += b.Priced
-		folded.Estimated += b.Estimated
-		folded.DurationMS += b.DurationMS
-		folded.TTFTMS += b.TTFTMS
-		folded.TTFTCount += b.TTFTCount
+		folded.Add(b.UsageTotals)
 	}
 	flush()
 	return out

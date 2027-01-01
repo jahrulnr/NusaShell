@@ -81,11 +81,13 @@ type Options struct {
 	Ring       *serverlog.Ring
 	StorageDir string
 	Version    string
-	// Costs and Prices feed the cost estimate for calls recorded as
-	// estimate-eligible whose provider or agent reported no price. A nil
-	// one turns estimates off.
-	Costs  drepo.ModelCallCosts
-	Prices func(ctx context.Context) ([]dservice.CatalogModel, error)
+	// Costs, Prices, and UnitPrices feed the cost estimate for calls
+	// recorded as estimate-eligible whose provider or agent reported no
+	// price: Prices lists text models, UnitPrices every other kind. A nil
+	// Costs turns estimates off, a nil source those of its kind.
+	Costs      drepo.ModelCallCosts
+	Prices     func(ctx context.Context) ([]dservice.CatalogModel, error)
+	UnitPrices func(ctx context.Context) (valueobject.UnitPriceList, error)
 }
 
 // App is the telemetry use case.
@@ -105,13 +107,13 @@ type App struct {
 	storageTotal int64
 	storageAt    time.Time
 
-	costs  drepo.ModelCallCosts
-	prices func(ctx context.Context) ([]dservice.CatalogModel, error)
+	costs      drepo.ModelCallCosts
+	prices     func(ctx context.Context) ([]dservice.CatalogModel, error)
+	unitPrices func(ctx context.Context) (valueobject.UnitPriceList, error)
 
-	estimateMu   sync.Mutex
-	catalogMu    sync.Mutex
-	priceCatalog valueobject.PriceCatalog
-	hasCatalog   bool
+	estimateMu sync.Mutex
+	listsMu    sync.Mutex
+	lists      priceLists
 }
 
 // New wires the use case over the telemetry store and the conversation
@@ -126,7 +128,7 @@ func New(opts Options) *App {
 	return &App{
 		calls: opts.Calls, convs: opts.Convs, logs: opts.Logs, ring: opts.Ring,
 		storageDir: opts.StorageDir, version: opts.Version,
-		costs: opts.Costs, prices: opts.Prices,
+		costs: opts.Costs, prices: opts.Prices, unitPrices: opts.UnitPrices,
 		now: time.Now, zone: zone, builtAt: time.Now(),
 	}
 }

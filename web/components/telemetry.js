@@ -10,7 +10,7 @@ import {
   TABS, RANGES, RANGE_LABELS, PURPOSE_LABELS, RUNTIME_LABELS, filters, setFilters,
   modelValue, parseModelValue, loadUsage, loadCalls, loadGuard, loadServerLog, loadDiagnostics, loadSystem,
   modelsPage, setModelsQuery, loadMoreModels, onModelsPage,
-  fmtCount, fmtUsd, fmtCost, fmtBytes, fmtMs, fmtUptime, fmtRate, fmtPct, totalsMetric, delta, speed,
+  fmtCount, fmtUsd, fmtUsdExact, fmtCost, costBasis, unitText, tokensReported, fmtBytes, fmtMs, fmtUptime, fmtRate, fmtPct, totalsMetric, delta, speed,
   seriesColor, seriesVar, modelKey, serviceAmbiguous, serviceLabel, serviceOf, serviceVisible,
   foldSeries, breakdownSeries, bucketTotals, bucketLabel, bucketTitle,
   clockTime, dayTime,
@@ -213,6 +213,17 @@ function ModelTableHead() {
   </div>`;
 }
 
+// purposeText sums one purpose: its requests, the tokens and units they
+// counted, and their cost.
+function purposeText(row) {
+  return [
+    fmtCount(row.requests),
+    tokensReported(row) && `${fmtTokens(totalsMetric(row, 'tokens'))} tok`,
+    unitText(row),
+    row.costUsd != null && fmtCost(row.costUsd, row.estimatedRequests > 0),
+  ].filter(Boolean).join(' · ');
+}
+
 // ModelTableRow is one model-group row of the Top models card — the
 // report's capped rows and the filter page's rows share it. service is
 // the label the parent resolved for rows whose runtime id + model carry
@@ -351,6 +362,8 @@ function OverviewTab({ onLoaded }) {
         deltaCur=${t.avgDurationMs} deltaPrev=${p.avgDurationMs} tone="inverse" sparkValues=${spark('avgDurationMs')} />
     </div>
 
+    ${t.estimatedRequests > 0 && html`<p class="mt-2 text-xs text-muted">~ marks an estimate at public API prices, not a bill: ${fmtUsdExact(t.estimatedCostUsd)} of this cost. A ChatGPT plan, another subscription, or a model on this machine does not charge it; compare it with what you pay.</p>`}
+
     <div class="mt-3">
       <${ChartCard} title="Tokens by model" buckets=${u.buckets} labels=${labels} series=${foldSeries(u, 'tokens')} format=${fmtTokens} />
     </div>
@@ -372,7 +385,7 @@ function OverviewTab({ onLoaded }) {
               <span class="flex-1 h-2 rounded-full bg-hover overflow-hidden">
                 <span class="block h-full rounded-full" style=${{ width: `${t.requests ? Math.max(1.5, (row.requests / t.requests) * 100) : 0}%`, background: 'var(--accent)' }}></span>
               </span>
-              <span class="tabular-nums text-muted shrink-0">${fmtCount(row.requests)} · ${fmtTokens(totalsMetric(row, 'tokens'))} tok</span>
+              <span class="tabular-nums text-muted text-right">${purposeText(row)}</span>
             </div>`)}
           </div>`}
       </${Card}>
@@ -479,6 +492,7 @@ function RequestsTab({ onLoaded }) {
     ? "Prompt write to the agent's first activity — a tool call counts, not only text"
     : 'Request sent to the first provider stream payload (a unary request records none)';
   const outputBasis = (c) => {
+    if (!tokensReported(c)) return 'The provider reported no tokens for this call';
     if (c.runtime !== 'agent') return 'Provider-reported';
     if (c.outputEstimated) return 'Estimated — about four characters per token of the streamed reasoning, tool input, and answer, because the agent reported no usage';
     if (c.output > 0) return 'Provider-reported';
@@ -498,6 +512,11 @@ function RequestsTab({ onLoaded }) {
       ['Elapsed scope', elapsedScope(c)],
       ['TTFT scope', ttftScope(c)],
       ['Output', outputBasis(c)],
+      ['Cost', fmtUsdExact(c.costUsd)],
+      ['Cost basis', costBasis(c)],
+      ...(unitText(c) ? [['Units', unitText(c)]] : []),
+      ...(c.resolution ? [['Resolution', c.resolution]] : []),
+      ...(c.mediaInput > 0 ? [['Image and audio input', `${fmtTok(c.mediaInput)} tokens`]] : []),
       ['Speed basis', speedBasis(c)],
       ['Stream', c.stream ? 'yes' : 'no'],
       ['Status code', c.statusCode || '—'],
@@ -566,10 +585,13 @@ function RequestsTab({ onLoaded }) {
                     : html`<a class="text-accent hover:underline truncate block" href=${`#/c/${encodeURIComponent(c.conversationId)}`} onClick=${(e) => e.stopPropagation()}>${c.title || 'Untitled'}</a>`}
                 </td>
                 <td class="py-2 px-2 whitespace-nowrap"><span class="text-2xs border border-line rounded-full px-2 py-0.5 whitespace-nowrap">${PURPOSE_LABELS[c.purpose] || c.purpose}</span></td>
-                <td class="py-2 px-2 whitespace-nowrap" title=${`${fmtCount(c.input)} input · ${fmtCount(c.cacheRead)} cache read · ${fmtCount(c.cacheWrite)} cache write`}>${fmtTok((c.input || 0) + (c.cacheRead || 0) + (c.cacheWrite || 0))}</td>
-                <td class="py-2 px-2 whitespace-nowrap">${fmtTok(c.cacheRead)}</td>
-                <td class="py-2 px-2 whitespace-nowrap">${fmtTok(c.output)}</td>
-                <td class="py-2 px-2 whitespace-nowrap">${fmtCost(c.costUsd, c.costEstimated)}</td>
+                <td class="py-2 px-2 whitespace-nowrap" title=${`${fmtCount(c.input)} input · ${fmtCount(c.cacheRead)} cache read · ${fmtCount(c.cacheWrite)} cache write`}>${tokensReported(c) ? fmtTok((c.input || 0) + (c.cacheRead || 0) + (c.cacheWrite || 0)) : '—'}</td>
+                <td class="py-2 px-2 whitespace-nowrap">${tokensReported(c) ? fmtTok(c.cacheRead) : '—'}</td>
+                <td class="py-2 px-2 whitespace-nowrap">
+                  ${tokensReported(c) ? html`<div>${fmtTok(c.output)}</div>` : !unitText(c) && '—'}
+                  ${unitText(c) && html`<div class=${tokensReported(c) ? 'text-2xs text-faint' : ''}>${unitText(c)}</div>`}
+                </td>
+                <td class="py-2 px-2 whitespace-nowrap" title=${costBasis(c)}>${fmtCost(c.costUsd, c.costEstimated)}</td>
                 <td class="py-2 px-2 whitespace-nowrap">${c.ttftMs ? fmtMs(c.ttftMs) : '—'}</td>
                 <td class="py-2 px-2 whitespace-nowrap">
                   <div>${fmtMs(c.durationMs)}</div>
@@ -577,7 +599,9 @@ function RequestsTab({ onLoaded }) {
                 </td>
                 <td class="py-2 px-2 whitespace-nowrap" title=${c.runtime === 'agent'
                   ? 'Output over the turn without its tool runs and owner waits'
-                  : 'Provider-reported output over the whole request'}>${speed(c) != null ? `${c.runtime === 'agent' ? '~' : ''}${Math.round(speed(c))} tok/s` : '—'}</td>
+                  : c.purpose === 'embedding' || c.purpose === 'rerank'
+                    ? 'Input read over the whole request'
+                    : 'Provider-reported output over the whole request'}>${speed(c) != null ? `${c.runtime === 'agent' ? '~' : ''}${Math.round(speed(c))} tok/s` : '—'}</td>
                 <td class="py-2 px-2 whitespace-nowrap">
                   ${c.failed
                     ? html`<span class="inline-flex items-center gap-1 text-2xs font-medium text-bad border border-bad/30 bg-bad/10 rounded-full px-2 py-0.5">${c.errorKind || 'failed'}</span>`

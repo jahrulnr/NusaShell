@@ -550,9 +550,15 @@ not-found view (`MissingView`).
   (`GET /api/telemetry/calls`) with usage, cost, TTFT, duration and
   speed, expandable to the full row. The thread filter a **Requests →**
   link sets narrows this tab only, never Overview. Speed is
-  output over `modelMs`: the whole request for a provider row, the turn
+  output over `modelMs` (input for an embedding or a rerank, which write
+  nothing): the whole request for a provider row, the turn
   without its tool runs and owner waits for an agent row (printed
-  `~x tok/s`); an unmeasured row shows `—`. A cost that includes an estimate starts with `~`. **Server log** reads the retained
+  `~x tok/s`); an unmeasured row shows `—`. A cost that includes an
+  estimate starts with `~`, and the page says that an estimate at public
+  API prices is not a bill. A media, embedding, rerank, or search call
+  shows the images, characters, seconds, or searches it counted, and `—`
+  for tokens its provider did not report; the expanded row names where
+  the price came from. **Server log** reads the retained
   slog records (`GET /api/telemetry/server-log`) — the in-memory ring
   of the last 5,000 lines since process start, with a follow mode.
   **Diagnostics** reads the rotating diagnostic log

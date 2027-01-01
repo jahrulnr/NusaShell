@@ -29,7 +29,7 @@ func (d Deps) GenerateUsage(ctx context.Context, convID, providerID, modelID, sy
 		// scratch aggregate's generated id would read as a deleted thread.
 		// It declares no project content only when the caller said so —
 		// the gate refuses an undeclared call while a project is on.
-		ctx = valueobject.WithoutCallRoom(ctx)
+		ctx = valueobject.WithCallRoom(ctx, "")
 	} else {
 		// The call may carry the named room's content (its title, a
 		// utility prompt built from it): bind the id so the gate reads

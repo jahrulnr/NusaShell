@@ -114,6 +114,7 @@ import (
 	corevideo "github.com/jahrulnr/nusashell/infrastructure/service/core/video"
 	"github.com/jahrulnr/nusashell/infrastructure/service/forwarding"
 	servicehook "github.com/jahrulnr/nusashell/infrastructure/service/hook"
+	servicelitellm "github.com/jahrulnr/nusashell/infrastructure/service/litellm"
 	servicemodelsdev "github.com/jahrulnr/nusashell/infrastructure/service/modelsdev"
 	servicenetwork "github.com/jahrulnr/nusashell/infrastructure/service/network"
 	"github.com/jahrulnr/nusashell/infrastructure/service/password"
@@ -603,9 +604,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// The offline transcription engine serves every speech path the
 	// source rule picks it for — the media app's Transcribe and the file
 	// readers share this one instance.
-	offlineSTT := whisper.NewTranscriber(dir,
-		func() string { return offlineSettings().Model },
-		func() string { return offlineSettings().Language })
+	offlineModel := func() string { return offlineSettings().Model }
+	offlineSTT := appmedia.RecordTranscriber(whisper.NewTranscriber(dir, offlineModel,
+		func() string { return offlineSettings().Language }), calls, offlineModel)
 	mediaModels := appmedia.New(providers, func() (appmedia.Roles, error) {
 		live := cfg
 		if err := live.Load(repoconfig.NewLocal(), configPath); err != nil {
@@ -981,6 +982,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 				}
 				return textcatalog.New(nil).ListModels(ctx, &p, "", "")
 			},
+			UnitPrices: servicelitellm.New(nil, "").UnitPrices,
 		}),
 		profile:        profileApp,
 		profileStore:   profiles,

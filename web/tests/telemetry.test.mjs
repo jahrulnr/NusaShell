@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { state } from '../lib/store.js';
 import * as chat from '../lib/chat.js';
 import {
-  fmtCount, fmtUsd, fmtCost, fmtBytes, fmtMs, fmtUptime, fmtRate, totalsMetric, delta, speed,
+  fmtCount, fmtUsd, fmtUsdExact, fmtCost, costBasis, unitText, tokensReported, fmtBytes, fmtMs, fmtUptime, fmtRate, totalsMetric, delta, speed,
   seriesColors, seriesColor, resetSeriesColors, foldSeries, breakdownSeries, bucketTotals,
   bucketLabel, modelValue, parseModelValue, usageParams, callsParams, filters,
   niceAxis, dayTime, setFilters, setModelsQuery,
@@ -44,8 +44,39 @@ test('fmtUsd: null, sub-cent, and the hundred-dollar rule', () => {
 test('fmtCost marks an estimate with ~', () => {
   assert.equal(fmtCost(1.5, true), '~$1.50');
   assert.equal(fmtCost(1.5, false), '$1.50');
+  assert.equal(fmtCost(0.00147, true), '~$0.00147');
   assert.equal(fmtCost(null, true), '—');
   assert.equal(fmtCost(null, false), '—');
+});
+
+test('fmtUsdExact keeps the digits of a fraction of a cent', () => {
+  assert.equal(fmtUsdExact(0.0000024), '$0.0000024');
+  assert.equal(fmtUsdExact(0.00123456), '$0.00123');
+  assert.equal(fmtUsdExact(1.5), '$1.50');
+  assert.equal(fmtUsdExact(0), '$0.00');
+  assert.equal(fmtUsdExact(null), '—');
+});
+
+test('costBasis never lets an estimate read as a bill', () => {
+  assert.match(costBasis({ costUsd: null }), /^Unknown/);
+  assert.match(costBasis({ costUsd: 1 }), /^Reported/);
+  assert.match(costBasis({ costUsd: 1, costEstimated: true, service: 'chatgpt_plan' }), /^Estimate.*ChatGPT plan does not bill it/);
+  assert.match(costBasis({ costUsd: 1, costEstimated: true, service: 'other' }), /^Estimate.*on this machine does not bill it/);
+});
+
+test('unitText names what was counted besides tokens', () => {
+  assert.equal(unitText({ images: 1 }), '1 image');
+  assert.equal(unitText({ characters: 1200, seconds: 45 }), '1.2K characters · 45 s');
+  assert.equal(unitText({ searches: 2, images: 0 }), '2 searches');
+  assert.equal(unitText({ output: 9 }), '');
+  assert.equal(unitText(null), '');
+});
+
+test('tokensReported tells an absent count from a zero', () => {
+  assert.equal(tokensReported({ purpose: 'turn' }), true, 'a text row keeps its zero');
+  assert.equal(tokensReported({ purpose: 'speech', rawUsage: { input: null } }), false);
+  assert.equal(tokensReported({ purpose: 'embedding', input: 8 }), true);
+  assert.equal(tokensReported({ purpose: 'image', rawUsage: { output: 0 } }), true, 'a reported zero');
 });
 
 test('fmtBytes / fmtMs / fmtUptime / fmtRate', () => {
@@ -96,6 +127,7 @@ test('speed is output over the model time', () => {
   assert.equal(speed({ output: 0, modelMs: 2000 }), null);
   assert.equal(speed({ output: 10, modelMs: 0, durationMs: 500 }), null);
   assert.equal(speed(null), null);
+  assert.equal(speed({ purpose: 'embedding', input: 400, output: 0, modelMs: 200 }), 2000, 'an embedding only reads');
 });
 
 test('series colours stick to the entity when a filter drops a series', () => {
@@ -579,6 +611,44 @@ test('the keepalive purpose reads "Cache keep-alive" in the filter and the list'
     const label = [...card.querySelectorAll('span')].find((s) => s.textContent === 'Cache keep-alive');
     assert.ok(label, 'the purpose row does not read "Cache keep-alive"');
     assert.ok(label.className.includes('w-32'), 'the label span is too narrow for the full text');
+  } finally {
+    render(null, host);
+  }
+});
+
+// The overview says how much of the cost is an estimate, why it is one, and
+// what a purpose counted when it did not count tokens.
+test('the overview marks estimates and shows units per purpose', async () => {
+  const { html, render } = await import('/vendor/preact/htm-preact.mjs');
+  const { TelemetryView } = await import('../components/telemetry.js');
+  setFilters({
+    range: '7d', runtime: '', runtimeId: '', model: '', purpose: '', status: '',
+    conversation: '', conversationTitle: '', guardContact: '', guardCheckpoint: '', guardVerdict: '',
+    modelQuery: '',
+  });
+  setModelsQuery('');
+  mockApi({
+    'GET /api/telemetry/usage': {
+      range: '7d', from: '', to: '', zone: 'UTC', bucket: 'day', buckets: [],
+      totals: T({ requests: 4, input: 300, costUsd: 5, pricedRequests: 3, estimatedRequests: 2, estimatedCostUsd: 3 }), previous: T(),
+      series: [], threads: [], models: [],
+      purposes: [
+        { purpose: 'image', ...T({ requests: 2, images: 3, costUsd: 0.12, pricedRequests: 2, estimatedRequests: 2 }) },
+        { purpose: 'rerank', ...T({ requests: 1, searches: 1 }) },
+      ],
+    },
+  });
+  chat.navigate('#/telemetry/overview');
+  await sleep(10);
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(html`<${TelemetryView} />`, host);
+  try {
+    for (let i = 0; i < 150 && !host.textContent.includes('Requests by purpose'); i++) await sleep(10);
+    const text = host.textContent;
+    assert.ok(text.includes('~ marks an estimate at public API prices, not a bill: $3.00 of this cost.'), `the estimate is not explained: ${text}`);
+    assert.ok(text.includes('2 · 3 images · ~$0.12'), 'the image purpose lost its units or cost');
+    assert.ok(text.includes('1 · 1 search'), 'an unpriced purpose must not show a price');
   } finally {
     render(null, host);
   }

@@ -31,7 +31,14 @@ export const PURPOSE_LABELS = {
   speech: 'Speech',
   transcription: 'Transcription',
   music: 'Music',
+  embedding: 'Embedding',
+  rerank: 'Rerank',
+  search: 'Web search',
 };
+
+// UNIT_PURPOSES are the calls that may be billed by something other than
+// tokens: where such a row counted no tokens, its provider reported none.
+const UNIT_PURPOSES = new Set(['image', 'video', 'speech', 'transcription', 'music', 'embedding', 'rerank', 'search']);
 export const RUNTIME_LABELS = { harness: 'Provider', agent: 'Agent' };
 
 // SERVICE_LABELS names the billing service a call captured at dispatch —
@@ -258,8 +265,47 @@ export function fmtUsd(v) {
   return '$' + v.toFixed(2);
 }
 
-// fmtCost marks a cost that includes an estimate with "~".
-export const fmtCost = (cost, estimated) => (cost != null && estimated ? '~' : '') + fmtUsd(cost);
+// fmtCost marks a cost that includes an estimate with "~", and keeps the
+// digits of a small one: a day of embeddings is a fraction of a cent.
+export const fmtCost = (cost, estimated) => (cost != null && estimated ? '~' : '') + fmtUsdExact(cost);
+
+// fmtUsdExact keeps the digits of a price too small for two decimals — one
+// embedding costs a fraction of a cent.
+export function fmtUsdExact(v) {
+  if (v == null) return '—';
+  if (v === 0 || Math.abs(v) >= 0.01) return fmtUsd(v);
+  return '$' + Number(v.toPrecision(3)).toFixed(12).replace(/0+$/, '');
+}
+
+// costBasis says where a call's price comes from, so an estimate is never
+// read as a bill.
+export function costBasis(c) {
+  if (c.costUsd == null) return 'Unknown — nobody reported a price, and no public price list names this model';
+  if (!c.costEstimated) return 'Reported by the provider or agent, or its own price for the model';
+  if (serviceOf(c) === 'chatgpt_plan') return 'Estimate — what this call would cost on the API. Your ChatGPT plan does not bill it';
+  return 'Estimate — the public API price of this model. A subscription, a free tier, or a model on this machine does not bill it';
+}
+
+const plural = (n, one, many) => `${fmtCount(n)} ${n === 1 ? one : many}`;
+
+// unitText names what a call or a total is billed by besides tokens:
+// "2 images", "1.2K characters · 45 s". Empty when it counted none.
+export function unitText(row) {
+  if (!row) return '';
+  return [
+    row.images > 0 && plural(row.images, 'image', 'images'),
+    row.characters > 0 && plural(row.characters, 'character', 'characters'),
+    row.seconds > 0 && fmtMs(row.seconds * 1000),
+    row.searches > 0 && plural(row.searches, 'search', 'searches'),
+  ].filter(Boolean).join(' · ');
+}
+
+// tokensReported is false for a media, embedding, rerank, or search call
+// whose provider said nothing about tokens: its zero is an absence.
+export function tokensReported(c) {
+  if (!UNIT_PURPOSES.has(c.purpose)) return true;
+  return totalsMetric(c, 'tokens') > 0 || Object.values(c.rawUsage || {}).some((n) => n != null);
+}
 
 export function fmtBytes(n) {
   if (n == null) return '—';
@@ -408,12 +454,15 @@ export function delta(cur, prev) {
   return { pct: ((c - p) / p) * 100, dir: c > p ? 'up' : 'down' };
 }
 
-// speed is a call's output throughput: its tokens over the time the model had
+// speed is a call's token throughput: its output over the time the model had
 // the work (modelMs), first-token wait included, since hidden reasoning runs
-// in that wait and is part of the output. null when either is missing.
+// in that wait and is part of the output. An embedding or a rerank writes
+// nothing, so its speed is the input it read. null when either is missing.
 export function speed(call) {
-  if (!call || !(call.output > 0) || !(call.modelMs > 0)) return null;
-  return call.output / (call.modelMs / 1000);
+  if (!call || !(call.modelMs > 0)) return null;
+  const reads = call.purpose === 'embedding' || call.purpose === 'rerank';
+  const tokens = reads ? (call.input || 0) + (call.cacheRead || 0) : call.output;
+  return tokens > 0 ? tokens / (call.modelMs / 1000) : null;
 }
 
 // ---------- series colours (by entity, stable within the session) ----------
@@ -587,7 +636,8 @@ export function foldSeries(usage, metric, top = 6) {
   const keyedRows = [...rowByKey.entries()];
   const labelOf = (key) => {
     const row = rowByKey.get(key);
-    const name = row?.model || key;
+    // An agent that names no model is known by its own id.
+    const name = row?.model || row?.runtimeId || key;
     // The named billing services label themselves even as the only
     // series — the plan/API choice stays visible on the chart itself.
     const named = row ? serviceNamed(row) : false;

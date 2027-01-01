@@ -66,13 +66,20 @@ type ModelCall struct {
 	CacheRead    int
 	CacheWrite   int
 	Output       int
+	// MediaInput is the part of Input that was images or audio, which some
+	// makers price apart from text.
+	MediaInput int
 	// OutputEstimated marks Output as an estimate — bytes/4 of what an ACP
-	// turn streamed — rather than a provider-reported count. Estimated
-	// output never feeds cost.
+	// turn streamed — rather than a provider-reported count.
 	OutputEstimated bool
-	CostUSD         *float64
-	// CostEstimated marks CostUSD as estimated from a public price list,
-	// because neither the provider nor the agent reported a price.
+	// Units is what the call is billed by where tokens are not the measure.
+	Units CallUnits
+	// Resolution is the image or video size asked for, "" when none was.
+	Resolution string
+	CostUSD    *float64
+	// CostEstimated marks CostUSD as a public or API price for the call
+	// rather than a charge: nobody reported a price, or the call drew on a
+	// subscription that bills flat.
 	CostEstimated bool
 	// EstimateEligible records whether a later catalog estimate may price
 	// this call's nil cost — decided when the call was recorded, so a
@@ -92,6 +99,15 @@ type ModelCall struct {
 	Tools           int
 	ToolSchemaBytes int
 	RawUsage        RawTokenUsage
+}
+
+// CallUnits counts what a call produced or consumed besides tokens. Zero
+// means the call has none of it, or nobody could measure it.
+type CallUnits struct {
+	Images     int
+	Characters int
+	Seconds    float64
+	Searches   int
 }
 
 // AgentTurnTelemetry is what an ACP session's update stream let one prompt
@@ -144,24 +160,23 @@ func CallPurposeOf(ctx context.Context) enum.CallPurpose {
 	return enum.CallPurposeUtility
 }
 
-// callRoomlessKey tags a context with the fact that the model call under
-// it belongs to no thread. Unexported: callers go through
-// WithoutCallRoom/CallRoomless.
-type callRoomlessKey struct{}
+// callRoomKey tags a context with the thread the model call under it belongs
+// to. Unexported: callers go through WithCallRoom/CallRoom.
+type callRoomKey struct{}
 
-// WithoutCallRoom marks a model call that belongs to no thread, so its
-// telemetry row names none.
-func WithoutCallRoom(ctx context.Context) context.Context {
-	return context.WithValue(ctx, callRoomlessKey{}, true)
+// WithCallRoom names the thread a model call belongs to where the call runs
+// on a throwaway conversation; "" says it belongs to none.
+func WithCallRoom(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, callRoomKey{}, id)
 }
 
-// CallRoomless reports whether WithoutCallRoom marked the call.
-func CallRoomless(ctx context.Context) bool {
+// CallRoom answers the thread WithCallRoom named, ok=false when nothing did.
+func CallRoom(ctx context.Context) (id string, ok bool) {
 	if ctx == nil {
-		return false
+		return "", false
 	}
-	marked, _ := ctx.Value(callRoomlessKey{}).(bool)
-	return marked
+	id, ok = ctx.Value(callRoomKey{}).(string)
+	return id, ok
 }
 
 // UsageTotals aggregates a set of model calls. CostUSD sums the non-null
@@ -177,10 +192,38 @@ type UsageTotals struct {
 	CostUSD    float64
 	Priced     int64
 	// Estimated counts calls whose cost is an estimate; a subset of Priced.
-	Estimated  int64
+	// EstimatedCostUSD is their part of CostUSD.
+	Estimated        int64
+	EstimatedCostUSD float64
+	// The Units sums over the calls that carried them.
+	Images     int64
+	Characters int64
+	Seconds    float64
+	Searches   int64
 	DurationMS int64
 	TTFTMS     int64
 	TTFTCount  int64
+}
+
+// Add sums o into t.
+func (t *UsageTotals) Add(o UsageTotals) {
+	t.Requests += o.Requests
+	t.Failed += o.Failed
+	t.Input += o.Input
+	t.CacheRead += o.CacheRead
+	t.CacheWrite += o.CacheWrite
+	t.Output += o.Output
+	t.CostUSD += o.CostUSD
+	t.Priced += o.Priced
+	t.Estimated += o.Estimated
+	t.EstimatedCostUSD += o.EstimatedCostUSD
+	t.Images += o.Images
+	t.Characters += o.Characters
+	t.Seconds += o.Seconds
+	t.Searches += o.Searches
+	t.DurationMS += o.DurationMS
+	t.TTFTMS += o.TTFTMS
+	t.TTFTCount += o.TTFTCount
 }
 
 // UsageBucket is one time bucket's totals for one runtime/service/model
@@ -225,11 +268,14 @@ type ThreadUsage struct {
 	UsageTotals
 }
 
-// UnpricedModel names one runtime/model pair with calls an estimate may price.
+// UnpricedModel names one group of calls an estimate may price: the same
+// model, asked for the same kind of work at the same size.
 type UnpricedModel struct {
-	Runtime   enum.Runtime
-	RuntimeID string
-	Model     string
+	Runtime    enum.Runtime
+	RuntimeID  string
+	Model      string
+	Purpose    enum.CallPurpose
+	Resolution string
 }
 
 // UsageReport is the full telemetry aggregation over one window: the

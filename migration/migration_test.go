@@ -2762,3 +2762,44 @@ func TestMigration0089ModelCallEstimateEligibility(t *testing.T) {
 		}
 	}
 }
+
+// Migration 0090 rebuilds model_calls with the embedding, rerank, and search
+// purposes and the unit columns. Every row survives with its id and amounts,
+// and only a ChatGPT-plan row without a cost becomes estimable.
+func TestMigration0090ModelCallUnits(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 89))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(id,at_ms,runtime,runtime_id,model,purpose,input,output,cost_usd,raw_total,service,estimate_eligible) VALUES
+		(3,100,'harness','plan','gpt','turn',10,20,NULL,30,'chatgpt_plan',0),
+		(5,200,'harness','plan','gpt','turn',10,20,0.5,NULL,'chatgpt_plan',0),
+		(7,300,'harness','or','m','turn',10,20,NULL,NULL,'other',0),
+		(9,400,'agent','claude','opus','turn',10,20,NULL,NULL,'unknown',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var got string
+	if err := db.QueryRowContext(ctx, `SELECT group_concat(id||':'||input||':'||output||':'||ifnull(cost_usd,'-')||':'||ifnull(raw_total,'-')||':'||estimate_eligible||':'||images||':'||resolution, ' ') FROM model_calls`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := "3:10:20:-:30:1:0: 5:10:20:0.5:-:0:0: 7:10:20:-:-:0:0: 9:10:20:-:-:1:0:"; got != want {
+		t.Fatalf("rows after the rebuild\n got %s\nwant %s", got, want)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose) VALUES(500,'harness','p','e','embedding'),(500,'harness','p','r','rerank'),(500,'harness','p','s','search')`); err != nil {
+		t.Fatalf("the new purposes are refused: %v", err)
+	}
+	var indexes int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='model_calls' AND name IN ('model_calls_at','model_calls_conversation')`).Scan(&indexes); err != nil || indexes != 2 {
+		t.Fatalf("indexes = %d, %v; want both back", indexes, err)
+	}
+}

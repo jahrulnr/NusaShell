@@ -24,6 +24,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 )
@@ -176,6 +177,7 @@ func (c *Client) Do(ctx context.Context, prov *aggregate.Provider, key string, r
 	c.logAppend(ctx, "provider.media.response", map[string]any{
 		"call": r.Log, "status": resp.StatusCode, "type": resp.Header.Get("Content-Type"), "bytes": len(raw),
 	})
+	meter(dservice.CallMeterOf(ctx), r.Method, len(r.Body), resp.Header.Get("Content-Type"), raw)
 	return Response{Status: resp.StatusCode, Header: resp.Header, Body: raw}, nil
 }
 

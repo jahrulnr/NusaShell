@@ -37,12 +37,12 @@ type Attempt struct {
 	messages        int
 	tools           int
 	toolSchemaBytes int
-	// rateCost and estimateEligible are the provider's cost decisions
+	// byPlan and estimateEligible are the provider's cost decisions
 	// captured at dispatch: a provider edited later never rewrites what
 	// this call could have been priced by. service is the endpoint's
 	// billing service captured the same way, so telemetry keeps
 	// ChatGPT-plan and OpenAI-API rows of one provider id apart.
-	rateCost         bool
+	byPlan           bool
 	estimateEligible bool
 	service          enum.ProviderService
 
@@ -67,7 +67,7 @@ func NewAttempt(prov *aggregate.Provider, model entity.Model, stream bool, reque
 		requestBytes:     requestBytes,
 		messages:         messages,
 		tools:            toolCount,
-		rateCost:         prov.AllowsModelRateCost(),
+		byPlan:           prov.BillsByPlan(),
 		estimateEligible: prov.AllowsCatalogCostEstimate(),
 		service:          prov.ServiceKind(),
 		start:            time.Now(),
@@ -125,8 +125,8 @@ func (a *Attempt) CaptureRawUsage(u valueobject.RawTokenUsage) {
 // partial reply. Token counters
 // are the usage the attempt answered with, so earlier turns never leak
 // into this call's row. Cost is priced from the model's rate card over
-// those counters when the provider allows rate costs — a ChatGPT-plan
-// call records none; a model with all four rates zero records a nil cost
+// those counters, and marked an estimate when the provider bills a plan
+// instead; a model with all four rates zero records a nil cost
 // (unknown, not free). EstimateEligible rides the row so a later catalog
 // estimate knows whether it may price that nil cost. Diagnostics never break a send:
 // a nil store, conversation, or receiver is a no-op, a Record error is
@@ -143,8 +143,8 @@ func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggr
 	cacheWrite := reply.Usage.CacheWriteTokens()
 	output := reply.Usage.OutputTokens()
 	conversationID := conv.ID()
-	if valueobject.CallRoomless(ctx) {
-		conversationID = ""
+	if room, ok := valueobject.CallRoom(ctx); ok {
+		conversationID = room
 	}
 	call := valueobject.ModelCall{
 		At:               a.start,
@@ -171,12 +171,10 @@ func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggr
 		EstimateEligible: a.estimateEligible,
 		RawUsage:         a.rawUsage,
 	}
-	if a.rateCost {
-		if pricing := a.model.Pricing(); pricing.InputPerM() != 0 || pricing.OutputPerM() != 0 || pricing.CacheReadPerM() != 0 || pricing.CacheWritePerM() != 0 {
-			if usage, uerr := valueobject.NewUsage(input, cacheRead, cacheWrite, output); uerr == nil {
-				cost := pricing.Cost(usage)
-				call.CostUSD = &cost
-			}
+	if pricing := a.model.Pricing(); pricing.InputPerM() != 0 || pricing.OutputPerM() != 0 || pricing.CacheReadPerM() != 0 || pricing.CacheWritePerM() != 0 {
+		if usage, uerr := valueobject.NewUsage(input, cacheRead, cacheWrite, output); uerr == nil {
+			cost := pricing.Cost(usage)
+			call.CostUSD, call.CostEstimated = &cost, a.byPlan
 		}
 	}
 	if err != nil {

@@ -49,6 +49,9 @@ func (a *Adapter) Describe(ctx context.Context, prov *aggregate.Provider, key, a
 		return "", err
 	}
 	conv.Append(user)
+	// The conversation above exists for this one send; the call belongs to
+	// the thread that asked.
+	ctx = valueobject.WithCallRoom(ctx, dservice.ConversationID(ctx))
 	reply, err := text.Send(ctx, conv, prov, key, accountID, model.ApplyUnknownContextDefaults(), nil)
 	conv.ApplyReply(reply)
 	if err != nil {

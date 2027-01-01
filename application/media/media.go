@@ -6,9 +6,8 @@ package appmedia
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
-	"time"
+	"unicode/utf8"
 
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -18,6 +17,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 )
 
 // Assignment names the provider and model a role uses; empty is off.
@@ -49,6 +49,8 @@ type Roles struct {
 type OfflineSpeaker interface {
 	SpeakOffline(ctx context.Context, req dservice.SpeechRequest) (dservice.Media, error)
 	SpeakReady() bool
+	// VoiceID names the selected voice, "" when none is.
+	VoiceID() string
 }
 
 // Adapters are the generation families; a nil one means the build
@@ -79,8 +81,8 @@ type App struct {
 	roles       func() (Roles, error)
 	adapters    Adapters
 	credentials appprovider.CredentialResolver
-	// calls is the telemetry store each generation call records its
-	// model_calls row into; nil records nothing.
+	// calls is the telemetry store each model call records its model_calls
+	// row into; nil records nothing.
 	calls drepo.ModelCalls
 	// gate is the local-models-only admission check run before credentials
 	// resolve; nil admits — composition always wires it.
@@ -183,9 +185,10 @@ func (a *App) generateImage(ctx context.Context, prov *aggregate.Provider, model
 		// some size and resolution pairs.
 		delete(req.Options.Values, "resolution")
 	}
-	started := time.Now()
-	out, err := a.adapters.Image.GenerateImage(ctx, prov, bearer.Token, bearer.AccountID, model, req)
-	a.recordCall(ctx, prov, model, enum.CallPurposeImage, len(out), started, err)
+	rec := a.startCall(ctx, prov, model, enum.CallPurposeImage)
+	rec.call.Resolution = imageResolution(req)
+	out, err := a.adapters.Image.GenerateImage(rec.ctx, prov, bearer.Token, bearer.AccountID, model, req)
+	rec.finish(valueobject.CallUnits{Images: len(out)}, err)
 	return out, err
 }
 
@@ -231,9 +234,9 @@ func (a *App) speak(ctx context.Context, prov *aggregate.Provider, model entity.
 	if v, ok := o.Values["speed"].(float64); ok && req.Speed == nil {
 		req.Speed = &v
 	}
-	started := time.Now()
-	out, err := a.adapters.Speech.Speak(ctx, prov, bearer.Token, model, req)
-	a.recordCall(ctx, prov, model, enum.CallPurposeSpeech, 1, started, err)
+	rec := a.startCall(ctx, prov, model, enum.CallPurposeSpeech)
+	out, err := a.adapters.Speech.Speak(rec.ctx, prov, bearer.Token, model, req)
+	rec.finish(valueobject.CallUnits{Characters: utf8.RuneCountInString(req.Text), Seconds: media.Seconds(out.Data)}, err)
 	return out, err
 }
 
@@ -342,9 +345,14 @@ func (a *App) generateVideo(ctx context.Context, prov *aggregate.Provider, model
 	if req.Options, err = a.options(ctx, prov, bearer.Token, model, enum.ModelTypeVideo, saved); err != nil {
 		return dservice.Media{}, err
 	}
-	started := time.Now()
-	out, err := a.adapters.Video.GenerateVideo(ctx, prov, bearer.Token, model, req, progress)
-	a.recordCall(ctx, prov, model, enum.CallPurposeVideo, 1, started, err)
+	rec := a.startCall(ctx, prov, model, enum.CallPurposeVideo)
+	rec.call.Resolution = videoResolution(req)
+	out, err := a.adapters.Video.GenerateVideo(rec.ctx, prov, bearer.Token, model, req, progress)
+	seconds := media.Seconds(out.Data)
+	if seconds == 0 {
+		seconds = float64(req.Duration)
+	}
+	rec.finish(valueobject.CallUnits{Seconds: seconds}, err)
 	return out, err
 }
 
@@ -395,50 +403,10 @@ func (a *App) music(ctx context.Context, prov *aggregate.Provider, model entity.
 	if v, ok := o.Values["duration"].(float64); ok && req.DurationSeconds == 0 {
 		req.DurationSeconds = int(v)
 	}
-	started := time.Now()
-	out, err := a.adapters.Music.Generate(ctx, prov, bearer.Token, model, req)
-	a.recordCall(ctx, prov, model, enum.CallPurposeMusic, 1, started, err)
+	rec := a.startCall(ctx, prov, model, enum.CallPurposeMusic)
+	out, err := a.adapters.Music.Generate(rec.ctx, prov, bearer.Token, model, req)
+	rec.finish(valueobject.CallUnits{Seconds: media.Seconds(out.Audio)}, err)
 	return out, err
-}
-
-// recordCall writes the generation call's model_calls row — one per
-// adapter call, on success and on failure alike. purpose is the media
-// kind; token counters stay zero because media bills per item, not per
-// token. Cost is the catalog's declared per-request rate times the items
-// generated, and only where the provider's plan allows a rate-card cost —
-// a ChatGPT-plan call records nil like a card without a request rate
-// (unknown, not free). Providers report no cost on media responses, and
-// a failed call always records nil. Diagnostics never break a generation:
-// a nil store or receiver is a no-op, a Record error is swallowed, and
-// the insert rides WithoutCancel so a canceled turn still records.
-func (a *App) recordCall(ctx context.Context, prov *aggregate.Provider, model entity.Model, purpose enum.CallPurpose, items int, started time.Time, callErr error) {
-	if a.calls == nil {
-		return
-	}
-	call := valueobject.ModelCall{
-		At:             started,
-		ConversationID: dservice.ConversationID(ctx),
-		Runtime:        enum.RuntimeHarness,
-		RuntimeID:      prov.ID(),
-		Model:          model.ID(),
-		Service:        prov.ServiceKind(),
-		Purpose:        purpose,
-		StatusCode:     http.StatusOK,
-		DurationMS:     time.Since(started).Milliseconds(),
-	}
-	if callErr == nil {
-		if rate := model.Pricing().RequestRate(); prov.AllowsModelRateCost() && rate != nil && items > 0 {
-			cost := *rate * float64(items)
-			call.CostUSD = &cost
-		}
-	} else {
-		appErr := apperror.As(callErr)
-		call.Failed = true
-		call.StatusCode = appErr.StatusCode()
-		call.ErrorKind = apperror.TelemetryKind(callErr)
-		call.Error = valueobject.CutErrorMessage(appErr.Error())
-	}
-	_ = a.calls.Record(context.WithoutCancel(ctx), call)
 }
 
 // Roster answers each media role as a request would find it now: the
@@ -620,7 +588,9 @@ func (a *App) Embed(ctx context.Context, texts []string, purpose dservice.EmbedP
 	if err != nil {
 		return nil, "", err
 	}
-	vectors, err = a.adapters.Embedding.Embed(ctx, prov, bearer.Token, m, texts, purpose)
+	rec := a.startCall(ctx, prov, m, enum.CallPurposeEmbedding)
+	vectors, err = a.adapters.Embedding.Embed(rec.ctx, prov, bearer.Token, m, texts, purpose)
+	rec.finish(valueobject.CallUnits{}, err)
 	if err != nil {
 		return nil, "", err
 	}
@@ -683,7 +653,10 @@ func (a *App) Rerank(ctx context.Context, query string, documents []string) ([]f
 	if err != nil {
 		return nil, err
 	}
-	return a.adapters.Rerank.Rerank(ctx, prov, bearer.Token, m, query, documents)
+	rec := a.startCall(ctx, prov, m, enum.CallPurposeRerank)
+	scores, err := a.adapters.Rerank.Rerank(rec.ctx, prov, bearer.Token, m, query, documents)
+	rec.finish(valueobject.CallUnits{Searches: 1}, err)
+	return scores, err
 }
 
 // resolve reads the role's assignment and loads what it names: the

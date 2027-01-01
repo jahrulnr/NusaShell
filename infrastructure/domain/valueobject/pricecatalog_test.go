@@ -120,3 +120,41 @@ func TestPriceCatalogConflictIsOrderIndependent(t *testing.T) {
 		t.Fatal("a later conflict let the name resolve")
 	}
 }
+
+// A local runtime names a copy of a public model its own way: an Ollama tag,
+// a quantized GGUF file, a path. It is priced as the public model when the
+// size and edition agree, and never as another size.
+func TestPriceCatalogMatchesLocalNames(t *testing.T) {
+	c := NewPriceCatalog(map[string]Pricing{
+		"meta-llama/llama-3.1-8b-instruct": priceCard(0.02, 0.03, 0, 0),
+		"qwen/qwen3-8b":                    priceCard(0.05, 0.40, 0, 0),
+		"qwen/qwen2.5-coder-7b-instruct":   priceCard(0.03, 0.09, 0, 0),
+		"google/gemma-3-27b-it":            priceCard(0.08, 0.16, 0, 0),
+		"openai/gpt-oss-20b":               priceCard(0.03, 0.14, 0, 0),
+		"anthropic/claude-opus-5":          priceCard(5, 25, 0.5, 6.25),
+	})
+	for model, want := range map[string]float64{
+		"llama3.1:8b":                               0.02,
+		"llama3.1:8b-instruct-q4_K_M":               0.02,
+		"Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf":    0.02,
+		"/models/Llama-3.1-8B-Instruct-IQ4_XS.gguf": 0.02,
+		"qwen3:8b":               0.05,
+		"unsloth/Qwen3-8B-GGUF":  0.05,
+		"qwen3:latest":           0, // no size: nobody can say which
+		"qwen3:14b":              0,
+		"qwen2.5-coder:7b":       0.03,
+		"gemma3:27b-it-qat":      0.08,
+		"gpt-oss:20b":            0.03,
+		"claude-opus-5[1m]":      5,
+		"claude-opus-5-20260301": 5,
+		"claude-opus-4-8":        0,
+		"Qwen2.5-Coder-7B-Instruct-UD-Q5_K_XL.gguf": 0.03,
+		"qwen3-8b-4bit":                     0.05,
+		"C:\\models\\gpt-oss-20b-Q8_0.gguf": 0.03,
+	} {
+		got, ok := c.Estimate(model)
+		if ok != (want > 0) || got.InputPerM() != want {
+			t.Errorf("Estimate(%q) = %v, %v; want input rate %v", model, got.InputPerM(), ok, want)
+		}
+	}
+}

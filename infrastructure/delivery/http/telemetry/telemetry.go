@@ -300,7 +300,7 @@ func filter(c *gin.Context, withStatus bool) (drepo.ModelCallFilter, bool) {
 	if raw := c.Query("purpose"); raw != "" {
 		p, valid := enum.ParseCallPurpose(raw)
 		if !valid {
-			transport.RespondError(c, apperror.New(400, "purpose must be turn, compact, keepalive, title, guard, utility, image, video, speech, transcription or music", nil))
+			transport.RespondError(c, apperror.New(400, "purpose must be turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music, embedding, rerank or search", nil))
 			return f, false
 		}
 		f.Purpose = p
@@ -363,6 +363,11 @@ func totalsJSON(t valueobject.UsageTotals) map[string]any {
 		"output":            t.Output,
 		"pricedRequests":    t.Priced,
 		"estimatedRequests": t.Estimated,
+		"estimatedCostUsd":  t.EstimatedCostUSD,
+		"images":            t.Images,
+		"characters":        t.Characters,
+		"seconds":           t.Seconds,
+		"searches":          t.Searches,
 		"avgDurationMs":     int64(0),
 		"avgTtftMs":         int64(0),
 	}
@@ -518,6 +523,12 @@ func callJSON(c apptelemetry.CallView) map[string]any {
 		"cacheRead":       m.CacheRead,
 		"cacheWrite":      m.CacheWrite,
 		"output":          m.Output,
+		"mediaInput":      m.MediaInput,
+		"images":          m.Units.Images,
+		"characters":      m.Units.Characters,
+		"seconds":         m.Units.Seconds,
+		"searches":        m.Units.Searches,
+		"resolution":      m.Resolution,
 		"rawUsage":        m.RawUsage,
 		"outputEstimated": m.OutputEstimated,
 		"costUsd":         cost,

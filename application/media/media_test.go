@@ -939,8 +939,9 @@ func TestMediaCallCostIsRequestRateTimesItems(t *testing.T) {
 	}
 }
 
-// The same card and item count costs on an API endpoint and records nil
-// on a ChatGPT-plan one — a plan call carries no rate-card cost.
+// The same card and item count costs the same on an API endpoint and on a
+// ChatGPT-plan one, where the plan bills nothing per call: the cost there is
+// marked as the estimate it is.
 func TestMediaCallCostFollowsProviderPlan(t *testing.T) {
 	mkprov := func(id, endpoint string) *aggregate.Provider {
 		p, err := aggregate.NewProvider(id, "", endpoint, enum.StyleResponses)
@@ -961,12 +962,9 @@ func TestMediaCallCostFollowsProviderPlan(t *testing.T) {
 	for _, tc := range []struct {
 		id       string
 		endpoint string
-		want     float64
-		hasCost  bool
-		wantSvc  enum.ProviderService
 	}{
-		{"oai", "https://api.openai.com/v1", 0.08, true, enum.ServiceOpenAIAPI},
-		{"cg", "https://chatgpt.com/backend-api/codex", 0, false, enum.ServiceChatGPTPlan},
+		{"oai", "https://api.openai.com/v1"},
+		{"cg", "https://chatgpt.com/backend-api/codex"},
 	} {
 		prov := mkprov(tc.id, tc.endpoint)
 		app := New(providers{prov: prov}, func() (Roles, error) {
@@ -980,11 +978,11 @@ func TestMediaCallCostFollowsProviderPlan(t *testing.T) {
 		t.Fatalf("rows = %d, want 2", len(rec.rows))
 	}
 	api, plan := rec.rows[0], rec.rows[1]
-	if api.CostUSD == nil || *api.CostUSD != 0.08 {
-		t.Fatalf("api.openai.com row = %+v, want cost 0.08", api)
+	if api.CostUSD == nil || *api.CostUSD != 0.08 || api.CostEstimated {
+		t.Fatalf("api.openai.com row = %+v, want cost 0.08, charged", api)
 	}
-	if plan.CostUSD != nil || plan.Failed || plan.Model != "img5" || plan.RuntimeID != "cg" {
-		t.Fatalf("chatgpt.com row = %+v, want nil cost on the same card", plan)
+	if plan.CostUSD == nil || *plan.CostUSD != 0.08 || !plan.CostEstimated || plan.RuntimeID != "cg" {
+		t.Fatalf("chatgpt.com row = %+v, want the same cost as an estimate", plan)
 	}
 	if api.Service != enum.ServiceOpenAIAPI || plan.Service != enum.ServiceChatGPTPlan {
 		t.Fatalf("services = %q/%q, want openai_api/chatgpt_plan", api.Service, plan.Service)

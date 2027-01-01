@@ -6,13 +6,14 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/media"
 )
 
 // Description is one media-reading answer and the model identity that produced it.
@@ -64,7 +65,9 @@ func (a *App) EmbedFor(ctx context.Context, providerID, modelID string, texts []
 	if err != nil {
 		return nil, "", err
 	}
-	vectors, err := a.adapters.Embedding.Embed(ctx, prov, bearer.Token, model, texts, dservice.EmbedDocument)
+	rec := a.startCall(ctx, prov, model, enum.CallPurposeEmbedding)
+	vectors, err := a.adapters.Embedding.Embed(rec.ctx, prov, bearer.Token, model, texts, dservice.EmbedDocument)
+	rec.finish(valueobject.CallUnits{}, err)
 	if err != nil {
 		return nil, "", err
 	}
@@ -99,7 +102,9 @@ func (a *App) RerankFor(ctx context.Context, providerID, modelID, query string, 
 	if err != nil {
 		return nil, "", err
 	}
-	scores, err := a.adapters.Rerank.Rerank(ctx, prov, bearer.Token, model, query, documents)
+	rec := a.startCall(ctx, prov, model, enum.CallPurposeRerank)
+	scores, err := a.adapters.Rerank.Rerank(rec.ctx, prov, bearer.Token, model, query, documents)
+	rec.finish(valueobject.CallUnits{Searches: 1}, err)
 	if err != nil {
 		return nil, "", err
 	}
@@ -181,7 +186,7 @@ func (a *App) GenerateMusicFor(ctx context.Context, providerID, modelID string, 
 }
 
 // transcribe runs the shared transcription call after its caller has resolved the model.
-// It applies saved defaults only to empty request fields and records the call duration.
+// It applies saved defaults only to empty request fields and records the call.
 func (a *App) transcribe(ctx context.Context, prov *aggregate.Provider, model entity.Model, req dservice.TranscriptionRequest) (string, error) {
 	if a.gate != nil {
 		if err := a.gate.Admit(ctx, prov, model); err != nil {
@@ -202,9 +207,9 @@ func (a *App) transcribe(ctx context.Context, prov *aggregate.Provider, model en
 	if v, ok := o.Values["prompt"].(string); ok && req.Prompt == "" {
 		req.Prompt = v
 	}
-	started := time.Now()
-	out, err := a.adapters.Transcription.Transcribe(ctx, prov, bearer.Token, model, req)
-	a.recordCall(ctx, prov, model, enum.CallPurposeTranscription, 1, started, err)
+	rec := a.startCall(ctx, prov, model, enum.CallPurposeTranscription)
+	out, err := a.adapters.Transcription.Transcribe(rec.ctx, prov, bearer.Token, model, req)
+	rec.finish(valueobject.CallUnits{Seconds: media.Seconds(req.Audio.Data)}, err)
 	return out, err
 }
 
@@ -236,7 +241,7 @@ func (a *App) speakRole(ctx context.Context, req dservice.SpeechRequest) (dservi
 		}
 		return out, modelIdentity(prov, model), nil
 	case dservice.SpeechSourceOffline:
-		out, err := a.adapters.Offline.SpeakOffline(ctx, req)
+		out, err := a.speakOffline(ctx, req)
 		if err != nil {
 			return dservice.Media{}, "", err
 		}

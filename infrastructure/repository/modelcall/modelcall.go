@@ -24,14 +24,36 @@ func New(db *sql.DB) *Repository { return &Repository{db: db} }
 var _ drepo.ModelCalls = (*Repository)(nil)
 var _ drepo.ModelCallCosts = (*Repository)(nil)
 
-// unpricedCond is the one condition UnpricedModels and EstimateCost share:
-// a text call with tokens, no cost, a provider- or agent-reported output
-// count, and the eligibility its writer saved at record time.
-const unpricedCond = `cost_usd IS NULL AND estimate_eligible = 1 AND model != '' AND output_estimated = 0 AND purpose IN ('turn','compact','keepalive','title','guard','utility') AND input + cache_read + cache_write + output > 0`
+// tokenCond picks the calls a token price can price: tokens somebody
+// reported. Output that was only estimated still counts beside a reported
+// input; on its own it would price a fraction of the call. A media call
+// needs output tokens, because that is where its price is.
+var tokenCond = `input + cache_read + cache_write + output > 0 AND (output_estimated = 0 OR input + cache_read + cache_write > 0) AND (output > 0 OR purpose NOT IN (` + quoted(enum.MediaPurposes) + `))`
 
-const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,estimate_eligible,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total,service`
+// unpricedCond is what every estimate requires of a row: no cost yet, and
+// the eligibility its writer saved at record time.
+const unpricedCond = `cost_usd IS NULL AND estimate_eligible = 1 AND model != ''`
 
-const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,estimate_eligible,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total,service`
+func quoted(purposes []enum.CallPurpose) string {
+	out := make([]string, len(purposes))
+	for i, p := range purposes {
+		out[i] = `'` + p.String() + `'`
+	}
+	return strings.Join(out, `,`)
+}
+
+// unitColumns hold what each unit counts; a call itself counts once.
+var unitColumns = map[enum.CallUnit]string{
+	enum.CallUnitImage:     `images`,
+	enum.CallUnitCharacter: `characters`,
+	enum.CallUnitSecond:    `seconds`,
+	enum.CallUnitSearch:    `searches`,
+	enum.CallUnitCall:      `(1 - failed)`,
+}
+
+const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,estimate_eligible,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total,service,media_input,images,characters,seconds,searches,resolution`
+
+const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,estimate_eligible,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total,service,media_input,images,characters,seconds,searches,resolution`
 
 // Record implements the repository port. A zero At is stored as the
 // current time; a nil CostUSD stores NULL (no price set).
@@ -52,13 +74,13 @@ func (r *Repository) Record(ctx context.Context, c valueobject.ModelCall) error 
 	if c.EstimateEligible {
 		eligible = 1
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(`+strings.TrimSuffix(strings.Repeat("?,", strings.Count(insertColumns, ",")+1), ",")+`)`,
 		at.UnixMilli(), c.ConversationID, string(c.Runtime), c.RuntimeID, c.Model, string(c.Purpose),
 		c.Stream, c.Failed, c.StatusCode, c.ErrorKind, c.Error, c.FinishReason,
 		c.Input, c.CacheRead, c.CacheWrite, c.Output, cost, estimated, eligible, c.DurationMS, c.TTFTMS,
 		c.RequestBytes, c.Messages, c.Tools, c.ToolSchemaBytes, c.OutputEstimated, c.ModelMS,
 		c.RawUsage.Input, c.RawUsage.CacheRead, c.RawUsage.CacheWrite, c.RawUsage.CacheCreationInput, c.RawUsage.Output, c.RawUsage.Total,
-		serviceValue(c.Service))
+		serviceValue(c.Service), c.MediaInput, c.Units.Images, c.Units.Characters, c.Units.Seconds, c.Units.Searches, c.Resolution)
 	return err
 }
 
@@ -84,7 +106,7 @@ func scan(row interface{ Scan(...any) error }) (valueobject.ModelCall, error) {
 		&c.Input, &c.CacheRead, &c.CacheWrite, &c.Output, &cost, &estimated, &eligible, &c.DurationMS, &c.TTFTMS,
 		&c.RequestBytes, &c.Messages, &c.Tools, &c.ToolSchemaBytes, &c.OutputEstimated, &c.ModelMS,
 		&c.RawUsage.Input, &c.RawUsage.CacheRead, &c.RawUsage.CacheWrite, &c.RawUsage.CacheCreationInput, &c.RawUsage.Output, &c.RawUsage.Total,
-		&service); err != nil {
+		&service, &c.MediaInput, &c.Units.Images, &c.Units.Characters, &c.Units.Seconds, &c.Units.Searches, &c.Resolution); err != nil {
 		return valueobject.ModelCall{}, err
 	}
 	c.At = time.UnixMilli(at).UTC()
@@ -192,12 +214,19 @@ func clampLimit(limit int) int {
 // over one group of rows. TTFT sums only sampled calls; cost sums the
 // non-null costs (NULL when a group carries none — COALESCE to 0 and
 // count the priced rows separately).
-const totalsColumns = `COUNT(*), COALESCE(SUM(failed),0), COALESCE(SUM(input),0), COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0), COALESCE(SUM(output),0), COALESCE(SUM(cost_usd),0), COUNT(cost_usd), COALESCE(SUM(cost_estimated),0), COALESCE(SUM(duration_ms),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms END),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN 1 END),0)`
+const totalsColumns = `COUNT(*), COALESCE(SUM(failed),0), COALESCE(SUM(input),0), COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0), COALESCE(SUM(output),0), COALESCE(SUM(cost_usd),0), COUNT(cost_usd), COALESCE(SUM(cost_estimated),0), COALESCE(SUM(CASE WHEN cost_estimated THEN cost_usd END),0), COALESCE(SUM(images),0), COALESCE(SUM(characters),0), COALESCE(SUM(seconds),0), COALESCE(SUM(searches),0), COALESCE(SUM(duration_ms),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms END),0), COALESCE(SUM(CASE WHEN ttft_ms > 0 THEN 1 END),0)`
+
+// totalsDest lists where a totalsColumns projection scans to, in its order.
+func totalsDest(t *valueobject.UsageTotals) []any {
+	return []any{&t.Requests, &t.Failed, &t.Input, &t.CacheRead, &t.CacheWrite, &t.Output,
+		&t.CostUSD, &t.Priced, &t.Estimated, &t.EstimatedCostUSD,
+		&t.Images, &t.Characters, &t.Seconds, &t.Searches,
+		&t.DurationMS, &t.TTFTMS, &t.TTFTCount}
+}
 
 func scanTotals(row interface{ Scan(...any) error }) (valueobject.UsageTotals, error) {
 	var t valueobject.UsageTotals
-	err := row.Scan(&t.Requests, &t.Failed, &t.Input, &t.CacheRead, &t.CacheWrite, &t.Output,
-		&t.CostUSD, &t.Priced, &t.Estimated, &t.DurationMS, &t.TTFTMS, &t.TTFTCount)
+	err := row.Scan(totalsDest(&t)...)
 	return t, err
 }
 
@@ -269,9 +298,7 @@ func (r *Repository) series(ctx context.Context, q drepo.UsageQuery, conds strin
 		var b valueobject.UsageBucket
 		var start int64
 		var runtime, service string
-		if err := rows.Scan(&start, &runtime, &b.RuntimeID, &b.Model, &service,
-			&b.Requests, &b.Failed, &b.Input, &b.CacheRead, &b.CacheWrite, &b.Output,
-			&b.CostUSD, &b.Priced, &b.Estimated, &b.DurationMS, &b.TTFTMS, &b.TTFTCount); err != nil {
+		if err := rows.Scan(append([]any{&start, &runtime, &b.RuntimeID, &b.Model, &service}, totalsDest(&b.UsageTotals)...)...); err != nil {
 			return nil, err
 		}
 		b.Start = time.UnixMilli(start).UTC()
@@ -294,9 +321,7 @@ func (r *Repository) models(ctx context.Context, conds string, args []any) ([]va
 	for rows.Next() {
 		var g valueobject.UsageGroup
 		var runtime, service string
-		if err := rows.Scan(&runtime, &g.RuntimeID, &g.Model, &service,
-			&g.Requests, &g.Failed, &g.Input, &g.CacheRead, &g.CacheWrite, &g.Output,
-			&g.CostUSD, &g.Priced, &g.Estimated, &g.DurationMS, &g.TTFTMS, &g.TTFTCount); err != nil {
+		if err := rows.Scan(append([]any{&runtime, &g.RuntimeID, &g.Model, &service}, totalsDest(&g.UsageTotals)...)...); err != nil {
 			return nil, err
 		}
 		g.Runtime = enum.Runtime(runtime)
@@ -318,9 +343,7 @@ func (r *Repository) purposes(ctx context.Context, conds string, args []any) ([]
 	for rows.Next() {
 		var p valueobject.PurposeUsage
 		var purpose string
-		if err := rows.Scan(&purpose,
-			&p.Requests, &p.Failed, &p.Input, &p.CacheRead, &p.CacheWrite, &p.Output,
-			&p.CostUSD, &p.Priced, &p.Estimated, &p.DurationMS, &p.TTFTMS, &p.TTFTCount); err != nil {
+		if err := rows.Scan(append([]any{&purpose}, totalsDest(&p.UsageTotals)...)...); err != nil {
 			return nil, err
 		}
 		p.Purpose, _ = enum.ParseCallPurpose(purpose)
@@ -350,9 +373,7 @@ func (r *Repository) threads(ctx context.Context, top int, conds string, args []
 	out := []valueobject.ThreadUsage{}
 	for rows.Next() {
 		var t valueobject.ThreadUsage
-		if err := rows.Scan(&t.ConversationID,
-			&t.Requests, &t.Failed, &t.Input, &t.CacheRead, &t.CacheWrite, &t.Output,
-			&t.CostUSD, &t.Priced, &t.Estimated, &t.DurationMS, &t.TTFTMS, &t.TTFTCount); err != nil {
+		if err := rows.Scan(append([]any{&t.ConversationID}, totalsDest(&t.UsageTotals)...)...); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -363,7 +384,8 @@ func (r *Repository) threads(ctx context.Context, top int, conds string, args []
 // UnpricedModels implements the ModelCallCosts port.
 func (r *Repository) UnpricedModels(ctx context.Context) ([]valueobject.UnpricedModel, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT DISTINCT runtime, runtime_id, model FROM model_calls WHERE `+unpricedCond)
+		`SELECT DISTINCT runtime, runtime_id, model, purpose, resolution FROM model_calls WHERE `+unpricedCond+
+			` AND ((`+tokenCond+`) OR images > 0 OR characters > 0 OR seconds > 0 OR searches > 0)`)
 	if err != nil {
 		return nil, err
 	}
@@ -371,24 +393,41 @@ func (r *Repository) UnpricedModels(ctx context.Context) ([]valueobject.Unpriced
 	out := []valueobject.UnpricedModel{}
 	for rows.Next() {
 		var m valueobject.UnpricedModel
-		var runtime string
-		if err := rows.Scan(&runtime, &m.RuntimeID, &m.Model); err != nil {
+		var runtime, purpose string
+		if err := rows.Scan(&runtime, &m.RuntimeID, &m.Model, &purpose, &m.Resolution); err != nil {
 			return nil, err
 		}
 		m.Runtime = enum.Runtime(runtime)
+		m.Purpose = enum.CallPurpose(purpose)
 		out = append(out, m)
 	}
 	return out, rows.Err()
 }
 
-// EstimateCost implements the ModelCallCosts port: one UPDATE prices every
-// unpriced call of the model and marks the costs as estimates. A cost
-// already on a row fails the shared condition, so it is never changed.
-func (r *Repository) EstimateCost(ctx context.Context, m valueobject.UnpricedModel, p valueobject.Pricing) (int64, error) {
+// EstimateCost implements the ModelCallCosts port.
+func (r *Repository) EstimateCost(ctx context.Context, m valueobject.UnpricedModel, p valueobject.Pricing, mediaInputPerM float64) (int64, error) {
+	return r.estimate(ctx, m,
+		`((input - media_input) * ? + media_input * ? + cache_read * ? + cache_write * ? + output * ?) / 1000000.0`, tokenCond,
+		p.InputPerM(), mediaInputPerM, p.CacheReadPerM(), p.CacheWritePerM(), p.OutputPerM())
+}
+
+// EstimateUnitCost implements the ModelCallCosts port.
+func (r *Repository) EstimateUnitCost(ctx context.Context, m valueobject.UnpricedModel, price valueobject.UnitPrice) (int64, error) {
+	column, ok := unitColumns[price.Unit]
+	if !ok {
+		return 0, nil
+	}
+	return r.estimate(ctx, m, column+` * ?`, column+` > 0`, price.USD)
+}
+
+// estimate prices a group's unpriced calls that also meet cond and marks the
+// costs as estimates, in one UPDATE. A cost already on a row fails the
+// shared condition, so it is never changed.
+func (r *Repository) estimate(ctx context.Context, m valueobject.UnpricedModel, cost, cond string, rates ...any) (int64, error) {
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE model_calls SET cost_usd = (input * ? + cache_read * ? + cache_write * ? + output * ?) / 1000000.0, cost_estimated = 1 WHERE `+unpricedCond+` AND runtime = ? AND runtime_id = ? AND model = ?`,
-		p.InputPerM(), p.CacheReadPerM(), p.CacheWritePerM(), p.OutputPerM(),
-		string(m.Runtime), m.RuntimeID, m.Model)
+		`UPDATE model_calls SET cost_usd = `+cost+`, cost_estimated = 1 WHERE `+unpricedCond+` AND `+cond+
+			` AND runtime = ? AND runtime_id = ? AND model = ? AND purpose = ? AND resolution = ?`,
+		append(rates, string(m.Runtime), m.RuntimeID, m.Model, string(m.Purpose), m.Resolution)...)
 	if err != nil {
 		return 0, err
 	}

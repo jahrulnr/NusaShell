@@ -155,23 +155,22 @@ func TestAttemptUnpricedModelAndUtilityDefault(t *testing.T) {
 }
 
 // The provider's cost decisions and billing service are captured at
-// dispatch and ride the row: a ChatGPT plan records no rate-card cost,
-// no catalog eligibility, and the chatgpt_plan service; OpenRouter and
-// this-machine providers keep the rate card but stay ineligible for
-// catalog estimates; an ordinary API provider allows both.
+// dispatch and ride the row. The rate card prices every provider's call; on
+// a ChatGPT plan that price is an estimate, because the plan bills flat. Only
+// OpenRouter, which publishes its own prices, stays off the public list.
 func TestAttemptCostEligibility(t *testing.T) {
 	cases := []struct {
 		name     string
 		endpoint string
-		wantCost bool
+		wantEst  bool
 		wantElig bool
 		wantSvc  enum.ProviderService
 	}{
-		{"chatgpt plan", "https://chatgpt.com/backend-api/codex", false, false, enum.ServiceChatGPTPlan},
-		{"openai api", "https://api.openai.com/v1", true, true, enum.ServiceOpenAIAPI},
-		{"openrouter", "https://openrouter.ai/api/v1", true, false, enum.ServiceOther},
-		{"this machine", "http://localhost:11434/v1", true, false, enum.ServiceOther},
-		{"api provider", "https://api.test", true, true, enum.ServiceOther},
+		{"chatgpt plan", "https://chatgpt.com/backend-api/codex", true, true, enum.ServiceChatGPTPlan},
+		{"openai api", "https://api.openai.com/v1", false, true, enum.ServiceOpenAIAPI},
+		{"openrouter", "https://openrouter.ai/api/v1", false, false, enum.ServiceOther},
+		{"this machine", "http://localhost:11434/v1", false, true, enum.ServiceOther},
+		{"api provider", "https://api.test", false, true, enum.ServiceOther},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -189,12 +188,8 @@ func TestAttemptCostEligibility(t *testing.T) {
 			if rec.Input != 100 || rec.Output != 50 {
 				t.Fatalf("usage counters = %d/%d, want 100/50", rec.Input, rec.Output)
 			}
-			if c.wantCost {
-				if rec.CostUSD == nil {
-					t.Fatal("cost = nil, want the rate-card cost")
-				}
-			} else if rec.CostUSD != nil {
-				t.Fatalf("cost = %v, want nil", *rec.CostUSD)
+			if rec.CostUSD == nil || rec.CostEstimated != c.wantEst {
+				t.Fatalf("cost = %v, estimated %v; want the rate-card cost, estimated %v", rec.CostUSD, rec.CostEstimated, c.wantEst)
 			}
 			if rec.EstimateEligible != c.wantElig {
 				t.Fatalf("estimate_eligible = %v, want %v", rec.EstimateEligible, c.wantElig)

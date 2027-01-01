@@ -425,10 +425,7 @@ func (o *Offline) RemoveTTS() error {
 		return apperror.New(409, "an offline install is running — cancel it before removing", nil)
 	}
 	o.mu.Unlock()
-	selected := ""
-	if o.settings != nil {
-		selected = o.settings().Voice
-	}
+	selected := o.VoiceID()
 	voice, _ := dservice.OfflineTTSVoiceByID(selected)
 	if err := o.installer.RemoveVoice(voice); err != nil {
 		return err
@@ -459,11 +456,16 @@ func (o *Offline) SpeakReady() bool {
 	if o.installer == nil || o.synthesizer == nil {
 		return false
 	}
-	selected := ""
-	if o.settings != nil {
-		selected = o.settings().Voice
-	}
+	selected := o.VoiceID()
 	return o.ttsReady(selected)
+}
+
+// VoiceID names the voice the owner selected, "" when none is.
+func (o *Offline) VoiceID() string {
+	if o.settings == nil {
+		return ""
+	}
+	return o.settings().Voice
 }
 
 // SpeakOffline reads req.Text aloud with the installed piper voice — the
@@ -477,10 +479,7 @@ func (o *Offline) SpeakOffline(ctx context.Context, req dservice.SpeechRequest) 
 	if o.installer == nil || o.synthesizer == nil {
 		return dservice.Media{}, errOfflineNotReady
 	}
-	selected := ""
-	if o.settings != nil {
-		selected = o.settings().Voice
-	}
+	selected := o.VoiceID()
 	if !o.ttsReady(selected) {
 		return dservice.Media{}, errOfflineNotReady
 	}

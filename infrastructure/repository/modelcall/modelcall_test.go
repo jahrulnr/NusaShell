@@ -2,6 +2,7 @@ package repomodelcall
 
 import (
 	"context"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -430,10 +431,12 @@ func TestEstimateCost(t *testing.T) {
 	record(t, r, priced) // already priced: untouched
 	estOut := base
 	estOut.OutputEstimated = true
-	record(t, r, estOut) // estimated output: not priceable
+	estOut.Input, estOut.CacheRead, estOut.CacheWrite = 0, 0, 0
+	record(t, r, estOut) // nothing but estimated output: not priceable
 	img := base
 	img.Purpose = enum.CallPurposeImage
-	record(t, r, img) // media call: not priceable
+	img.Output = 0
+	record(t, r, img) // media call without output tokens: not priceable
 	zero := base
 	zero.Input, zero.CacheRead, zero.CacheWrite, zero.Output = 0, 0, 0, 0
 	record(t, r, zero) // no tokens: not priceable
@@ -445,8 +448,8 @@ func TestEstimateCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := valueobject.UnpricedModel{Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "m1"}
-	n, err := r.EstimateCost(t.Context(), m, card)
+	m := valueobject.UnpricedModel{Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "m1", Purpose: enum.CallPurposeTurn}
+	n, err := r.EstimateCost(t.Context(), m, card, 1.0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,5 +607,89 @@ func TestRawUsageNullAndReportedZeroRoundTrip(t *testing.T) {
 	}
 	if newest.RawUsage.CacheCreationInput != nil || newest.RawUsage.Output != nil || newest.RawUsage.Total != nil {
 		t.Fatalf("unreported counters became zero: %+v", newest.RawUsage)
+	}
+}
+
+// A media call is priced by what its maker bills: its tokens, with image
+// input at its own rate, or the units it counted. One size's price never
+// reaches another's row, and the totals say what was counted and how much of
+// the cost is an estimate.
+func TestEstimateMediaCalls(t *testing.T) {
+	r := newRepo(t)
+	base := valueobject.ModelCall{
+		At: time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC), Runtime: enum.RuntimeHarness, RuntimeID: "p",
+		Model: "img", Purpose: enum.CallPurposeImage, EstimateEligible: true, Resolution: "2k",
+	}
+	tokens := base
+	tokens.Input, tokens.MediaInput, tokens.Output, tokens.Units.Images = 1000, 400, 2000, 1
+	units := base
+	units.Units.Images = 3
+	small := base
+	small.Resolution, small.Units.Images = "1k", 1
+	reported := base
+	cost := 0.5
+	reported.Units.Images, reported.CostUSD = 1, &cost
+	for _, c := range []valueobject.ModelCall{tokens, units, small, reported} {
+		record(t, r, c)
+	}
+	m := valueobject.UnpricedModel{Runtime: enum.RuntimeHarness, RuntimeID: "p", Model: "img", Purpose: enum.CallPurposeImage, Resolution: "2k"}
+	card, err := valueobject.NewPricing(5, 30, 1, 5, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.EstimateCost(t.Context(), m, card, 10); err != nil || n != 1 {
+		t.Fatalf("token estimate priced %d rows, %v; want the one with tokens", n, err)
+	}
+	if n, err := r.EstimateUnitCost(t.Context(), m, valueobject.UnitPrice{Unit: enum.CallUnitImage, USD: 0.1}); err != nil || n != 1 {
+		t.Fatalf("unit estimate priced %d rows, %v; want the 2k one without tokens", n, err)
+	}
+	rows, err := r.List(t.Context(), drepo.ModelCallQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Newest first: reported, small, units, tokens.
+	// (600*5 + 400*10 + 2000*30) / 1e6 = 0.067
+	for i, want := range []float64{0.5, -1, 0.3, 0.067} {
+		got := rows[i].CostUSD
+		if want < 0 {
+			if got != nil {
+				t.Fatalf("the 1k row was priced from the 2k rate: %v", *got)
+			}
+			continue
+		}
+		if got == nil || math.Abs(*got-want) > 1e-9 || rows[i].CostEstimated != (i != 0) {
+			t.Fatalf("row %d = %+v, want cost %v", i, rows[i], want)
+		}
+	}
+	if rows[3].MediaInput != 400 || rows[2].Resolution != "2k" {
+		t.Fatalf("media fields did not round-trip: %+v", rows[3])
+	}
+	report, err := r.Usage(t.Context(), drepo.UsageQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Totals.Images != 6 || math.Abs(report.Totals.EstimatedCostUSD-0.367) > 1e-9 || math.Abs(report.Totals.CostUSD-0.867) > 1e-9 {
+		t.Fatalf("totals = %+v, want 6 images, 0.367 of 0.867 estimated", report.Totals)
+	}
+	if len(report.Purposes) != 1 || report.Purposes[0].Images != 6 || report.Models[0].Images != 6 {
+		t.Fatalf("breakdowns lost the units: %+v", report)
+	}
+}
+
+// An agent that reports its input but not its output still has most of its
+// price: the estimated output counts beside the reported input.
+func TestEstimatedOutputCountsBesideReportedInput(t *testing.T) {
+	r := newRepo(t)
+	record(t, r, valueobject.ModelCall{
+		At: time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC), Runtime: enum.RuntimeAgent, RuntimeID: "a", Model: "m",
+		Purpose: enum.CallPurposeTurn, EstimateEligible: true, Input: 1_000_000, Output: 100_000, OutputEstimated: true,
+	})
+	card, err := valueobject.NewPricing(1, 10, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := valueobject.UnpricedModel{Runtime: enum.RuntimeAgent, RuntimeID: "a", Model: "m", Purpose: enum.CallPurposeTurn}
+	if n, err := r.EstimateCost(t.Context(), m, card, 1); err != nil || n != 1 {
+		t.Fatalf("priced %d, %v", n, err)
 	}
 }

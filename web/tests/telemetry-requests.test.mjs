@@ -57,6 +57,41 @@ const speedCell = (tr) => tr.querySelectorAll('td')[10].textContent.trim();
 
 chat.start();
 
+test('a call billed by something other than tokens shows what it counted', async () => {
+  const noUsage = { input: null, cacheRead: null, cacheWrite: null, cacheCreationInput: null, output: null, total: null };
+  const unitRows = [
+    callRow({ id: 11, purpose: 'speech', model: 'tts-1', characters: 1200, seconds: 62, costUsd: 0.018, costEstimated: true, rawUsage: noUsage }),
+    callRow({ id: 12, purpose: 'image', model: 'gpt-image-2', images: 2, input: 50, output: 2100, mediaInput: 40, resolution: '2k', costUsd: 0.06, costEstimated: true, service: 'chatgpt_plan' }),
+    callRow({ id: 13, purpose: 'embedding', model: 'bge-m3', input: 500, modelMs: 100, costUsd: 0.000005, costEstimated: true }),
+  ];
+  const host = await mount();
+  mockApi({ ...routes(), 'GET /api/telemetry/calls': { calls: unitRows, next: null } });
+  setFilters({ purpose: 'image' });
+  chat.navigate('#/telemetry/overview');
+  await sleep(10);
+  chat.navigate('#/telemetry/requests');
+  try {
+    await settle(() => host.textContent.includes('tts-1'), 'unit rows never rendered');
+    const [speech, image, embedding] = mainRows(host);
+    const cells = (tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.trim());
+    assert.deepEqual(cells(speech).slice(3, 8), ['Speech', '—', '—', '1.2K characters · 1m 02s', '~$0.02'], 'no token count is shown where none was reported');
+    assert.match(cells(image)[6], /^2K.*2 images$/);
+    assert.equal(cells(embedding)[3], 'Embedding');
+    assert.equal(speedCell(embedding), '5000 tok/s');
+
+    image.click();
+    await settle(() => host.textContent.includes('Cost basis'), 'the detail never opened');
+    const text = host.textContent;
+    assert.ok(text.includes('Your ChatGPT plan does not bill it'), 'a plan estimate must say it is not a bill');
+    assert.match(text, /Resolution2k/);
+    assert.match(text, /Image and audio input40 tokens/);
+    embedding.click();
+    await settle(() => host.textContent.includes('$0.000005'), 'the exact price of a tiny call is missing');
+  } finally {
+    render(null, host);
+  }
+});
+
 test('the speed cell marks an agent estimate and leaves an unmeasured one empty', async () => {
   const host = await mount();
   try {
