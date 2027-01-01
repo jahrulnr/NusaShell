@@ -212,7 +212,7 @@ func (a *App) DeleteTemplate(ctx context.Context, id string) error {
 	a.dropSecrets(ctx, id, t.Spec().Settings.Secrets)
 	if b := t.Build(); b.Image != "" {
 		a.wg.Go(func() {
-			ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+			ctx, cancel := a.cleanup()
 			defer cancel()
 			if err := a.d.Engine.RemoveTemplateImage(ctx, b.Endpoint, id); err != nil {
 				slog.Warn("a Docker template's image could not be removed", "template", id, "err", err)

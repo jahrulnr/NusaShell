@@ -2,8 +2,7 @@ package appconversation
 
 import (
 	"context"
-	"path/filepath"
-	"strings"
+	"slices"
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -18,6 +17,13 @@ func (app *ConversationApp) UseShells(s dservice.Shells) {
 	app.mu.Unlock()
 }
 
+// UseContainerShells sets how the owner's terminals start in a container.
+func (app *ConversationApp) UseContainerShells(in func(containerID string) dservice.Shells) {
+	app.mu.Lock()
+	app.containerShells = in
+	app.mu.Unlock()
+}
+
 // UseTerminalHistory keeps the owner's terminal history per project. Without
 // it a shell uses its own.
 func (app *ConversationApp) UseTerminalHistory(h drepo.TerminalHistory) {
@@ -29,8 +35,8 @@ func (app *ConversationApp) UseTerminalHistory(h drepo.TerminalHistory) {
 // OpenTerminal attaches the caller to an owner terminal of the place.
 // sessionID names a live session to reattach — its scrollback replays
 // first, then output streams live; an empty sessionID starts a new one
-// in dir (the primary folder unless dir names another inside one). Only
-// a thread on this machine has a terminal here.
+// in dir (the primary folder unless dir names another inside one), on this
+// computer or in the place's container.
 func (app *ConversationApp) OpenTerminal(ctx context.Context, p Place, dir string, cols, rows int, sessionID string) (*TerminalView, error) {
 	place := ownerTermPlaceKey(p)
 	reg := app.terms()
@@ -48,16 +54,22 @@ func (app *ConversationApp) OpenTerminal(ctx context.Context, p Place, dir strin
 // pass — the checks a brand-new session needs; an attach skips them.
 func (app *ConversationApp) openTerminal(ctx context.Context, p Place, place, dir string, cols, rows int) (*TerminalView, error) {
 	app.mu.Lock()
-	shells := app.shells
+	shells, inside := app.shells, app.containerShells
 	termHist := app.termHist
 	log := app.deps.Log
 	app.mu.Unlock()
-	if shells == nil {
-		return nil, apperror.New(503, "terminals are unavailable", nil)
-	}
-	roots, proj, err := app.hostPlace(ctx, p)
+	at, err := app.OwnerPlace(ctx, p)
 	if err != nil {
 		return nil, err
+	}
+	roots := at.Folders
+	if at.Container != "" {
+		if shells = nil; inside != nil {
+			shells = inside(at.Container)
+		}
+	}
+	if shells == nil {
+		return nil, apperror.New(503, "terminals are unavailable", nil)
 	}
 	if len(roots) == 0 {
 		return nil, apperror.New(400, "this thread has no folder to open a terminal in", nil)
@@ -65,24 +77,13 @@ func (app *ConversationApp) openTerminal(ctx context.Context, p Place, place, di
 	if dir == "" {
 		dir = roots[0]
 	}
-	dir = filepath.Clean(dir)
-	inside := false
-	for _, root := range roots {
-		if rel, err := filepath.Rel(root, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			inside = true
-			break
-		}
-	}
-	if !inside {
+	dir = at.Clean(dir)
+	if !slices.ContainsFunc(roots, func(root string) bool { return at.Clean(root) == dir || at.Within(root, dir) }) {
 		return nil, apperror.New(400, "the terminal opens in the thread's folders only", nil)
 	}
 	var history *valueobject.TerminalHistory
-	if termHist != nil {
-		projectID := ""
-		if proj != nil {
-			projectID = proj.ID()
-		}
-		h, err := termHist.Open(dservice.TerminalHistoryKey(projectID, roots[0]))
+	if termHist != nil && at.Container == "" {
+		h, err := termHist.Open(dservice.TerminalHistoryKey(at.ProjectID, roots[0]))
 		if err != nil {
 			if log != nil {
 				log.Warn("terminal history unavailable", "error", err)
@@ -98,6 +99,9 @@ func (app *ConversationApp) openTerminal(ctx context.Context, p Place, place, di
 		// pane can show the cause and the fix.
 		if block := dservice.BlockedBy(err); block != nil {
 			return nil, terminalBlockedError(*block)
+		}
+		if at.Container != "" {
+			return nil, err
 		}
 		return nil, apperror.New(500, "could not start the terminal", err)
 	}

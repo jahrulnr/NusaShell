@@ -48,14 +48,14 @@ func (a *App) Ports(ctx context.Context, id string) ([]PortView, error) {
 	out := a.openPorts(id)
 	p, err := a.d.Engine.Presence(ctx, c)
 	if err != nil {
-		return nil, answer(err)
+		return nil, Answer(err)
 	}
 	if !p.Running {
 		return out, nil
 	}
 	listening, err := a.d.Engine.Listening(ctx, c)
 	if err != nil {
-		return nil, answer(err)
+		return nil, Answer(err)
 	}
 	for _, n := range listening {
 		if !slices.ContainsFunc(out, func(v PortView) bool { return v.Port == n }) {
@@ -73,7 +73,7 @@ func (a *App) OpenPort(ctx context.Context, id string, number int) (PortView, er
 		return PortView{}, refuse("a port is a number from 1 to 65535")
 	}
 	if _, err := a.Open(ctx, id); err != nil {
-		return PortView{}, answer(err)
+		return PortView{}, Answer(err)
 	}
 	b := a.box(id)
 	b.open.Lock()

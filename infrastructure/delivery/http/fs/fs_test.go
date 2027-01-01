@@ -29,7 +29,7 @@ func newMux(t *testing.T, protected ...string) (*gin.Engine, string) {
 	fm := repofiletree.NewLocal()
 	files := filemanager.New(fm, protected, runtime.GOOS, repocodeworkspace.Codec{})
 	r := gin.New()
-	Register(r.Group("/api"), fm, files, nil)
+	Register(r.Group("/api"), fm, files, nil, nil)
 	return r, root
 }
 
@@ -75,7 +75,7 @@ func TestBrowseTruncated(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil)
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil, nil)
 
 	req := httptest.NewRequest("GET", "/api/fs/browse?path="+url.QueryEscape(root), nil)
 	rec := httptest.NewRecorder()
@@ -112,7 +112,7 @@ func TestBrowseUnreadableDirUsesCatalogCode(t *testing.T) {
 	defer func() { _ = os.Chmod(locked, 0o700) }() // let TempDir clean up
 
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil)
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil, nil)
 	req := httptest.NewRequest("GET", "/api/fs/browse?path="+url.QueryEscape(locked), nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -143,7 +143,7 @@ func TestBrowseUnreadableDirUsesCatalogCode(t *testing.T) {
 func TestBrowseStatPermissionIsNotNotFound(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	Register(r.Group("/api"), permTree{}, nil, nil)
+	Register(r.Group("/api"), permTree{}, nil, nil, nil)
 	req := httptest.NewRequest("GET", "/api/fs/browse?path=/locked", nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -205,7 +205,7 @@ func TestMeaningConsentEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fc := &fakeConsent{}
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal(), nil, fc)
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil, fc)
 
 	// GET missing row → enabled false
 	req := httptest.NewRequest("GET", "/api/fs/meaning-consent?path=/tmp", nil)
@@ -248,7 +248,7 @@ func TestMeaningConsentBadRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fc := &fakeConsent{}
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal(), nil, fc)
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil, fc)
 
 	req := httptest.NewRequest("PUT", "/api/fs/meaning-consent", strings.NewReader("not json"))
 	rec := httptest.NewRecorder()
@@ -259,7 +259,7 @@ func TestMeaningConsentBadRequests(t *testing.T) {
 
 	// nil consent → routes unregistered
 	r2 := gin.New()
-	Register(r2.Group("/api"), repofiletree.NewLocal(), nil, nil)
+	Register(r2.Group("/api"), repofiletree.NewLocal(), nil, nil, nil)
 	req = httptest.NewRequest("GET", "/api/fs/meaning-consent?path=/tmp", nil)
 	rec = httptest.NewRecorder()
 	r2.ServeHTTP(rec, req)

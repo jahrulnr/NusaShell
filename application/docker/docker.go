@@ -29,9 +29,9 @@ type Deps struct {
 	Secrets drepo.SecretStore
 	// Threads answers the threads bound to each container.
 	Threads func(ctx context.Context) (map[string][]Thread, error)
-	// HasPassword says whether the owner set a password, without which the
-	// API admits every local process.
-	HasPassword func(ctx context.Context) (bool, error)
+	// LoginRequired says whether the API asks for a login; without one it
+	// admits every local process.
+	LoginRequired func() bool
 	// Changed announces a container whose state moved without a write.
 	Changed func(containerID string)
 	// Notify sends a job's progress.
@@ -52,9 +52,21 @@ type App struct {
 
 // New builds the use case. Nothing talks to Docker before it is asked to.
 func New(d Deps) *App {
+	if d.Changed == nil {
+		d.Changed = func(string) {}
+	}
+	if d.Notify == nil {
+		d.Notify = func(Job) {}
+	}
 	a := &App{d: d, boxes: map[string]*box{}, jobs: map[string]*job{}}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	return a
+}
+
+// UseEvents sets who hears of a container's moves and a job's progress; the
+// server attaches them once its sockets exist.
+func (a *App) UseEvents(changed func(containerID string), notify func(Job)) {
+	a.d.Changed, a.d.Notify = changed, notify
 }
 
 // Boot stops what a server that did not end properly left running, goes on
@@ -102,6 +114,14 @@ func (a *App) Shutdown() {
 	a.wg.Wait()
 }
 
+// cleanup is the context of removing something in the background. It goes on
+// for a moment when the server ends, or the image would stay behind.
+func (a *App) cleanup() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), time.Minute)
+	stop := context.AfterFunc(a.ctx, func() { time.AfterFunc(shutdownWait, cancel) })
+	return ctx, func() { stop(); cancel() }
+}
+
 // endpoint is the Docker the owner chose, "" for the docker command's own.
 func (a *App) endpoint(ctx context.Context) (string, error) {
 	return a.d.Store.State(ctx, drepo.DockerEndpointState)
@@ -125,9 +145,9 @@ type Status struct {
 	Limits dservice.DockerLimits `json:"limits"`
 	CPUs   int                   `json:"cpus,omitempty"`
 	Memory int64                 `json:"memory,omitempty"`
-	// NeedsPassword: a container with internet could use the NusaShell API
-	// here, so it does not start until the owner has a password.
-	NeedsPassword bool `json:"needsPassword"`
+	// NeedsLogin: a container with internet could use the NusaShell API
+	// here, so it does not start until that asks for a login.
+	NeedsLogin bool `json:"needsLogin"`
 	// Setup is what one click would do, or what the owner has to.
 	Setup *dservice.DockerSetupOffer `json:"setup,omitempty"`
 	// Guide is the written way to install Docker on this computer.
@@ -148,13 +168,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	if out.Choices == nil {
 		out.Choices = []dservice.DockerEndpoint{}
 	}
-	if st.HostLoopback {
-		has, err := a.d.HasPassword(ctx)
-		if err != nil {
-			return Status{}, err
-		}
-		out.NeedsPassword = !has
-	}
+	out.NeedsLogin = st.HostLoopback && !a.d.LoginRequired()
 	if st.State != dservice.DockerReady {
 		offer := a.d.Setup.Offer(ctx, st)
 		out.Setup = &offer
@@ -177,8 +191,8 @@ func (a *App) Choose(ctx context.Context, endpoint string) (Status, error) {
 
 func refuse(message string) error { return apperror.New(400, message, errors.New(message)) }
 
-// answer gives an engine error a status and the code the screen acts on.
-func answer(err error) error {
+// Answer gives an engine error a status and the code the screen acts on.
+func Answer(err error) error {
 	code := dservice.DockerCode(err)
 	switch {
 	case err == nil || errors.Is(err, context.Canceled):
@@ -204,7 +218,7 @@ func (a *App) Registries(ctx context.Context) ([]dservice.DockerRegistry, error)
 	if list == nil {
 		list = []dservice.DockerRegistry{}
 	}
-	return list, answer(err)
+	return list, Answer(err)
 }
 
 // SignInInput is a registry account. The password goes to Docker and is
@@ -224,7 +238,7 @@ func (a *App) SignIn(ctx context.Context, in SignInInput) ([]dservice.DockerRegi
 		return nil, err
 	}
 	if err := a.d.Engine.SignIn(ctx, endpoint, in.Host, strings.TrimSpace(in.Username), in.Password); err != nil {
-		return nil, answer(err)
+		return nil, Answer(err)
 	}
 	return a.Registries(ctx)
 }
@@ -234,5 +248,5 @@ func (a *App) SignOut(ctx context.Context, host string) error {
 	if err != nil {
 		return err
 	}
-	return answer(a.d.Engine.SignOut(ctx, endpoint, host))
+	return Answer(a.d.Engine.SignOut(ctx, endpoint, host))
 }

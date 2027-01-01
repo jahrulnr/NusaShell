@@ -15,6 +15,7 @@ import (
 
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	dtransport "github.com/jahrulnr/nusashell/infrastructure/delivery/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -104,6 +105,7 @@ func (h *TerminalHandler) Serve(c *gin.Context) {
 		ConversationID: c.Param("id"),
 		ProjectID:      strings.TrimSpace(c.Query("projectId")),
 		Workspace:      strings.TrimSpace(c.Query("workspace")),
+		Environment:    enum.Environment(strings.TrimSpace(c.Query("environment"))),
 		TargetID:       strings.TrimSpace(c.Query("environmentTargetId")),
 	}
 	for _, id := range []string{p.ConversationID, p.ProjectID, p.TargetID} {
@@ -118,6 +120,10 @@ func (h *TerminalHandler) Serve(c *gin.Context) {
 	defer cancel()
 	view, err := h.svc.OpenTerminal(ctx, p, c.Query("cwd"), clampSize(cols, 80), clampSize(rows, 24), strings.TrimSpace(c.Query("session")))
 	if err != nil {
+		if strings.HasPrefix(apperror.As(err).Code(), "docker_") {
+			h.refuse(c, err)
+			return
+		}
 		h.fail(c, err)
 		return
 	}
@@ -141,6 +147,20 @@ func (h *TerminalHandler) ServeSignIn(c *gin.Context) {
 		return
 	}
 	h.pump(ctx, cancel, c, sh, terminalMessage{Type: "ready"}, "The sign-in")
+}
+
+// refuse tells the page why a container could not open a terminal: a
+// browser cannot read the body of a refused WebSocket, and this reason is
+// one the owner acts on.
+func (h *TerminalHandler) refuse(c *gin.Context, err error) {
+	ws, upErr := h.upgrader.Upgrade(c.Writer, c.Request, nil)
+	if upErr != nil {
+		return
+	}
+	defer ws.Close()
+	_ = ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	_ = ws.WriteJSON(terminalMessage{Type: "exit", Message: err.Error()})
+	_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
 }
 
 // pumpView upgrades the request and joins the socket to the session's

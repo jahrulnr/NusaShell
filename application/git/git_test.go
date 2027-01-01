@@ -189,8 +189,8 @@ type fakePlaces struct {
 	err   error
 }
 
-func (f *fakePlaces) HostRoots(context.Context, appconversation.Place) ([]string, error) {
-	return f.roots, f.err
+func (f *fakePlaces) OwnerPlace(context.Context, appconversation.Place) (appconversation.OwnerPlace, error) {
+	return appconversation.OwnerPlace{Folders: f.roots}, f.err
 }
 
 // fakeText is the utility model: one canned answer, and what it was asked.

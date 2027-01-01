@@ -193,7 +193,7 @@ func (a *App) CreateContainer(ctx context.Context, templateID, name string) (Con
 		return ContainerView{}, unbuilt
 	}
 	if has, err := a.d.Engine.HasImage(ctx, endpoint, t.Build().Image); err != nil {
-		return ContainerView{}, answer(err)
+		return ContainerView{}, Answer(err)
 	} else if !has {
 		t.Built(aggregate.DockerBuild{})
 		if err := a.d.Store.PutBuild(ctx, t); err != nil {
@@ -315,15 +315,9 @@ func (a *App) ensure(ctx context.Context, c aggregate.DockerContainer, b *box) (
 		if err != nil {
 			return c, err
 		}
-		if !p.Running && a.d.Engine.Status(ctx, c.Endpoint()).HostLoopback {
-			has, err := a.d.HasPassword(ctx)
-			if err != nil {
-				return c, err
-			}
-			if !has {
-				return c, apperror.NewCoded(409, "docker_needs_password",
-					"programs in it could use NusaShell itself on this computer. Set a password in Settings → Security, or turn off internet in the template", nil)
-			}
+		if !p.Running && !a.d.LoginRequired() && a.d.Engine.Status(ctx, c.Endpoint()).HostLoopback {
+			return c, apperror.NewCoded(409, "docker_needs_login",
+				"programs in it could use NusaShell itself on this computer. Turn on the login in Settings → General, or turn off internet in the template", nil)
 		}
 	}
 	fresh, err := a.d.Engine.Ensure(ctx, c)
@@ -448,7 +442,7 @@ func (a *App) RunSetup(ctx context.Context, id string) (ContainerView, error) {
 	b.open.Lock()
 	defer b.open.Unlock()
 	if c, err = a.ensure(ctx, c, b); err != nil {
-		return ContainerView{}, answer(err)
+		return ContainerView{}, Answer(err)
 	}
 	a.runSetup(c, b)
 	return a.Container(ctx, id)
@@ -485,7 +479,7 @@ func (a *App) StopContainer(ctx context.Context, id string) (ContainerView, erro
 		return ContainerView{}, err
 	}
 	if err := a.stop(ctx, c); err != nil {
-		return ContainerView{}, answer(err)
+		return ContainerView{}, Answer(err)
 	}
 	return a.Container(ctx, id)
 }
@@ -517,7 +511,7 @@ func (a *App) DeleteContainer(ctx context.Context, id string, forget bool) error
 	a.closePorts(id)
 	if c.Made() {
 		if err := a.d.Engine.Remove(ctx, c); err != nil && !forget {
-			return answer(err)
+			return Answer(err)
 		}
 	}
 	if err := a.d.Store.DeleteContainer(ctx, id); err != nil {
@@ -528,7 +522,7 @@ func (a *App) DeleteContainer(ctx context.Context, id string, forget bool) error
 	a.mu.Unlock()
 	if !forget {
 		a.wg.Go(func() {
-			ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+			ctx, cancel := a.cleanup()
 			defer cancel()
 			a.dropImage(ctx, c.Endpoint(), c.Image())
 		})
@@ -547,7 +541,7 @@ func (a *App) Download(ctx context.Context, id string) (name string, tar io.Read
 	}
 	r, err := a.d.Engine.Archive(ctx, c, c.Settings().Folder)
 	if err != nil {
-		return "", nil, answer(err)
+		return "", nil, Answer(err)
 	}
 	name = strings.Trim(unsafeName.ReplaceAllString(c.Name(), "-"), "-.")
 	if name == "" {
@@ -579,7 +573,7 @@ func (a *App) Usage(ctx context.Context) (Usage, error) {
 	}
 	u, err := a.d.Engine.Usage(ctx, endpoint, ids)
 	if err != nil {
-		return Usage{}, answer(err)
+		return Usage{}, Answer(err)
 	}
 	return Usage{Templates: u.Images, Containers: u.Containers, Cache: u.Cache}, nil
 }

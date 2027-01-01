@@ -202,22 +202,22 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 // overwrite. Every other outcome leaves the workspace empty so the
 // matched project or the environment driver's own default applies — an
 // exported absolute path is never persisted as a capability. An exported
-// SSH binding survives verbatim, target included or empty, even with no
-// registered driver: the room stays SSH and refuses execution until a
-// target is bound. Any other non-default environment survives only when
+// SSH or container binding survives verbatim, target included or empty: the
+// room keeps it and refuses execution until a target that exists here is
+// bound, rather than run on this computer instead. Any other non-default environment survives only when
 // this install registers its driver; an unavailable one falls back to
 // the aggregate default, reported through EnvironmentFallback. Only the
 // driver registry is consulted — no driver is ever initiated.
 func (app *ConversationApp) planImportEnvironment(deps appjob.Deps, plan *importPlan) {
 	doc := &plan.Document
 	srcWorkspace := doc.Workspace
-	if existing := plan.Existing; existing != nil && (existing.Workspace != "" || existing.Environment == enum.EnvironmentSSH) {
+	if existing := plan.Existing; existing != nil && (existing.Workspace != "" || existing.Environment.HasTarget()) {
 		doc.Workspace = existing.Workspace
 		doc.Environment = existing.Environment
 		doc.EnvironmentTargetID = existing.EnvironmentTargetID
 	} else {
 		doc.Workspace = ""
-		if doc.Environment != enum.EnvironmentSSH && doc.Environment != aggregate.DefaultEnvironment {
+		if !doc.Environment.HasTarget() && doc.Environment != aggregate.DefaultEnvironment {
 			driver, ok := deps.Environments[doc.Environment]
 			if !ok || driver == nil {
 				doc.Environment = aggregate.DefaultEnvironment
@@ -337,7 +337,7 @@ func (app *ConversationApp) planImportProject(ctx context.Context, deps appjob.D
 	if doc.ProjectID == "" {
 		return nil
 	}
-	if doc.Environment != enum.EnvironmentLocal {
+	if !doc.Environment.InProject() {
 		plan.Fallbacks = append(plan.Fallbacks, ImportFallback{Field: "projectId", From: doc.ProjectID})
 		doc.ProjectID = ""
 		return nil

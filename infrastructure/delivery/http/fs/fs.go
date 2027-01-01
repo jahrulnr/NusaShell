@@ -117,19 +117,43 @@ type consentDTO struct {
 	Enabled bool   `json:"enabled"`
 }
 
-// Register mounts this boundary's routes under /api. files nil leaves
+// Inside answers the files of a container: the actions on them and its tree.
+type Inside func(ctx context.Context, containerID string) (*filemanager.App, drepo.FileTree, error)
+
+// Register mounts this boundary's routes under /api. The pane's routes take
+// a container in the query and work in it instead of on this computer. files nil leaves
 // the action routes unmounted — browse and consent still answer.
-func Register(api *gin.RouterGroup, tree drepo.FileTree, files *filemanager.App, consent ConsentService) {
+func Register(api *gin.RouterGroup, tree drepo.FileTree, files *filemanager.App, inside Inside, consent ConsentService) {
+	// on picks the machine: this one, or the container the query names.
+	on := func(h func(*gin.Context, *filemanager.App, drepo.FileTree)) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			id := c.Query("container")
+			if id == "" {
+				h(c, files, tree)
+				return
+			}
+			if inside == nil || valueobject.ValidID(id) != nil {
+				transport.WriteProblem(c, 404, "not_found", "no such container")
+				return
+			}
+			app, its, err := inside(c.Request.Context(), id)
+			if err != nil {
+				transport.RespondError(c, err)
+				return
+			}
+			h(c, app, its)
+		}
+	}
 	api.GET("/fs/browse", func(c *gin.Context) { browse(c, tree) })
 	if files != nil {
-		api.GET("/fs/list", func(c *gin.Context) { listPage(c, files, tree) })
-		api.POST("/fs/entries", func(c *gin.Context) { createEntry(c, files) })
-		api.POST("/fs/rename", func(c *gin.Context) { renameEntry(c, files) })
-		api.POST("/fs/transfer", func(c *gin.Context) { transferEntries(c, files) })
-		api.POST("/fs/delete", func(c *gin.Context) { deleteEntries(c, files) })
-		api.PUT("/fs/upload", func(c *gin.Context) { uploadEntry(c, files) })
-		api.GET("/fs/text", func(c *gin.Context) { readText(c, files) })
-		api.PUT("/fs/text", func(c *gin.Context) { writeText(c, files) })
+		api.GET("/fs/list", on(listPage))
+		api.POST("/fs/entries", on(createEntry))
+		api.POST("/fs/rename", on(renameEntry))
+		api.POST("/fs/transfer", on(transferEntries))
+		api.POST("/fs/delete", on(deleteEntries))
+		api.PUT("/fs/upload", on(uploadEntry))
+		api.GET("/fs/text", on(readText))
+		api.PUT("/fs/text", on(writeText))
 		api.GET("/fs/code-workspace", func(c *gin.Context) { readCodeWorkspace(c, files) })
 		api.PUT("/fs/code-workspace", func(c *gin.Context) { writeCodeWorkspace(c, files) })
 	}
@@ -199,7 +223,7 @@ func listPage(c *gin.Context, files *filemanager.App, tree drepo.FileTree) {
 		return
 	}
 	out := fileListingDTO{
-		Path: l.Path, Parent: l.Parent, Roots: roots(tree),
+		Path: l.Path, Parent: l.Parent, Roots: roots(tree, c.Query("container") != ""),
 		Entries: make([]fileEntryDTO, 0, len(l.Entries)),
 		Total:   l.Total, Offset: l.Offset, Limit: l.Limit, HasMore: l.HasMore,
 	}
@@ -210,7 +234,7 @@ func listPage(c *gin.Context, files *filemanager.App, tree drepo.FileTree) {
 }
 
 // createEntry makes an empty folder or file.
-func createEntry(c *gin.Context, files *filemanager.App) {
+func createEntry(c *gin.Context, files *filemanager.App, _ drepo.FileTree) {
 	var in struct {
 		Dir  string `json:"dir"`
 		Name string `json:"name"`
@@ -228,7 +252,7 @@ func createEntry(c *gin.Context, files *filemanager.App) {
 }
 
 // renameEntry renames a file or folder in place.
-func renameEntry(c *gin.Context, files *filemanager.App) {
+func renameEntry(c *gin.Context, files *filemanager.App, _ drepo.FileTree) {
 	var in struct {
 		Path string `json:"path"`
 		Name string `json:"name"`
@@ -245,7 +269,7 @@ func renameEntry(c *gin.Context, files *filemanager.App) {
 }
 
 // transferEntries copies or moves entries into a folder.
-func transferEntries(c *gin.Context, files *filemanager.App) {
+func transferEntries(c *gin.Context, files *filemanager.App, _ drepo.FileTree) {
 	var in struct {
 		Action     string   `json:"action"`
 		Paths      []string `json:"paths"`
@@ -264,7 +288,7 @@ func transferEntries(c *gin.Context, files *filemanager.App) {
 }
 
 // deleteEntries trashes entries — or removes them for good.
-func deleteEntries(c *gin.Context, files *filemanager.App) {
+func deleteEntries(c *gin.Context, files *filemanager.App, _ drepo.FileTree) {
 	var in struct {
 		Paths     []string `json:"paths"`
 		Permanent bool     `json:"permanent"`
@@ -282,7 +306,7 @@ func deleteEntries(c *gin.Context, files *filemanager.App) {
 
 // uploadEntry stores the raw body as a file — the name collision is
 // answered before the body is read.
-func uploadEntry(c *gin.Context, files *filemanager.App) {
+func uploadEntry(c *gin.Context, files *filemanager.App, _ drepo.FileTree) {
 	e, err := files.Upload(c.Request.Context(), c.Query("dir"), c.Query("name"),
 		c.Query("onConflict"), c.Request.Body)
 	if err != nil {
@@ -293,7 +317,7 @@ func uploadEntry(c *gin.Context, files *filemanager.App) {
 }
 
 // readText returns a text file for editing.
-func readText(c *gin.Context, files *filemanager.App) {
+func readText(c *gin.Context, files *filemanager.App, _ drepo.FileTree) {
 	t, err := files.ReadText(c.Request.Context(), c.Query("path"))
 	if err != nil {
 		respond(c, err)
@@ -303,7 +327,7 @@ func readText(c *gin.Context, files *filemanager.App) {
 }
 
 // writeText saves a text file when its digest still matches.
-func writeText(c *gin.Context, files *filemanager.App) {
+func writeText(c *gin.Context, files *filemanager.App, _ drepo.FileTree) {
 	var in struct {
 		Path   string `json:"path"`
 		Text   string `json:"text"`
@@ -441,7 +465,7 @@ func browse(c *gin.Context, tree drepo.FileTree) {
 		transport.WriteProblem(c, 403, "forbidden_origin", "directory is not readable")
 		return
 	}
-	out := browseDTO{Path: dir, Roots: roots(tree), Entries: make([]entryDTO, 0)}
+	out := browseDTO{Path: dir, Roots: roots(tree, false), Entries: make([]entryDTO, 0)}
 	if parent := filepath.Dir(dir); parent != dir {
 		out.Parent = parent
 	}
@@ -488,8 +512,8 @@ func browse(c *gin.Context, tree drepo.FileTree) {
 // roots lists the navigable filesystem roots — "/" on unix, the present
 // drive letters on Windows — so the picker can jump to a tree outside
 // the current directory's ancestry.
-func roots(tree drepo.FileTree) []rootDTO {
-	if runtime.GOOS != "windows" {
+func roots(tree drepo.FileTree, container bool) []rootDTO {
+	if container || runtime.GOOS != "windows" {
 		return []rootDTO{{Name: "/", Path: "/"}}
 	}
 	var out []rootDTO

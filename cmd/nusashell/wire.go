@@ -245,6 +245,9 @@ type engine struct {
 	// serve builds their use case and closes the connections once nothing
 	// runs over them.
 	ssh sshEnvironments
+	// docker holds the containers threads can work in and the use case that
+	// runs their life; serve boots it and gives it its events.
+	docker dockerEnvironments
 	// uploads and picks keep what the owner attaches to a message: files,
 	// and marks made on a thread's live page.
 	uploads drepo.Uploads
@@ -841,14 +844,17 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	localEnv := localEnvironment(workspaceRoot, workspaceStore, services, tools, mcpTools)
 	localEnv.SkillCatalog = skillStore
 	environments := map[enum.Environment]appjob.EnvironmentDriver{enum.EnvironmentLocal: localEnv}
-	sshRooms := sshEnvironments{
-		targets: reposshtarget.New(db), secrets: secrets,
-		pool:  servicessh.NewPool(reposshkeys.New(filepath.Join(dir, "ssh", "known_hosts")), secrets),
+	remoteRooms := remoteRooms{
 		local: localEnv, storageDir: dir,
 		outputs: toolOutputs, terminals: terminals, reading: media, making: mediaMaking,
-		skillPython:   reporuntime.SkillLauncher(filepath.Join(dir, "runtimes")),
+		skillPython: reporuntime.SkillLauncher(filepath.Join(dir, "runtimes")),
+	}
+	sshRooms := sshEnvironments{
+		remoteRooms: remoteRooms, targets: reposshtarget.New(db), secrets: secrets,
+		pool:          servicessh.NewPool(reposshkeys.New(filepath.Join(dir, "ssh", "known_hosts")), secrets),
 		skillCatalogs: &sync.Map{},
 	}
+	dockerRooms := newDockerEnvironments(remoteRooms, db, secrets, convs, auth)
 
 	// External agents run as child processes speaking ACP; one runtime
 	// serves every room bound to an agent. The conversation app it reports
@@ -929,6 +935,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithAgents(agentRepo, agentRepo, agentRuntime),
 		appconversation.WithUtilityWorkspace(wsDir),
 		appconversation.WithSSHEnvironments(sshRooms.driver),
+		appconversation.WithDockerEnvironments(dockerRooms.driver),
 		appconversation.WithNetworkProbe(servicenetwork.NewProbe()),
 		appconversation.WithProjects(projectRepo),
 		appconversation.WithLocalGate(localGate),
@@ -1045,6 +1052,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		skillResources:  skillStore,
 		skillLocal:      skillStore,
 		ssh:             sshRooms,
+		docker:          dockerRooms,
 		memory:          memory,
 		memoryRepo:      memoryRepo,
 		memoryProposals: memoryProposals,

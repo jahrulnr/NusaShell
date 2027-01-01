@@ -32,6 +32,8 @@ type EnvironmentDriver interface {
 	FallbackRoot() string
 	// Machine names the machine this environment is on, "" for this one.
 	Machine() string
+	// Contained reports that the machine is a container NusaShell keeps.
+	Contained() bool
 	// MachineSystem names what that machine runs ("Linux x86_64",
 	// "Windows AMD64"), "" while no connection has learned it.
 	MachineSystem() string
@@ -113,6 +115,8 @@ type EnvironmentBundle struct {
 	// MachineName is set when the bundle's workspace and commands are on
 	// another machine.
 	MachineName string
+	// Container says that machine is a container NusaShell keeps.
+	Container bool
 	// System answers MachineSystem; nil means not known.
 	System   func() string
 	Services map[enum.Style]dservice.TextModelService
@@ -139,6 +143,8 @@ func (b EnvironmentBundle) Skills() drepo.Skills { return b.SkillCatalog }
 func (b EnvironmentBundle) FallbackRoot() string { return b.DefaultRoot }
 
 func (b EnvironmentBundle) Machine() string { return b.MachineName }
+
+func (b EnvironmentBundle) Contained() bool { return b.Container }
 
 func (b EnvironmentBundle) MachineSystem() string {
 	if b.System == nil {
@@ -285,27 +291,38 @@ func TurnWorkspace(conv *aggregate.Conversation, driver EnvironmentDriver) strin
 }
 
 // Environment answers the driver of one binding. A room bound to an SSH
-// target runs on exactly that target or not at all: a missing one is an
-// error the owner can act on, never a turn on this machine instead.
+// machine or a container runs on exactly that one or not at all: a missing
+// one is an error the owner can act on, never a turn on this machine instead.
 func (d Deps) Environment(ctx context.Context, kind enum.Environment, targetID string) (EnvironmentDriver, error) {
-	if kind == enum.EnvironmentSSH {
-		if targetID == "" {
-			return nil, apperror.NewCoded(400, "ssh_target_missing", "this thread runs over SSH but names no machine; pick one for it", nil)
-		}
-		if d.SSH == nil {
-			return nil, apperror.New(400, "conversation environment unavailable", errors.New("no SSH environments in this build"))
-		}
-		driver, err := d.SSH(ctx, targetID)
-		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
-			return nil, apperror.NewCoded(400, "ssh_target_missing", "the SSH machine this thread runs on was removed; pick another for it", err)
-		}
-		return driver, err
+	switch kind {
+	case enum.EnvironmentSSH:
+		return targetEnvironment(ctx, d.SSH, targetID, "ssh_target_missing",
+			"this thread runs over SSH but names no machine; pick one for it",
+			"the SSH machine this thread runs on was removed; pick another for it")
+	case enum.EnvironmentDocker:
+		return targetEnvironment(ctx, d.Docker, targetID, "docker_container_missing",
+			"this thread works in a container but names none; pick one for it",
+			"the container this thread works in was deleted; pick another place for it")
 	}
 	driver, ok := d.Environments[kind]
 	if !ok || driver == nil {
 		return nil, apperror.New(400, "conversation environment unavailable", fmt.Errorf("environment %q is not registered", kind))
 	}
 	return driver, nil
+}
+
+func targetEnvironment(ctx context.Context, open func(context.Context, string) (EnvironmentDriver, error), id, code, unnamed, gone string) (EnvironmentDriver, error) {
+	if id == "" {
+		return nil, apperror.NewCoded(400, code, unnamed, nil)
+	}
+	if open == nil {
+		return nil, apperror.New(400, "conversation environment unavailable", errors.New("no other machines in this build"))
+	}
+	driver, err := open(ctx, id)
+	if apperror.As(err).StatusCode() == apperror.StatusNotFound {
+		return nil, apperror.NewCoded(400, code, gone, err)
+	}
+	return driver, err
 }
 
 func (d Deps) environment(ctx context.Context, conv *aggregate.Conversation) (EnvironmentDriver, error) {
