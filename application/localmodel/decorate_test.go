@@ -2,6 +2,7 @@ package localmodel
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -64,5 +65,27 @@ func TestTextModelCanPingCache(t *testing.T) {
 	}
 	if plain.CanPingCache(&prov, model) {
 		t.Fatal("CanPingCache = true for an inner adapter without the capability")
+	}
+}
+
+// A call the gate admits first hears whether its server can take it; one it
+// refuses never asks.
+func TestAdmittedCallsAskWhetherTheServerIsReady(t *testing.T) {
+	down := errors.New("the local server is off")
+	asked := ""
+	ready := func(_ context.Context, provider string) error { asked = provider; return down }
+
+	g := New(fakeProjects{}, fakeRooms{}, nil)
+	g.UseReady(ready)
+	prov := localProvider(t)
+	if _, err := TextModel(plainInner{}, g).Send(t.Context(), nil, prov, "", "", model(t, "m"), nil); !errors.Is(err, down) || asked != prov.ID() {
+		t.Fatalf("send = %v after asking about %q", err, asked)
+	}
+
+	asked = ""
+	g = New(fakeProjects{list: []aggregate.Project{switchedProject(t, "p1")}}, fakeRooms{}, nil)
+	g.UseReady(ready)
+	if _, err := TextModel(plainInner{}, g).Send(t.Context(), nil, cloudProvider(t), "", "", model(t, "m"), nil); !errors.Is(err, ErrRefused) || asked != "" {
+		t.Fatalf("send = %v after asking about %q", err, asked)
 	}
 }

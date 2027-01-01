@@ -285,6 +285,9 @@ type engine struct {
 	// the built-in "computer" MCP server; serve attaches its progress
 	// sink and HTTP dep once the hub and handler exist.
 	computer *appcomputer.App
+	// llamaSettings tells the local models that a setting changed; serve
+	// attaches it with the app it composes.
+	llamaSettings func()
 }
 
 // compose wires repositories, provider adapters, the tool catalog, and

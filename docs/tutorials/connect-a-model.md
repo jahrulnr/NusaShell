@@ -14,7 +14,7 @@ You will need:
 - An API key if the endpoint requires one.
 - At least one model ID supported by that endpoint.
 
-For example, Ollama's OpenAI-compatible endpoint is commonly available at `http://127.0.0.1:11434/v1`. Use the model ID shown by your Ollama installation. Hosted providers usually give you the endpoint, key, and model IDs in their API settings.
+To have NusaShell install and run models itself, see [Run models on this computer](local-models.md). For a server you already run: Ollama's OpenAI-compatible endpoint is commonly available at `http://127.0.0.1:11434/v1`. Use the model ID shown by your Ollama installation. Hosted providers usually give you the endpoint, key, and model IDs in their API settings.
 
 ## Start free with OpenRouter
 

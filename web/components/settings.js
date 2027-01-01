@@ -37,6 +37,7 @@ import { McpServers, BrowserSetup, BrowserAgentPages, BrowserLogins } from './mc
 import { BrowserProfiles } from './browserprofiles.js';
 import { ToolCatalog } from './toolcatalog.js';
 import { Models } from './models.js';
+import { Llama } from './llama.js';
 import { Fusions } from './fusions.js';
 import { searchSettings } from './settings-index.js';
 import { Personas } from './personas.js';
@@ -58,6 +59,7 @@ export const SECTION_GROUPS = [
   { label: 'Runtimes', items: [
     { id: 'providers', label: 'Providers', icon: 'server', desc: 'Model APIs, account sign-ins, and ACP agents', also: ['oauth', 'agents'] },
     { id: 'models', label: 'Models', icon: 'spark', desc: 'Text, image, video, audio roles' },
+    { id: 'llama', label: 'llama.cpp', icon: 'chip', desc: 'Models that run on this computer' },
     { id: 'fusions', label: 'Fusions', icon: 'link', desc: 'Lead and sidekick pairs' },
   ] },
   { label: 'Capabilities', items: [
@@ -227,6 +229,7 @@ export function SettingsView() {
       <div class=${cx('mx-auto w-full px-4 sm:px-6 py-6 sm:py-8', section === 'skills' ? 'max-w-[76rem]' : 'max-w-3xl')}>
         ${(section === 'providers' || section === 'oauth' || section === 'agents') && html`<${ProvidersPage} tab=${section} arg=${s.route.arg} />`}
         ${section === 'models' && html`<${Models} arg=${s.route.arg} />`}
+        ${section === 'llama' && html`<${Llama} arg=${s.route.arg} />`}
         ${section === 'fusions' && html`<${Fusions} arg=${s.route.arg} />`}
         ${section === 'channels' && html`<${Channels} />`}
         ${section === 'contacts' && html`<${Contacts} />`}
@@ -334,8 +337,9 @@ function Providers({ arg, connection }) {
     ${items.length > 0 && !found.length && html`<${EmptyState} title=${`No providers match “${search.trim()}”`} />`}
     ${found.length > 0 && html`<${Card} class="overflow-hidden">
       ${found.slice(0, shown).map((x) => {
-        const badge = credentialBadge(x.credential);
-        const listed = x.models.filter((m) => m.listed !== false).length;
+        const badge = x.managed ? { text: 'Run by NusaShell', cls: 'text-muted' } : credentialBadge(x.credential);
+        // Helpers are not in the chat picker, and here they are what is installed.
+        const listed = x.managed ? x.models.length : x.models.filter((m) => m.listed !== false).length;
         return html`<div key=${x.id} class="hover:bg-hover px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
           <button type="button" onClick=${() => navigate('#/settings/' + tabPath + '/' + encodeURIComponent(x.id))}
             class="flex-1 min-w-0 text-left flex flex-col sm:flex-row sm:items-center gap-x-4 gap-y-0.5">
@@ -721,7 +725,7 @@ function ProviderDialog({ provider, onClose }) {
   return html`<${Dialog} open=${open} onClose=${() => !busy && onClose()} title=${isNew ? 'Add provider' : `Edit ${provider?.name || provider?.id || ''}`}
     contentClass="h-[min(85dvh,900px)]" bodyClass="flex flex-col"
     footer=${html`
-      ${!isNew && html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`}
+      ${!isNew && !provider?.managed && html`<${Button} kind="danger" class="mr-auto" disabled=${!!busy} onClick=${() => setConfirmDelete(true)}>Delete</${Button}>`}
       <${Button} kind="ghost" disabled=${!!busy} onClick=${onClose}>Cancel</${Button}>
       <${Button} kind="primary" busy=${busy === 'save'} disabled=${!valid || !!busy} onClick=${save}>${isNew ? 'Add provider' : 'Save'}</${Button}>`}>
     <form noValidate class="flex flex-col flex-1 min-h-0 gap-4" onSubmit=${(e) => { e.preventDefault(); if (valid) save(); }}>
@@ -732,6 +736,7 @@ function ProviderDialog({ provider, onClose }) {
       </div>
       ${err && html`<${ErrorBlock} title="Could not save" message=${err} />`}
       <div data-section="provider" class=${section === 'provider' ? 'flex-1 min-h-0 flex flex-col gap-4 overflow-y-auto' : 'hidden'}>
+        ${provider?.managed && html`<p class="rounded-lg border border-line bg-raised px-3 py-2 text-sm text-muted">NusaShell runs this provider itself. Its address, key, and models follow <a href="#/settings/llama/runtime" class="text-accent hover:underline">llama.cpp</a>.</p>`}
         <div class="grid sm:grid-cols-2 gap-3">
           <${Field} label="ID" error=${isNew && f.id && !idOk ? 'Letters, digits, dot, dash, underscore.' : undefined}>
             <${TextInput} value=${f.id} disabled=${!isNew} onInput=${(e) => set('id')(e.target.value)} placeholder="openrouter" autofocus=${isNew} />
@@ -741,10 +746,10 @@ function ProviderDialog({ provider, onClose }) {
           </${Field}>
         </div>
         <label class="flex flex-col gap-1.5 text-sm"><span class="text-muted">API style</span>
-          <${Select} label="API style" value=${f.style} options=${API_STYLES} onChange=${set('style')} />
+          <${Select} label="API style" disabled=${!!provider?.managed} value=${f.style} options=${API_STYLES} onChange=${set('style')} />
         </label>
         <${Field} label="Endpoint">
-          <${TextInput} value=${f.endpoint} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
+          <${TextInput} value=${f.endpoint} disabled=${!!provider?.managed} onInput=${(e) => set('endpoint')(e.target.value)} placeholder="https://api.example.com/v1" inputmode="url" />
         </${Field}>
         <label class="flex flex-col gap-1.5 text-sm"><span class="text-muted">Aggregator</span>
           <${Select} label="Aggregator" value=${f.aggregator} options=${AGGREGATORS} onChange=${set('aggregator')} />
@@ -767,7 +772,7 @@ function ProviderDialog({ provider, onClose }) {
             </div>
             <span class="text-xs text-faint">The identity comes from this machine's cloud credentials or the vaulted service account — there is no key to paste here.</span>
           </div>
-        ` : html`
+        ` : !provider?.managed && html`
           <div class="flex flex-col gap-1.5 text-sm">
             <div class="flex items-center justify-between"><span class="text-muted">API key</span>${!isNew && html`<span class=${cx('text-xs', badge.cls)}>${badge.text}</span>`}</div>
             <${TextInput} type="password" autocomplete="off" value=${f.apiKey} disabled=${f.clearKey}
@@ -800,8 +805,9 @@ function ProviderDialog({ provider, onClose }) {
       <div data-section="models" class=${section === 'models' ? 'flex-1 min-h-0 flex flex-col gap-2 text-sm overflow-y-auto' : 'hidden'}>
         <div class="flex items-center justify-between gap-2">
           <span class="text-muted">Models <span class="text-faint">(${models.length})</span></span>
-          ${!isNew && html`<${Button} kind="ghost" busy=${busy === 'import'} disabled=${!!busy} onClick=${refresh}><${Icon} name="refresh" size=${14} /> Refresh from provider</${Button}>`}
+          ${!isNew && !provider?.managed && html`<${Button} kind="ghost" busy=${busy === 'import'} disabled=${!!busy} onClick=${refresh}><${Icon} name="refresh" size=${14} /> Refresh from provider</${Button}>`}
         </div>
+        ${provider?.managed && html`<p class="text-xs text-muted">Install and remove models in <a href="#/settings/llama" class="text-accent hover:underline">llama.cpp</a>.</p>`}
         ${note && html`<div class="text-xs text-muted break-words">${note}</div>`}
         ${isNew && html`<p class="text-xs text-muted">Models are imported from the provider's catalog when you save.</p>`}
         <div class="flex gap-2">
@@ -811,13 +817,13 @@ function ProviderDialog({ provider, onClose }) {
             keptRef.current.query = v;
             keepProviderDialog(providerId, { query: v });
           }} placeholder="Filter models" />`}
-          <${AddModel} models=${models} onAdd=${(id) => {
+          ${!provider?.managed && html`<${AddModel} models=${models} onAdd=${(id) => {
             setModels([...models, { id }]);
             setFreeOnly(false);
             setQ(id);
             keptRef.current.query = id;
             keepProviderDialog(providerId, { query: id });
-          }} />
+          }} />`}
         </div>
         ${models.length > 0 && html`<${Checkbox} checked=${freeOnly} onChange=${setFreeOnly} class="text-xs text-muted">Free models only</${Checkbox}>`}
         ${shown.length > 0 && hiddenText !== '' && html`<p class="text-xs text-faint">${hiddenText}</p>`}
@@ -828,7 +834,7 @@ function ProviderDialog({ provider, onClose }) {
                 ariaLabel="Models"
                 renderRow=${(m) => html`<${ModelRow} model=${m} providerStyle=${f.style}
                   onChange=${(next) => setModels(models.map((x) => (x === m ? next : x)))}
-                  onRemove=${() => setModels(models.filter((x) => x !== m))} />`} />`
+                  onRemove=${provider?.managed ? undefined : () => setModels(models.filter((x) => x !== m))} />`} />`
             : html`<div class="px-3 py-2 text-faint">${freeOnly && !freeModels.length ? 'No free model from this provider.' : 'No model matches.'}</div>`}
         </div>`}
         ${models.length > 0 && shown.length === 0 && hiddenText !== '' && html`<p class="text-xs text-faint">${hiddenText}</p>`}
@@ -913,9 +919,9 @@ function ModelRow({ model: m, providerStyle, onChange, onRemove }) {
       ${m.listed === false && html`<span class="text-2xs text-faint shrink-0" title="Not offered in the chat picker">hidden</span>`}
       ${m.contextWindow > 0 && html`<span class="hidden sm:inline text-xs text-faint shrink-0">${fmtTokens(m.contextWindow)}</span>`}
       ${label !== '' && html`<span class="hidden sm:inline text-xs text-muted shrink-0">${label}</span>`}
-      <button type="button" aria-label=${'Remove ' + m.id} title="Remove from this provider"
+      ${onRemove && html`<button type="button" aria-label=${'Remove ' + m.id} title="Remove from this provider"
         onClick=${onRemove} class="size-6 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover shrink-0">
-        <${Icon} name="x" size=${13} /></button>
+        <${Icon} name="x" size=${13} /></button>`}
     </div>
     ${open && html`<div class="px-3 pb-3 pt-1 grid sm:grid-cols-2 gap-3 bg-bg/40">
       <label class="flex flex-col gap-1 sm:col-span-2">

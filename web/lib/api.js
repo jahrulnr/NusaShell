@@ -470,6 +470,29 @@ export const api = {
   offlineTTSInstall: (voice, consent) => request('POST', '/api/media/offline/tts/install', { body: { voice, consent } }),
   offlineTTSCancel: () => request('POST', '/api/media/offline/tts/cancel'),
   offlineTTSRemove: () => request('DELETE', '/api/media/offline/tts'),
+  // Local models: llama.cpp on this computer. Progress rides the llama.update
+  // socket frame. A search reaches Hugging Face, which can be slow.
+  llama: () => request('GET', '/api/llama'),
+  llamaLatest: (refresh) => request('GET', '/api/llama/latest' + q({ refresh: refresh ? 'true' : '' }), { timeout: 60_000 }),
+  llamaToolchain: () => request('GET', '/api/llama/toolchain'),
+  llamaNeighbours: () => request('GET', '/api/llama/neighbours'),
+  llamaLog: () => request('GET', '/api/llama/log'),
+  llamaSearch: (params, signal) => request('GET', '/api/llama/catalog' + q(params), { signal, timeout: 60_000 }),
+  llamaRepo: (repo, kind, signal) => request('GET', '/api/llama/catalog/repo' + q({ id: repo, kind }), { signal, timeout: 60_000 }),
+  // Installing looks the repository up first; the download itself is a job.
+  llamaInstallModel: (body) => request('POST', '/api/llama/models', { body, timeout: 60_000 }),
+  llamaResumeModel: (mid, use) => request('POST', `/api/llama/models/${id(mid)}/resume` + q({ use: use ? 'true' : '' })),
+  // A removal waits for the server to let go of the files.
+  llamaRemoveModel: (mid, force) => request('DELETE', `/api/llama/models/${id(mid)}` + q({ force: force ? 'true' : '' }), { timeout: 2 * 60_000 }),
+  llamaUnloadModel: (mid) => request('POST', `/api/llama/models/${id(mid)}/unload`, { timeout: 60_000 }),
+  // A new context restarts the server with every model on the list.
+  llamaModelContext: (mid, context) => request('PATCH', `/api/llama/models/${id(mid)}`, { body: { context }, timeout: 2 * 60_000 }),
+  llamaInstallRuntime: (body) => request('POST', '/api/llama/runtime/install', { body }),
+  llamaBuildRuntime: (body) => request('POST', '/api/llama/runtime/build', { body }),
+  llamaRestart: () => request('POST', '/api/llama/runtime/restart', { timeout: 2 * 60_000 }),
+  llamaUseVersion: (vid) => request('POST', `/api/llama/runtime/versions/${id(vid)}/use`, { timeout: 2 * 60_000 }),
+  llamaRemoveVersion: (vid) => request('DELETE', `/api/llama/runtime/versions/${id(vid)}`, { timeout: 2 * 60_000 }),
+  llamaStopJob: (jid) => request('DELETE', `/api/llama/jobs/${id(jid)}`),
   computerStatus: () => request('GET', '/api/computer', { timeout: 30_000 }),
   computerInstall: () => request('POST', '/api/computer/install'),
   computerRemove: () => request('DELETE', '/api/computer'),

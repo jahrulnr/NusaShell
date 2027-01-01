@@ -110,3 +110,36 @@ func TestGeminiAsksForTheTask(t *testing.T) {
 		t.Fatalf("%v %v", got, err)
 	}
 }
+
+// A model that reads less than it is given gets the texts cut, with its
+// marker kept in front, instead of losing the whole batch.
+func TestLocalModelGetsMarkersAndShorterTexts(t *testing.T) {
+	var last []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		last = body.Input
+		for _, text := range body.Input {
+			if len(text) > 500 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"input (900 tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"invalid_request_error"}}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":[2]}]}`))
+	}))
+	defer srv.Close()
+	m := model("akal")
+	m.SetOptionalContent("embedding.query_prefix", "query: ")
+	m.SetOptionalContent("embedding.passage_prefix", "passage: ")
+	s := New(coremedia.New(coremedia.Options{}))
+	got, err := s.Embed(context.Background(), provider(t, srv.URL+"/v1", enum.StyleCompletion), "k", m, []string{"pendek", strings.Repeat("é", 800)}, dservice.EmbedDocument)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("vectors = %v, %v", got, err)
+	}
+	if last[0] != "passage: pendek" || !strings.HasPrefix(last[1], "passage: é") || len(last[1]) > 500 || !strings.HasSuffix(last[1], "é") {
+		t.Fatalf("sent %q and %d bytes", last[0], len(last[1]))
+	}
+}

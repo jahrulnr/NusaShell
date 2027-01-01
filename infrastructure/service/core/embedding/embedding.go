@@ -100,6 +100,30 @@ func (s *Service) embed(ctx context.Context, prov *aggregate.Provider, key strin
 			inputType = "search_query"
 		}
 	}
+	if prefix := model.OptionalContent()[prefixHint(purpose)]; prefix != "" {
+		// Some models were trained with a marker before each text and find
+		// little without it.
+		marked := make([]string, len(texts))
+		for i, t := range texts {
+			marked[i] = prefix + t
+		}
+		texts = marked
+	}
+	return coremedia.Shorten(ctx, texts, func(texts []string) ([][]float32, error) {
+		return s.rest(ctx, prov, key, model, family, inputType, texts)
+	})
+}
+
+// prefixHint is the optional content that holds the marker for a purpose.
+func prefixHint(purpose dservice.EmbedPurpose) string {
+	if purpose == dservice.EmbedQuery {
+		return "embedding.query_prefix"
+	}
+	return "embedding.passage_prefix"
+}
+
+// rest sends one batch to the /embeddings surface.
+func (s *Service) rest(ctx context.Context, prov *aggregate.Provider, key string, model entity.Model, family enum.APIFamily, inputType string, texts []string) ([][]float32, error) {
 	body, err := coremedia.JSON(struct {
 		Model          string   `json:"model"`
 		Input          []string `json:"input"`

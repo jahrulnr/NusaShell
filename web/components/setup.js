@@ -27,8 +27,11 @@ import {
   TRY_AGAIN, CHANGE_KEY, SIGN_IN_AGAIN, PICK_OTHER, CONNECT_OTHER, START,
   UTILITY_LABEL, UTILITY_NOTE, NEXT_LABEL, NEXT,
   KEY_PROVIDERS, providerForKey, priceText, priceLabel,
+  LOCAL_NAME, LOCAL_TITLE, LOCAL_SUB, LOCAL_PROGRESS_TITLE, LOCAL_PROGRESS_SUB, LOCAL_READY_TITLE, LOCAL_READY_SUB, LOCAL_HELPERS_READY,
   CATALOG_HEADING, CATALOG_SUB, COPY, COPIED, PROBE_BUSY, SIGN_IN,
 } from '../lib/setup.js';
+import { llamaSnapshot } from '../lib/llama.js';
+import { LocalSection, LocalStep } from './setup-local.js';
 import { AgentInstallList, ProbeResult, slotIcon, useAgentConnect } from './agentinstall.js';
 
 const boxCls = 'rounded-xl border border-line bg-panel divide-y divide-line';
@@ -48,7 +51,10 @@ const helloLanguage = () => globalThis.navigator?.language || 'en';
 const PICK_ROW_H = 56;
 
 // needsSetup is true once both lists have loaded empty.
-export const needsSetup = (s) => s.providers.status === 'ready' && !s.providers.items.length
+// The record of the local models alone counts only once it holds a chat
+// model: a computer with just a search helper still has nobody to talk to.
+const canChat = (p) => !p.managed || listedModels(p).some((m) => !m.modelType || m.modelType === 'text');
+export const needsSetup = (s) => s.providers.status === 'ready' && !s.providers.items.some(canChat)
   && s.agents.status === 'ready' && !s.agents.items.length;
 
 // SetupWizard runs the steps; onHold keeps it on screen once a step starts
@@ -97,6 +103,8 @@ export function SetupWizard({ onHold, onDone, resume = null }) {
     // focused; the heading must not take that back.
     if (keyForm.focusKey) return;
     rootRef.current?.querySelector('[data-step-heading]')?.focus({ preventScroll: true });
+    // A long step opened from further down the page starts at its top.
+    rootRef.current?.scrollIntoView?.({ block: 'start' });
   }, [focusKey]);
 
   const claimProviderId = (base) => {
@@ -192,12 +200,15 @@ export function SetupWizard({ onHold, onDone, resume = null }) {
     target: { kind: 'provider', pick, modelId: m.id, modelName: m.name || m.id },
     phase: 'asking', nonce: 0, reply: '', latencyMs: 0, error: '', code: '', slow: false,
   });
+  const goLocal = () => { onHold(); setStep({ id: 'local' }); };
+  const goHelloLocal = (m) => goHelloProvider({ id: llamaSnapshot().data?.providerId, name: LOCAL_NAME, via: 'local' }, { id: m.id, name: m.label });
   const goAcp = () => { onHold(); setStep({ id: 'acp' }); };
   const goConnect = (notice = '') => setStep({ id: 'connect', notice });
 
-  const helloBack = (st) => (st.target.kind === 'agent' ? goConnect() : setStep({ id: 'pick', target: st.target.pick }));
+  const helloBack = (st) => (st.target.pick?.via === 'local' ? goLocal() : st.target.kind === 'agent' ? goConnect() : setStep({ id: 'pick', target: st.target.pick }));
   const helloAction = (st, action) => {
     const pick = st.target.pick;
+    if (action === 'pick-other' && pick.via === 'local') return goLocal();
     if (action === 'pick-other') return setStep({ id: 'pick', target: pick });
     if (action === 'try-again') return setStep({ ...st, phase: 'asking', nonce: (st.nonce || 0) + 1, reply: '', latencyMs: 0, error: '', code: '', slow: false });
     if (action === 'change-key') {
@@ -212,7 +223,7 @@ export function SetupWizard({ onHold, onDone, resume = null }) {
     if (t.kind === 'agent') return { icon: slotIcon(t.id) || 'bot', name: t.name };
     const p = t.pick || {};
     return {
-      icon: slotIcon(p.id) || slotIcon(p.preset?.id || '') || slotIcon(p.keyId || ''),
+      icon: (p.via === 'local' && 'chip') || slotIcon(p.id) || slotIcon(p.preset?.id || '') || slotIcon(p.keyId || ''),
       name: p.name || '',
     };
   };
@@ -229,6 +240,7 @@ export function SetupWizard({ onHold, onDone, resume = null }) {
   const announceFor = (st) => {
     if (st.id === 'connect') return st.notice ? `${CONNECT_TITLE}. ${st.notice}` : CONNECT_TITLE;
     if (st.id === 'acp') return CATALOG_HEADING;
+    if (st.id === 'local') return LOCAL_TITLE;
     if (st.id === 'signin') return codeTitle(st.name);
     if (st.id === 'pick') return PICK_TITLE;
     if (st.id === 'hello') {
@@ -245,7 +257,10 @@ export function SetupWizard({ onHold, onDone, resume = null }) {
       <${WaveBand} state=${band.state} icon=${band.icon} name=${band.name} />
       ${step.id === 'connect' && html`<${ConnectSection} notice=${step.notice || ''} keyForm=${keyForm} setKeyForm=${setKeyForm}
         onHold=${onHold} onConnectProvider=${saveProviderDoc} onProviderSaved=${goPick}
-        onAccount=${connectAccount} onAgent=${goHelloAgent} onInstall=${goAcp} />`}
+        onAccount=${connectAccount} onAgent=${goHelloAgent} onInstall=${goAcp} onLocal=${goLocal} />`}
+      ${step.id === 'local' && html`<${LocalStep} onHello=${goHelloLocal} onHelpers=${() => goConnect(LOCAL_HELPERS_READY)}
+        back=${() => html`<${Back} onBack=${() => goConnect()} />`}
+        head=${(phase) => html`<${Head} title=${phase === 'choose' ? LOCAL_TITLE : phase === 'ready' ? LOCAL_READY_TITLE : LOCAL_PROGRESS_TITLE} sub=${phase === 'choose' ? LOCAL_SUB : phase === 'ready' ? LOCAL_READY_SUB : LOCAL_PROGRESS_SUB} />`} />`}
       ${step.id === 'acp' && html`<${AcpStep} onBack=${() => goConnect()} onSaved=${(a) => goHelloAgent(a)} />`}
       ${step.id === 'signin' && html`<${SignInStep} providerId=${step.providerId} name=${step.name}
         onBack=${() => goConnect()} onSignedIn=${(p) => setStep({ id: 'pick', target: { id: p.id, name: p.name || step.name, via: 'account', preset: step.preset || null } })} />`}
@@ -282,12 +297,13 @@ const Head = ({ title, sub }) => html`<div class="text-center">
 const Label = ({ children }) => html`<h2 class="text-xs font-medium text-muted px-1">${children}</h2>`;
 
 // ConnectSection is step 1: the three ways in, one screen.
-function ConnectSection({ notice, keyForm, setKeyForm, onHold, onConnectProvider, onProviderSaved, onAccount, onAgent, onInstall }) {
+function ConnectSection({ notice, keyForm, setKeyForm, onHold, onConnectProvider, onProviderSaved, onAccount, onAgent, onInstall, onLocal }) {
   return html`<div class="flex flex-col gap-6">
-    <${Head} title=${CONNECT_TITLE} sub=${CONNECT_SUB} />
+    <${Head} title=${CONNECT_TITLE} sub=${notice === LOCAL_HELPERS_READY ? notice : CONNECT_SUB} />
     <${FoundSection} onHold=${onHold} onAgent=${onAgent} onInstall=${onInstall} />
-    <${AccountSection} onAccount=${onAccount} notice=${notice} />
+    <${AccountSection} onAccount=${onAccount} notice=${notice === LOCAL_HELPERS_READY ? '' : notice} />
     <${KeySection} keyForm=${keyForm} setKeyForm=${setKeyForm} onConnectProvider=${onConnectProvider} onProviderSaved=${onProviderSaved} />
+    <${LocalSection} onStart=${onLocal} />
   </div>`;
 }
 

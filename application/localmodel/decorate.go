@@ -18,7 +18,13 @@ import (
 
 // admit is the one check every model decorator runs first.
 func admit(ctx context.Context, g *Gate, prov *aggregate.Provider, model entity.Model) error {
-	return g.Admit(ctx, prov, model)
+	if err := g.Admit(ctx, prov, model); err != nil {
+		return err
+	}
+	if g.ready != nil && prov != nil {
+		return g.ready(ctx, prov.ID())
+	}
+	return nil
 }
 
 // TextModel wraps a TextModelService, preserving the inner adapter's

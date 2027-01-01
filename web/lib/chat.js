@@ -22,6 +22,7 @@ import { placeParams } from './place.js';
 import { recordRecentBinding } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
 import { computerInstallFrame } from './computer.js';
+import { llamaFrame } from './llama.js';
 import { rememberOptionCatalog, fusionHasAgent, SIDES, sideRole, parentField, parentOf, sidePicked } from './fusions.js';
 import { modelRowId } from './models.js';
 import { createPagedCollection } from './paged.js';
@@ -3786,6 +3787,8 @@ function onFrame(f) {
     case 'offline.install': return offlineInstallFrame(f.payload);
     // Computer use install progress rides the same roomless broadcast.
     case 'computer.install': return computerInstallFrame(f.payload);
+    // So does everything that happens to the local models.
+    case 'llama.update': return llamaFrame(f.payload);
     case 'turn.opened': return onOpened(f);
     case 'error': return onError(f);
     case 'conversation.activity': return onActivity(f);

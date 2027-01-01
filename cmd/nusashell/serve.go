@@ -40,6 +40,7 @@ import (
 	appguard "github.com/jahrulnr/nusashell/application/guard"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appleaderboard "github.com/jahrulnr/nusashell/application/leaderboard"
+	appllama "github.com/jahrulnr/nusashell/application/llama"
 	appmcp "github.com/jahrulnr/nusashell/application/mcp"
 	appmedia "github.com/jahrulnr/nusashell/application/media"
 	appmemory "github.com/jahrulnr/nusashell/application/memory"
@@ -346,6 +347,19 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		err := c.Load(configStore, b.ConfigPath())
 		return c, err
 	}
+	// Local models: one llama.cpp server for every model on this computer.
+	// It starts once the listener is up, below.
+	llama := newLlama(eng, b.Providers(), liveConfig)
+	llama.UseEvents(func(ev appllama.Event) { hub.LlamaUpdate(ev) })
+	eng.llamaSettings = llama.SettingsChanged
+	eng.localGate.UseReady(func(ctx context.Context, provider string) error {
+		if provider != dservice.LlamaProviderID {
+			return nil
+		}
+		return llama.Ready(ctx)
+	})
+	stopLlama := sync.OnceFunc(llama.Shutdown)
+	defer stopLlama()
 	channelRepo := repochannel.New(eng.db)
 	// eng.contacts is composed in wire.go beside the conversation app it
 	// serves; channels admit through it and jobs re-resolve through it.
@@ -1155,6 +1169,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			stopChats()
 			stopBoss()
 			stopBrowser()
+			stopLlama()
 			closeMCPPool()
 			closeMCPTools()
 			err := eng.conversations.TerminateChildren(phaseCtx)
@@ -1378,6 +1393,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Media:              eng.media,
 		Offline:            eng.offline,
 		Computer:           eng.computer,
+		Llama:              llama,
 		Channels:           chats,
 		Automations:        automations,
 		Hooks:              automations,
@@ -1464,6 +1480,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	srv = &http.Server{Handler: handler}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(ln) }()
+	llama.Boot()
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
 	go watchStalls(watchCtx)
@@ -1546,6 +1563,9 @@ func (e *engine) announceWrites(hub *wsconversation.Hub) {
 		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "exec-sessions", ID: convID})
 	})
 	e.settings.OnChange(func() {
+		if e.llamaSettings != nil {
+			e.llamaSettings()
+		}
 		hub.ResourceChanged(wsconversation.ResourceChange{Kind: "setting"})
 	})
 }
