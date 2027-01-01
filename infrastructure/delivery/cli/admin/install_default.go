@@ -55,10 +55,22 @@ func userDataDir() (string, error) {
 	return filepath.Join(share, "nusashell"), nil
 }
 
-// pathAdvice is the shell line a user pastes to reach the installed
-// binary in the current terminal.
-func pathAdvice(dir string) string {
-	return fmt.Sprintf("export PATH=%q", dir+":$PATH")
+// sessionPathLine is the shell line that reaches the installed binary in the
+// current terminal.
+func sessionPathLine(dir string) string {
+	return fmt.Sprintf("export PATH=%q", "$PATH:"+dir)
+}
+
+// pathAdvice is the line a user adds to a shell startup file when install
+// could not — the same one that works in the current terminal.
+func pathAdvice(dir string) string { return sessionPathLine(dir) }
+
+// pathInUse reports whether programs other than NusaShell's live in the
+// install dir: ~/.local/bin is shared by every tool that installs for one
+// user.
+func pathInUse(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0
 }
 
 // samePath compares PATH entries — case-sensitive where filesystems are.

@@ -96,6 +96,100 @@ jobs:
           go-version-file: go.mod
       - run: go test -race -p=1 ./application/job ./application/conversation ./application/control ./infrastructure/worker ./infrastructure/repository/conversation ./infrastructure/service/tool/terminal
 
+  # The published installers, run for real where the rest of the suite does not
+  # go: a new terminal must find `nusashell`, and uninstall must leave PATH as
+  # it was. The fresh build is served from localhost in the release layout.
+  install-path:
+    name: Install on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -v -run "UserPath|WindowsPath" ./infrastructure/system
+      - name: Serve the build like a release
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/mirror/jahrulnr/NusaShell/releases/latest/download"
+          mkdir -p "$dir"
+          asset="nusashell-$(go env GOOS)-$(go env GOARCH)$(go env GOEXE)"
+          CGO_ENABLED=0 go build -ldflags "-X main.version=0.0.1" -o "$dir/$asset" ./cmd/nusashell
+          cp scripts/install.sh scripts/install.ps1 "$RUNNER_TEMP/mirror/"
+          if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
+          (cd "$dir" && $sum "$asset" | tr -d '*' > SHA256SUMS && cat SHA256SUMS)
+      - name: Install, open a terminal, uninstall
+        if: runner.os == 'macOS'
+        env:
+          NUSASHELL_RELEASE_MIRROR: http://127.0.0.1:8899
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8899 --bind 127.0.0.1 --directory "$RUNNER_TEMP/mirror" >/dev/null 2>&1 &
+          for _ in $(seq 1 30); do curl -fsS -o /dev/null "$NUSASHELL_RELEASE_MIRROR/install.sh" && break; sleep 1; done
+          HOME=$(mktemp -d); export HOME SHELL=/bin/zsh
+          printf 'setopt autocd' > "$HOME/.zshrc"
+          cp "$HOME/.zshrc" "$RUNNER_TEMP/zshrc.before"
+          terminal() { env -i HOME="$HOME" TERM=dumb PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/zsh -l -i -c "$1"; }
+          if terminal 'command -v nusashell'; then echo 'already on PATH' >&2; exit 1; fi
+          for _ in 1 2; do
+            curl -fsSL "$NUSASHELL_RELEASE_MIRROR/install.sh" | bash -s -- --no-service --no-migrate --no-desktop
+          done
+          cat "$HOME/.zshrc"
+          test "$(grep -c '>>> nusashell >>>' "$HOME/.zshrc")" = 1
+          test "$(cd / && terminal 'command -v nusashell')" = "$HOME/.local/bin/nusashell"
+          terminal 'nusashell version' | grep 0.0.1
+          terminal 'nusashell uninstall'
+          cmp "$HOME/.zshrc" "$RUNNER_TEMP/zshrc.before"
+      - name: Install, open a terminal, uninstall
+        if: runner.os == 'Windows'
+        # Windows PowerShell 5.1, the one every Windows has.
+        shell: powershell
+        env:
+          NUSASHELL_RELEASE_MIRROR: http://localhost:8899
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'mirror'
+          $script = Join-Path $PWD 'scripts\release-mirror.ps1'
+          $server = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", '-Root', "`"$root`"", '-Port', '8899'
+          foreach ($i in 1..30) { try { Invoke-WebRequest "$env:NUSASHELL_RELEASE_MIRROR/install.ps1" -UseBasicParsing | Out-Null; break } catch { Start-Sleep 1 } }
+          function Raw-Path {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+            "$($key.GetValueKind('Path')) " + $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+          }
+          # What Explorer hands a new terminal: the machine PATH, then the user's.
+          function In-NewTerminal([string]$Command) {
+            $mine = $env:Path
+            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+            try { Push-Location C:\; cmd /d /c $Command } finally { Pop-Location; $env:Path = $mine }
+          }
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+          $key.SetValue('Path', '%USERPROFILE%\own-tools;C:\Tools', 'ExpandString')
+          $key.Close()
+          $before = Raw-Path
+          $dir = Join-Path $env:LOCALAPPDATA 'NusaShell\bin'
+          $installer = [scriptblock]::Create((Invoke-RestMethod "$env:NUSASHELL_RELEASE_MIRROR/install.ps1"))
+          foreach ($remove in 'cli', 'script') {
+            & $installer -NoService -NoMigrate -NoDesktop
+            & $installer -NoService -NoMigrate -NoDesktop
+            $after = Raw-Path
+            "user PATH: $after"
+            if ($after -ne "$before;$dir") { throw "unexpected user PATH: $after" }
+            if ((Get-Command nusashell).Source -ne (Join-Path $dir 'nusashell.exe')) { throw 'the installing terminal does not find nusashell' }
+            $version = In-NewTerminal 'nusashell version'
+            "new terminal: $version"
+            if ("$version" -notmatch '0\.0\.1') { throw 'a new terminal does not find nusashell' }
+            if ($remove -eq 'cli') { In-NewTerminal 'nusashell uninstall' } else { & $installer -Uninstall }
+            if ((Raw-Path) -ne $before) { throw "uninstall left the user PATH as $(Raw-Path)" }
+          }
+          Stop-Process -Id $server.Id -Force
+          # The uninstalled script calls schtasks for a task that is not there.
+          exit 0
+
   documentation:
     name: Build documentation
     runs-on: ubuntu-latest
@@ -112,7 +206,7 @@ jobs:
 
   tag:
     name: Tag VERSION
-    needs: [verify, race, documentation]
+    needs: [verify, race, install-path, documentation]
     # An explicit `if` replaces the implicit success() check, so keep it.
     if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest

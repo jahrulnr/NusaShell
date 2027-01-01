@@ -21,6 +21,14 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
+// TestMain keeps the package's installs away from the developer's own PATH:
+// shell startup files found through ZDOTDIR, and the registry on Windows.
+func TestMain(m *testing.M) {
+	addUserPath = func(string) ([]string, error) { return nil, nil }
+	removeUserPath = func(string) ([]string, error) { return nil, nil }
+	os.Exit(m.Run())
+}
+
 func isolateInstallHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -488,8 +496,8 @@ func TestInstallRegistersWebService(t *testing.T) {
 	if loaded.Storage.Dir != data {
 		t.Fatalf("storage.dir = %q, want %q", loaded.Storage.Dir, data)
 	}
-	if !strings.Contains(errs.String(), "not on PATH") {
-		t.Fatalf("stderr = %q, want PATH hint", errs.String())
+	if !strings.Contains(out.String(), "open a new terminal") {
+		t.Fatalf("stdout = %q, want the hint for the current terminal", out.String())
 	}
 	if !strings.Contains(out.String(), "http://127.0.0.1:10994") {
 		t.Fatalf("stdout = %q, want WebUI url", out.String())

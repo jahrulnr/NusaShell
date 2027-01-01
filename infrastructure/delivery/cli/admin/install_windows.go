@@ -68,13 +68,21 @@ func userDataDir() (string, error) {
 	return filepath.Join(local, "nusashell"), nil
 }
 
-// pathAdvice is the PowerShell line a user pastes to put the install
-// dir on their user PATH for new terminals — cmd and POSIX export
-// syntax do not apply on Windows.
-func pathAdvice(dir string) string {
-	return fmt.Sprintf(`[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';%s', 'User')`,
-		strings.ReplaceAll(dir, "'", "''"))
+// sessionPathLine is the PowerShell line that reaches the installed binary in
+// the current terminal.
+func sessionPathLine(dir string) string {
+	return fmt.Sprintf(`$env:Path += ';%s'`, strings.ReplaceAll(dir, "'", "''"))
 }
+
+// pathAdvice is where a user adds the install dir when install could not.
+// Windows' own dialog keeps the rest of PATH as it is, which a pasted
+// SetEnvironmentVariable line does not: that writes %NAME% entries expanded.
+func pathAdvice(dir string) string {
+	return "open \"Edit environment variables for your account\" in Start, edit Path, and add " + dir
+}
+
+// pathInUse is false on Windows: the install dir holds NusaShell alone.
+func pathInUse(string) bool { return false }
 
 // samePath compares PATH entries — Windows paths compare folded.
 func samePath(a, b string) bool { return strings.EqualFold(a, b) }

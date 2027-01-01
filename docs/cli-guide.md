@@ -182,10 +182,27 @@ make install                            # build, install CLI, start WebUI at log
 ./nusashell uninstall                     # remove the binary and the service
 ```
 
-`~/.local/bin` is already on `PATH` for a login shell once the directory
-exists. If the current shell does not see it, install prints the line to add
-(`export` on Linux and macOS, PowerShell on Windows). It does not edit shell startup
-files.
+Install also puts the directory on your `PATH`, so a new terminal finds
+`nusashell` from any folder:
+
+- **Linux and macOS:** a block between `# >>> nusashell >>>` and
+  `# <<< nusashell <<<` at the end of `~/.bashrc`, `~/.zshrc`, or the login
+  file (`~/.bash_profile`, `~/.bash_login`, or `~/.profile`), whichever your
+  shells read. Fish gets its own file, `~/.config/fish/conf.d/nusashell.fish`.
+  A file that already puts `~/.local/bin` on `PATH` stays as it is.
+- **Windows:** an entry at the end of your account's `Path` environment
+  variable. The system-wide one is not touched, so no administrator is needed.
+
+The directory goes last on `PATH`, so nothing you have changes place.
+Installing again adds nothing twice. Terminals that are already open keep their
+old `PATH`; install prints the line for the current one. It also warns when
+another copy of `nusashell` comes first. An in-app update replaces the binary
+only: for an install from before 0.2.2, run
+`nusashell serve install --no-service` once by its full path. That leaves the
+service alone.
+
+`uninstall` takes the block or the entry out again. On Linux and macOS it stays
+while `~/.local/bin` still holds other programs, which may rely on it.
 
 `nusashell serve start`, `stop`, and `status` manage that service through the
 same manager port, `nusashell serve shortcut` re-syncs the menu launcher

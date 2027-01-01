@@ -250,6 +250,7 @@ Common sections: `conversation.mailbox_cap`, `conversation.max_turn_steps`, `con
 ## Troubleshooting
 
 - WebUI unreachable: `nusashell serve status`, then the service log (`journalctl --user -u nusashell.service -n 60 --no-pager` with systemd; `~/.local/state/nusashell/nusashell.log` with OpenRC). Check the port and `server.bind`.
+- `nusashell` not found in a terminal: open a new one first. If it is still missing, run `nusashell serve install --no-service` by its full path (`~/.local/bin/nusashell`, on Windows `%LOCALAPPDATA%\NusaShell\bin\nusashell.exe`); it puts the folder on `PATH` and leaves the service alone.
 - Provider auth or "unknown model": verify the key reference, endpoint, and exact model id.
 - Agent not detected: run its command as the NusaShell user; a service may have a different `PATH`.
 - Cursor says Workspace Trust Required: NusaShell writes Cursor's workspace-trust marker for a Cursor room's folder when the session opens. You do not need to run `agent` interactively there, and the launch does not need `--yolo`.

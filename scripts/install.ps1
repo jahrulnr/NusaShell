@@ -7,8 +7,9 @@
     the CLI and nusashellw.exe, the windowless launcher the logon task
     runs — verifies them against the published SHA256SUMS, then runs the
     CLI's `serve install`, which copies both to
-    %LOCALAPPDATA%\NusaShell\bin, registers a hidden logon
-    task, and adds a Start Menu entry that opens the WebUI.
+    %LOCALAPPDATA%\NusaShell\bin, puts that folder on your user PATH,
+    registers a hidden logon task, and adds a Start Menu entry that opens
+    the WebUI.
 
     Quick install (latest release):
         irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1 | iex
@@ -116,6 +117,33 @@ function Wait-Installable([string]$Path) {
     throw "$Path is still in use by a running process - close it and re-run"
 }
 
+# Take $installDir out of the user's own PATH, as `nusashell uninstall` does.
+# Entries are read unexpanded, so the others keep their %NAME% references.
+function Remove-FromUserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    if ($null -eq $key) { return }
+    try {
+        $list = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($list -isnot [string]) { return }
+        $entries = $list.Split(';')
+        $kept = @($entries | Where-Object {
+            [Environment]::ExpandEnvironmentVariables($_).Trim().Trim('"').TrimEnd('\', '/') -ne $installDir
+        })
+        if ($kept.Count -eq $entries.Count) { return }
+        if ($kept.Count -eq 0) {
+            $key.DeleteValue('Path')
+        } else {
+            $key.SetValue('Path', ($kept -join ';'), $key.GetValueKind('Path'))
+        }
+    } finally {
+        $key.Close()
+    }
+    # Clearing a variable that does not exist changes nothing but tells
+    # running programs to read the environment again.
+    [Environment]::SetEnvironmentVariable('NUSASHELL_PATH_REFRESH', $null, 'User')
+    Write-Host "Removed $installDir from your PATH"
+}
+
 if ($Uninstall) {
     schtasks /End /TN $taskName 2>$null | Out-Null
     schtasks /Delete /TN $taskName /F 2>$null | Out-Null
@@ -128,6 +156,7 @@ if ($Uninstall) {
     # Stale images parked by an earlier self-uninstall go too.
     Remove-Item -Path "$binary.old-*" -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $shortcut -Force -ErrorAction SilentlyContinue
+    Remove-FromUserPath
     Write-Host "Kept config $configDir"
     Write-Host "Kept data   $dataDir"
     Write-Host 'Delete them manually to purge.'
@@ -217,6 +246,9 @@ try {
     $installArgs = @('serve', 'install')
     if ($NoService) { $installArgs += '--no-service' }
     if ($NoMigrate) { $installArgs += '--no-migrate' }
+    # serve install puts the folder on PATH for new terminals. This one, where
+    # `irm | iex` runs in the caller's session, gets it here.
+    if (($env:Path -split ';').TrimEnd('\') -notcontains $installDir) { $env:Path += ";$installDir" }
     & (Join-Path $tmp $assetName) @installArgs
     if ($LASTEXITCODE -ne 0) { throw "serve install exited with code $LASTEXITCODE" }
 }
@@ -291,6 +323,7 @@ if ($desktopInstall) {
 Write-Host ''
 Write-Host 'NusaShell is installed.'
 Write-Host "  binary: $binary"
+Write-Host '  command: nusashell (in any new terminal)'
 Write-Host "  data:   $dataDir"
 if (-not $NoService) {
     Write-Host "  task:   $taskName (logon autostart)"

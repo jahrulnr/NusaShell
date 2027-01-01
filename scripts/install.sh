@@ -7,7 +7,8 @@
 # `serve install`, which copies it to ~/.local/bin/nusashell and registers
 # the WebUI service with the host's service manager — a systemd user unit
 # or an OpenRC service on Linux, a launchd LaunchAgent on macOS. OpenRC
-# needs root; without it `serve install` prints the commands. Arguments are
+# needs root; without it `serve install` prints the commands. It also puts
+# ~/.local/bin on PATH for new terminals when it is not there. Arguments are
 # passed on to `serve install`:
 #
 #   ... | bash -s -- --no-service      # CLI only

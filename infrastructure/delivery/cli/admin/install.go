@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,6 +36,10 @@ this same binary with "serve" and starts at login, or at boot with OpenRC. Re-ru
 updates the binary and restarts a running service onto it; install and
 update are one command. ` + CLIName + ` uninstall reverses both.
 
+install also puts that directory on your PATH, so a new terminal finds
+` + CLIName + `: in the startup files of your shells on Linux and macOS, in
+your account's environment variables on Windows.
+
 shortcut sets this user's NusaShell launcher entry: with NusaShell
 Desktop installed it removes the WebUI entry so the menu opens Desktop;
 otherwise it writes the WebUI entry. install does the same.
@@ -47,8 +52,9 @@ Flags (install):
 
 const uninstallUsage = `Usage: ` + CLIName + ` uninstall
 
-Removes the WebUI service registration and the copied binary at
-` + installedBinHint + `. Config and data stay where they are.
+Removes the WebUI service registration, the copied binary at
+` + installedBinHint + `, and the PATH entry install added.
+Config and data stay where they are.
 `
 
 // IsServeAdmin reports argv that manages the WebUI service. Flags such
@@ -124,9 +130,7 @@ func serveInstall(args []string, stdin *os.File, stdout, stderr io.Writer, svc s
 			return 1
 		}
 	}
-	if !dirOnPath(filepath.Dir(bin)) {
-		fmt.Fprintf(stderr, "%s: %s is not on PATH\n%s\n", CLIName, filepath.Dir(bin), pathAdvice(filepath.Dir(bin)))
-	}
+	putOnPath(bin, stdout, stderr)
 	if err := syncShortcut(localWebURL(configPath)); err != nil {
 		fmt.Fprintf(stderr, "%s: %s\n", CLIName, err)
 	}
@@ -150,7 +154,43 @@ func serveInstall(args []string, stdin *os.File, stdout, stderr io.Writer, svc s
 	return installWebService(svc, restarting, *linger, stdout, stderr)
 }
 
-// Uninstall removes the service registration and the copied binary.
+// addUserPath and removeUserPath edit the user's real startup files or
+// registry. Tests replace them.
+var (
+	addUserPath    = system.AddUserPath
+	removeUserPath = system.RemoveUserPath
+)
+
+// putOnPath lets new terminals find the installed CLI by name and says what
+// that took. Failing to do so does not fail the install: the CLI works by its
+// full path, and the message carries the line to add by hand.
+func putOnPath(bin string, stdout, stderr io.Writer) {
+	dir := filepath.Dir(bin)
+	changed, err := addUserPath(dir)
+	if len(changed) > 0 {
+		fmt.Fprintf(stdout, "%s: added %s to PATH in %s\n", CLIName, dir, strings.Join(changed, ", "))
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: could not add %s to PATH everywhere: %s\nTo add it yourself:\n  %s\n", CLIName, dir, err, pathAdvice(dir))
+	}
+	// The new entry comes last on PATH, so another copy found now stays
+	// ahead of it in every new terminal.
+	if found, err := exec.LookPath(CLIName); err == nil && !sameFile(found, bin) {
+		fmt.Fprintf(stderr, "%s: typing %s runs %s, not this install; remove that copy to use %s\n", CLIName, CLIName, found, bin)
+	} else if !dirOnPath(dir) {
+		fmt.Fprintf(stdout, "%s: open a new terminal to run %s by name, or type this in the current one:\n  %s\n", CLIName, CLIName, sessionPathLine(dir))
+	}
+}
+
+// sameFile reports whether two paths lead to one file, through any symlink.
+func sameFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+// Uninstall removes the service registration, the copied binary, and the
+// PATH entry install added.
 // Config and data stay where they are.
 func Uninstall(args []string, stdout, stderr io.Writer, svc system.Service) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
@@ -200,6 +240,20 @@ func Uninstall(args []string, stdout, stderr io.Writer, svc system.Service) int 
 			}
 		} else if removed {
 			fmt.Fprintf(stdout, "%s: removed %s\n", CLIName, launch)
+		}
+	}
+	if bin != "" {
+		dir := filepath.Dir(bin)
+		if pathInUse(dir) {
+			// Other programs there may rely on the entry by now.
+			fmt.Fprintf(stdout, "%s: left %s on PATH; other programs are installed there\n", CLIName, dir)
+		} else if changed, err := removeUserPath(dir); err != nil {
+			fmt.Fprintf(stderr, "%s: could not take %s off PATH: %s\n", CLIName, dir, err)
+			if code == 0 {
+				code = 1
+			}
+		} else if len(changed) > 0 {
+			fmt.Fprintf(stdout, "%s: removed %s from PATH in %s\n", CLIName, dir, strings.Join(changed, ", "))
 		}
 	}
 	if err := removeShortcut(); err != nil {

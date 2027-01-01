@@ -36,3 +36,34 @@ func windowsExecutableCandidates(file, pathExt string) []string {
 	}
 	return out
 }
+
+// windowsPathHas reports whether a PATH list names dir, compared the way
+// mergeWindowsPathLists does and after expanding the entry's %NAME%s.
+func windowsPathHas(list, dir string, vars map[string]string) bool {
+	return windowsPathWithout(list, dir, vars) != list
+}
+
+// windowsPathWithout is a PATH list without the entries that name dir. Every
+// other entry keeps its exact text.
+func windowsPathWithout(list, dir string, vars map[string]string) string {
+	entries := strings.Split(list, ";")
+	kept := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		plain := strings.Trim(expandWindowsEnvVars(strings.TrimSpace(entry), vars), `"`)
+		if !strings.EqualFold(strings.TrimRight(plain, `\/`), strings.TrimRight(dir, `\/`)) {
+			kept = append(kept, entry)
+		}
+	}
+	if len(kept) == len(entries) {
+		return list
+	}
+	return strings.Join(kept, ";")
+}
+
+// windowsPathWith is a PATH list with dir as its last entry.
+func windowsPathWith(list, dir string) string {
+	if list == "" || strings.HasSuffix(list, ";") {
+		return list + dir
+	}
+	return list + ";" + dir
+}

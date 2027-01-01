@@ -76,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/i
 irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1 | iex
 ```
 
-The installer downloads the latest release and verifies its SHA-256 checksum. Start NusaShell with `nusashell` and open the local address it prints (default: <http://127.0.0.1:10994>).
+The installer downloads the latest release and verifies its SHA-256 checksum. It also puts `nusashell` on your `PATH`, so open a new terminal, start NusaShell with `nusashell`, and open the local address it prints (default: <http://127.0.0.1:10994>).
 
 **NusaShell Desktop (optional).** On Linux (amd64), Windows (x64), or macOS with a graphical session, the installer then offers the desktop app: press Enter to install it, or `n` to keep Core only. Scripts can choose with `--desktop` / `--no-desktop` (`-Desktop` / `-NoDesktop` on Windows). On Linux it comes from the NusaShell APT repository where `apt` exists, and as an unpacked AppImage elsewhere. For updates, removal, and other details, see the [CLI guide](docs/cli-guide.md#install).
 

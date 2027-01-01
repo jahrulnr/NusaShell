@@ -255,7 +255,7 @@ Usage:
                                embedding vectors through the running server, as JSON; no TEXT reads one text per stdin line
   ` + admin.CLIName + ` rerank <...>    rank documents against a query through the running server — --query T --document T...
   ` + admin.CLIName + ` create <...>    generate one image, video, speech, or music file through the running server — --image|--video|--tts|--music --prompt T
-  ` + admin.CLIName + ` uninstall        remove the binary and the WebUI service; config and data stay
+  ` + admin.CLIName + ` uninstall        remove the binary, its PATH entry, and the WebUI service; config and data stay
   ` + admin.CLIName + ` version          print the build version
   ` + admin.CLIName + ` --help           this text
 
