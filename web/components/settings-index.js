@@ -24,6 +24,7 @@ const PAGE_WORDS = {
   hooks: 'hook lifecycle command script guard block prompt tool stop submit run',
   computer: 'mouse keyboard screen optimus desktop control',
   ssh: 'remote server host dial connect',
+  docker: 'container sandbox isolated image dockerfile rootless podman',
   channels: 'whatsapp telegram bot qr pair phone',
   contacts: 'people groups policies policy rules guest trusted allow block whatsapp telegram',
   automations: 'schedule cron webhook recurring',
@@ -104,6 +105,13 @@ const SETTINGS = [
   { page: 'ssh', href: '#/settings/ssh', items: [
     { title: 'SSH machines', words: 'remote host server add check trust key fingerprint' },
     { title: 'Add machine', words: 'host port user key file folder known hosts' },
+  ] },
+  { page: 'docker', href: '#/settings/docker', items: [
+    { title: 'Install Docker', words: 'rootless desktop engine setup guide' },
+    { title: 'Which Docker', words: 'socket endpoint context host' },
+    { title: 'Templates', words: 'dockerfile image build export import starter' },
+    { title: 'Containers', words: 'stop delete ports download files' },
+    { title: 'Registries', words: 'private image sign in token hub' },
   ] },
   { page: 'channels', href: '#/settings/channels', items: [
     { title: 'Chat folders', words: 'workspace path' },

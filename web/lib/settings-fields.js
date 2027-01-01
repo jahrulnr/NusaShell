@@ -34,6 +34,11 @@ export const FIELDS = [
     { key: 'server.port', label: 'Port', desc: 'Port for the web UI and API.', type: 'int' },
     { key: 'server.bind', label: 'Listen address', desc: 'IP to bind. Use 127.0.0.1 for this device, or the server\'s LAN IP (0.0.0.0 listens on all IPv4 interfaces).', type: 'text' },
     { key: 'server.hosts', label: 'Allowed host names', desc: 'Accepted browser host names or IPs, comma-separated without ports. Does not open a listener.', type: 'list' },
+    { key: 'server.auth', label: 'Ask for a login', desc: 'Without one, every program on this computer can use NusaShell, and so can a container with internet under Docker Desktop.', type: 'select', options: [
+      { value: 'auto', text: 'When others can reach it' },
+      { value: 'on', text: 'Always' },
+      { value: 'off', text: 'Never' },
+    ] },
     { key: 'server.public_url', label: 'Public URL', desc: 'The URL the outside world opens this server at (a reverse proxy\'s address). Does not open a listener; serve --open prefers it.', type: 'text' },
   ] },
   { tab: 'server', group: 'Advanced', advanced: true, note: 'Applies after restart.', items: [

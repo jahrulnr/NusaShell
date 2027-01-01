@@ -317,7 +317,7 @@ func (a *App) ensure(ctx context.Context, c aggregate.DockerContainer, b *box) (
 		}
 		if !p.Running && !a.d.LoginRequired() && a.d.Engine.Status(ctx, c.Endpoint()).HostLoopback {
 			return c, apperror.NewCoded(409, "docker_needs_login",
-				"programs in it could use NusaShell itself on this computer. Turn on the login in Settings → General, or turn off internet in the template", nil)
+				"programs in it could use NusaShell itself on this computer. Set “Ask for a login” to Always in Settings → General → Server, or turn off internet in the template", nil)
 		}
 	}
 	fresh, err := a.d.Engine.Ensure(ctx, c)
