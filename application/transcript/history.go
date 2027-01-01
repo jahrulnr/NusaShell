@@ -210,7 +210,6 @@ type historyLine struct {
 	Failed     bool     `json:"failed,omitempty"`
 	Output     string   `json:"output,omitempty"`
 	OutputFile string   `json:"outputFile,omitempty"`
-	OutputSize int      `json:"outputBytes,omitempty"`
 	Attached   []string `json:"attached,omitempty"`
 }
 
@@ -346,13 +345,11 @@ func (w *historyWriter) add(seq int, m entity.Message) error {
 		if out := c.Output(); len(out) <= historyInline {
 			l.Output = out
 		} else if kept := w.dir.Kept(c.SpillPath()); kept != "" {
-			// The thread already keeps this output whole.
+			// The thread already keeps this output, and all of it: what the
+			// call stores may be the two ends of a long one.
 			l.Output, l.OutputFile = clipEnd(out, historyInline), kept
 		} else if l.Output, l.OutputFile, err = w.field(out, file+".txt"); err != nil {
 			return err
-		}
-		if l.OutputFile != "" {
-			l.OutputSize = len(c.Output())
 		}
 		for _, a := range c.OutputAttachments() {
 			l.Attached = append(l.Attached, a.URI())
@@ -368,7 +365,7 @@ func (w *historyWriter) add(seq int, m entity.Message) error {
 			text += " (failed)"
 		}
 		if l.OutputFile != "" {
-			text += fmt.Sprintf(" → %s (%d KB)", l.OutputFile, (l.OutputSize+1023)/1024)
+			text += " → " + l.OutputFile
 		}
 		item(text)
 	}
@@ -410,8 +407,8 @@ func historyIndexText(t Thread, parts []historyPart) []byte {
 	b.WriteString("\n- `part-NNN.md` is the short form: a `## seq N` heading per message and one line per tool call.\n" +
 		"- `part-NNN.jsonl` has the same messages in full, one JSON object per line: " +
 		"a message is `{\"seq\",\"at\",\"from\",\"text\"}`, each of its tool calls `{\"seq\",\"call\",\"tool\",\"does\",\"input\",\"failed\",\"output\"}`. " +
-		"A text over 2,000 bytes is cut there, and `textFile`, `inputFile`, or `outputFile` names the file, from this folder, that has it whole.\n" +
-		"- Inside the JSON, quotes, backslashes, and line breaks are escaped. Search the `.md` files and `files/` for text that has them.\n\n")
+		"A text over 2,000 bytes is cut there, and `textFile`, `inputFile`, or `outputFile` names the file, from this folder, that has it whole. Most long outputs are in `../tool-output/`.\n" +
+		"- Inside the JSON, quotes, backslashes, and line breaks are escaped. Search the `.md` files, `files/`, and `../tool-output/` for text that has them.\n\n")
 	b.WriteString(historyExamples(last.Last, partName(len(parts), "md")))
 	return []byte(b.String())
 }
@@ -421,15 +418,15 @@ func historyExamples(seq int, part string) string {
 	if runtime.GOOS == "windows" {
 		return fmt.Sprintf("In PowerShell (in another shell, or with your own search tool, search the same files):\n\n"+
 			"```powershell\n"+
-			"Get-ChildItem -Recurse -File | Select-String -SimpleMatch 'words to find' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(300, $_.Line.Length)) }\n"+
+			"Get-ChildItem -Recurse -File ., ../tool-output | Select-String -SimpleMatch 'words to find' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(300, $_.Line.Length)) }\n"+
 			"Select-String -SimpleMatch '\"seq\":%d,' *.jsonl | ForEach-Object Line\n"+
 			"```\n", seq)
 	}
 	return fmt.Sprintf("```sh\n"+
-		"grep -n 'words to find' *.md | cut -c1-300          # the dialogue and the summaries\n"+
-		"grep -rn 'words to find' . | cut -c1-300            # tool inputs and outputs too\n"+
-		"sed -n '/^## seq %d /,/^## seq %d /p' %s    # one message, as read\n"+
-		"grep -h '\"seq\":%d,' *.jsonl                       # one message in full, a line per call\n"+
+		"grep -n 'words to find' *.md | cut -c1-300                  # the dialogue and the summaries\n"+
+		"grep -rnIs 'words to find' . ../tool-output | cut -c1-300   # tool inputs and outputs too\n"+
+		"sed -n '/^## seq %d /,/^## seq %d /p' %s         # one message, as read\n"+
+		"grep -h '\"seq\":%d,' *.jsonl                               # one message in full, a line per call\n"+
 		"```\n", seq, seq+1, part, seq)
 }
 

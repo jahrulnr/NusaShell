@@ -70,7 +70,10 @@ func TestHistoryFolderStaysInItsRoom(t *testing.T) {
 		t.Fatalf("kept = %q", got)
 	}
 	// A fork's calls still name the room they were copied from.
-	for _, path := range []string{"", outside, filepath.Join(root, "c2", toolOutputDir, "nusashell-exec-1.log"), spill + "-gone"} {
+	if got := dir.Kept(filepath.Join(root, "c2", toolOutputDir, "nusashell-exec-1.log")); got != "../tool-output/nusashell-exec-1.log" {
+		t.Fatalf("a fork's own copy was not found: %q", got)
+	}
+	for _, path := range []string{"", ".", "..", "/", outside, spill + "-gone"} {
 		if got := dir.Kept(path); got != "" {
 			t.Fatalf("Kept(%q) = %q, want none", path, got)
 		}

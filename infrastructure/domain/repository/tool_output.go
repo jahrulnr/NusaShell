@@ -41,8 +41,10 @@ type RoomHistory interface {
 	// one, never half of it.
 	Write(name string, data []byte) error
 	Remove(name string) error
-	// Kept answers how a file the conversation already stores beside its
-	// history is reached from the folder; "" when path is no such file.
+	// Kept answers how a tool output the conversation already stores whole is
+	// reached from the folder, by the name path ends in — a fork's calls still
+	// name the conversation they were copied from, and the file came along.
+	// "" when there is none.
 	Kept(path string) string
 }
 

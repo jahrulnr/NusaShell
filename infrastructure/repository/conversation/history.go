@@ -120,13 +120,11 @@ func (h roomHistory) Remove(name string) error {
 }
 
 func (h roomHistory) Kept(path string) string {
-	if filepath.Dir(path) != filepath.Join(h.room, toolOutputDir) {
+	name := filepath.Base(path)
+	if info, err := os.Lstat(filepath.Join(h.room, toolOutputDir, name)); err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	return "../" + toolOutputDir + "/" + filepath.Base(path)
+	return "../" + toolOutputDir + "/" + name
 }
 
 // dropHistory removes a room's history folder because the messages it was

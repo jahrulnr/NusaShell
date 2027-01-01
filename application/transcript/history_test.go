@@ -104,7 +104,8 @@ func TestHistoryFollowsOneSeqAcrossItsFiles(t *testing.T) {
 	reply.SetAuthor(valueobject.Author{AgentID: "devin", ModelID: "swe"})
 	call(t, &reply, "t1", "exec", `{"command":"a && b"}`, "short", "")
 	call(t, &reply, "t2", "mcp__x/../y__run", `{"q":"`+strings.Repeat("i", 3000)+`"}`, strings.Repeat("line of output\n", 20000)+"NEEDLE-AT-THE-END\n", "")
-	call(t, &reply, "t3", "exec", `{"command":"big"}`, strings.Repeat("x", 5000), entity.SpillRef(spill, 0))
+	// exec stores the two ends of a long output and names its own copy there.
+	call(t, &reply, "t3", "exec", `{"command":"big"}`, strings.Repeat("x", 5000)+"\n[... 9 bytes omitted — "+entity.SpillRef(spill, 0)+" ...]\n", "")
 	reply.SetParts(append(reply.Parts(),
 		entity.MessagePart{Kind: entity.MessagePartReasoning, Text: "PRIVATE-REASONING"},
 		entity.MessagePart{Kind: entity.MessagePartSteer, Text: "check the cache\ntoo"},
@@ -118,7 +119,7 @@ func TestHistoryFollowsOneSeqAcrossItsFiles(t *testing.T) {
 		"- the user, while this reply was written: check the cache too",
 		`- asked the user: Which port? → accept {"answer":"8080"}`,
 		"- call 1, exec: Ran a && b\n",
-		"→ files/1-2-mcp__x----y__run.txt (", "→ ../tool-output/nusashell-exec-1.log (5 KB)",
+		"→ files/1-2-mcp__x----y__run.txt\n", "→ ../tool-output/nusashell-exec-1.log\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the dialogue lacks %q:\n%s", want, text)
