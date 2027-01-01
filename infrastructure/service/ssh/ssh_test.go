@@ -354,6 +354,283 @@ func TestOneConnectionPerTarget(t *testing.T) {
 	}
 }
 
+// A host that stays up but stops answering must still let a canceled
+// Start return: before the pid is known there is nothing to kill, so the
+// caller is the only thing left to free. Each case bounds itself; the
+// pool's Close on cleanup unblocks whatever is still waiting.
+func TestCanceledStartAgainstSilentHost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hold func(*sshtest.Server)
+		// bound is how long Start may take to answer a canceled call.
+		bound time.Duration
+	}{
+		{"channel open unanswered", func(s *sshtest.Server) { s.HoldOpen.Store(true) }, 10 * time.Second},
+		{"exec unanswered", func(s *sshtest.Server) { s.HoldExec.Store(true) }, 10 * time.Second},
+		{"exec answered, pid never reported", func(s *sshtest.Server) { s.HoldRun.Store(true) }, 10 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, conn, _ := connect(t)
+			tc.hold(s)
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				_, err := conn.Start(ctx, ssh.Command{Script: "sleep 60"})
+				done <- err
+			}()
+			time.Sleep(100 * time.Millisecond)
+			start := time.Now()
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Start = %v after %s", err, time.Since(start))
+				}
+				t.Logf("canceled Start returned %v after %s", err, time.Since(start))
+			case <-time.After(tc.bound):
+				t.Fatalf("canceled Start still waiting after %s", tc.bound)
+			}
+		})
+	}
+}
+
+// A stop on a lost connection cannot claim the remote process ended:
+// the exit the transport reported is not proof it is gone.
+func TestStopOnLostConnectionIsUnconfirmed(t *testing.T) {
+	s, _, conn, _ := connect(t)
+	pidFile := filepath.Join(s.Home, "pid")
+	p, err := conn.Start(t.Context(), ssh.Command{Script: "echo $$ > pid; exec sleep 300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := remotePID(t, pidFile)
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+	s.Drop()
+	if exit := p.Wait(); !errors.Is(exit.Err, ssh.ErrConnectionLost) {
+		t.Fatalf("exit = %+v", exit)
+	}
+	if err := p.Stop(); err == nil {
+		t.Fatal("Stop claimed a confirmed stop on a lost connection")
+	}
+}
+
+// A kill whose fallback channel-open is never answered is bounded by the
+// signal timeout: the transport closes, and Stop reports it could not
+// confirm the remote end instead of hanging or claiming success.
+func TestStopBoundedWhenKillOpenHeld(t *testing.T) {
+	s, _, conn, _ := connect(t)
+	pidFile := filepath.Join(s.Home, "pid")
+	p, err := conn.Start(t.Context(), ssh.Command{Script: "echo $$ > pid; exec sleep 300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := remotePID(t, pidFile)
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+	s.BlockKill.Store(true)
+	s.HoldOpen.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- p.Stop() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Stop claimed success against a kill that never landed")
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("Stop did not return while the kill channel-open was held")
+	}
+}
+
+// A Kill the host refuses records the uncertainty, not a clean "killed"
+// exit — and a Stop asked afterwards still cannot claim success.
+func TestStopAfterFailedKillIsUnconfirmed(t *testing.T) {
+	s, _, conn, _ := connect(t)
+	pidFile := filepath.Join(s.Home, "pid")
+	p, err := conn.Start(t.Context(), ssh.Command{Script: "echo $$ > pid; exec sleep 300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := remotePID(t, pidFile)
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+	s.BlockKill.Store(true)
+	p.Kill()
+	if exit := p.Wait(); !errors.Is(exit.Err, ssh.ErrStopUnconfirmed) {
+		t.Fatalf("exit = %+v, want ErrStopUnconfirmed", exit)
+	}
+	if err := p.Stop(); err == nil {
+		t.Fatal("Stop claimed success after the kill could not be confirmed")
+	}
+	// The transport is still up and the remote process still runs.
+	if out, _ := run(t, conn, ssh.Command{Script: "echo fine"}); out != "fine\n" {
+		t.Fatalf("the connection did not survive the failed kill: %q", out)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatal("the fixture no longer models a process the kill missed")
+	}
+}
+
+// An Output on an already-canceled context opens nothing and leaves the
+// healthy connection usable.
+func TestCanceledOutputLeavesConnection(t *testing.T) {
+	_, _, conn, _ := connect(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := conn.Output(ctx, "echo hi", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Output = %v", err)
+	}
+	if out, _ := run(t, conn, ssh.Command{Script: "echo fine"}); out != "fine\n" {
+		t.Fatalf("the connection did not survive a canceled Output: %q", out)
+	}
+}
+
+// A frozen host answers the channel open but nothing after: the exec
+// request and the close that follows are never seen, and only the
+// transport closing frees the caller — on Output and on Start alike.
+func TestFrozenHostFreesOutputAndStart(t *testing.T) {
+	t.Run("output", func(t *testing.T) {
+		s, _, conn, _ := connect(t)
+		s.Freeze.Store(true)
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		if _, err := conn.Output(ctx, "echo hi", nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Output = %v", err)
+		}
+		if took := time.Since(start); took > 15*time.Second {
+			t.Fatalf("Output took %s against a frozen host", took)
+		}
+	})
+	t.Run("start cancel", func(t *testing.T) {
+		s, _, conn, _ := connect(t)
+		s.Freeze.Store(true)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := conn.Start(ctx, ssh.Command{Script: "sleep 60"})
+			done <- err
+		}()
+		time.Sleep(100 * time.Millisecond)
+		start := time.Now()
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, ssh.ErrStopUnconfirmed) {
+				t.Fatalf("Start = %v, want canceled and unconfirmed", err)
+			}
+			if took := time.Since(start); took > 20*time.Second {
+				t.Fatalf("Start took %s against a frozen host", took)
+			}
+		case <-time.After(25 * time.Second):
+			t.Fatal("Start did not return against a frozen host")
+		}
+	})
+}
+
+// A cancel that lands while the pid marker is still held, then finds
+// the marker and a kill the host refuses, answers with both the cancel
+// and the unconfirmed stop — not a bare context error.
+func TestCancelRacingPidWithRefusedKillIsUnconfirmed(t *testing.T) {
+	s, _, conn, _ := connect(t)
+	s.BlockKill.Store(true)
+	s.Lag = 2 * time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pidFile := filepath.Join(s.Home, "pid")
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Start(ctx, ssh.Command{Script: "echo $$ > pid; exec sleep 300"})
+		done <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, ssh.ErrStopUnconfirmed) {
+			t.Fatalf("Start = %v, want canceled and unconfirmed", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Start did not return")
+	}
+	pid := remotePID(t, pidFile)
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+}
+
+// A connection lost after the exec was dispatched is unconfirmed even
+// without a caller cancel: the error carries both accounts.
+func TestLostConnectionAfterExecIsUnconfirmed(t *testing.T) {
+	s, _, conn, _ := connect(t)
+	s.Lag = 15 * time.Second
+	pidFile := filepath.Join(s.Home, "pid")
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Start(t.Context(), ssh.Command{Script: "echo $$ > pid; exec sleep 300"})
+		done <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	pid := remotePID(t, pidFile)
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+	s.Drop()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ssh.ErrConnectionLost) || !errors.Is(err, ssh.ErrStopUnconfirmed) {
+			t.Fatalf("Start = %v, want lost and unconfirmed", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Start did not return after the connection dropped")
+	}
+}
+
+// A confirmed exit keeps the quiet-window drain: output a leftover
+// child keeps streaming after the exit still arrives whole however
+// long the stream runs — only silence, not elapsed time, ends it.
+func TestDrainWaitsForConfirmedStream(t *testing.T) {
+	_, _, conn, _ := connect(t)
+	start := time.Now()
+	out, exit := run(t, conn, ssh.Command{Script: "(for i in 1 2 3 4 5 6 7 8 9 10; do echo tick$i; sleep 0.5; done) & exit 0"})
+	if exit.Code != 0 || !strings.Contains(out, "tick10") {
+		t.Fatalf("exit = %+v, output = %q", exit, out)
+	}
+	if took := time.Since(start); took < 4*time.Second {
+		t.Fatalf("drain returned after %s with the stream unfinished", took)
+	}
+}
+
+// remotePID waits for a fixture command to write its pid file.
+func remotePID(t *testing.T, pidFile string) int {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		raw, _ := os.ReadFile(pidFile)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 1 {
+			return pid
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the command never wrote its pid")
+		}
+	}
+}
+
+// A stop against a host that neither takes the signal request nor ever
+// finishes the fallback kill command is bounded by the dial timeout, not
+// by the host.
+func TestKillAgainstHostThatNeverFinishes(t *testing.T) {
+	s, _, conn, _ := connect(t)
+	pidFile := filepath.Join(s.Home, "pid")
+	p, err := conn.Start(t.Context(), ssh.Command{Script: "echo $$ > pid; exec sleep 60"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := remotePID(t, pidFile)
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+	s.BlockKill.Store(true)
+	s.HoldExec.Store(true)
+	done := make(chan struct{})
+	go func() { p.Kill(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(40 * time.Second):
+		t.Fatal("Kill did not return against a host that never finishes the kill command")
+	}
+}
+
 func TestCanceledStart(t *testing.T) {
 	_, _, conn, _ := connect(t)
 	ctx, cancel := context.WithCancel(t.Context())

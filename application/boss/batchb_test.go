@@ -2,9 +2,11 @@ package appboss
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -173,6 +175,73 @@ func TestDismissDeliveryDropsOneRecord(t *testing.T) {
 	if err := r.app.DismissDelivery(context.Background(), d.ID); apperror.As(err).StatusCode() != 404 {
 		t.Fatalf("second dismiss = %v, want 404", err)
 	}
+}
+
+// The wire shape of the status is what the web reads: a delivery carries its
+// id as "id" — the field the dismiss chip sends back — and no view field
+// leaks its Go name as a capitalised key.
+func TestStatusDeliveriesCarryIDOnTheWire(t *testing.T) {
+	r := newRig(t, link(t))
+	if _, err := r.app.NotifyOwner(context.Background(), r.app.ConversationID(), "hello", false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(r.app.Status())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Deliveries []map[string]any `json:"deliveries"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Deliveries) != 1 {
+		t.Fatalf("deliveries on the wire = %s, want one record", raw)
+	}
+	rec := wire.Deliveries[0]
+	id, _ := rec["id"].(string)
+	if id == "" {
+		t.Fatalf("delivery on the wire has no \"id\": %s", raw)
+	}
+	if _, leaked := rec["ID"]; leaked {
+		t.Fatalf("delivery carries the Go field name as a key: %s", raw)
+	}
+	if err := r.app.DismissDelivery(context.Background(), id); err != nil {
+		t.Fatalf("dismiss the id the wire carried (%q): %v", id, err)
+	}
+	if got := r.app.Status().Deliveries; len(got) != 0 {
+		t.Fatalf("deliveries after dismiss = %+v", got)
+	}
+	var tree any
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		t.Fatal(err)
+	}
+	if key := capitalisedKey(tree); key != "" {
+		t.Fatalf("status payload carries a Go field name as a key: %q", key)
+	}
+}
+
+// capitalisedKey reports the first object key in a JSON tree that starts with
+// an upper-case letter — a view field that lost its json tag.
+func capitalisedKey(v any) string {
+	switch node := v.(type) {
+	case map[string]any:
+		for key, child := range node {
+			if key != "" && unicode.IsUpper(rune(key[0])) {
+				return key
+			}
+			if found := capitalisedKey(child); found != "" {
+				return found
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if found := capitalisedKey(child); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
 }
 
 func TestNotifyOwnerInputLimit(t *testing.T) {

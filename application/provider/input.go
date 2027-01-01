@@ -121,13 +121,22 @@ type ModelInput struct {
 // the send path can't use — undecodable file or unresolvable ref — so the
 // management view can surface it instead of hiding it.
 type ProviderInfo struct {
-	ID       string
-	Name     string
-	Style    enum.Style
-	Endpoint string
-	KeyRef   string // "env:NAME" | "secret:<key>" | ""
-	KeySet   bool   // a credential is stored in any form — ref or literal
-	Broken   bool   // record can't decode, or its key ref won't resolve
+	ID   string
+	Name string
+	// ServiceLabel is the server's classification of the endpoint's known
+	// service — "ChatGPT plan", "OpenAI API", or "" — so a surface can tell
+	// same-named providers apart. Read-only, derived from the endpoint.
+	ServiceLabel string
+	// Service is the same classification as the closed enum — the billing
+	// service a call dispatched through this provider captures — so a
+	// stored preference can tell a ChatGPT-plan route from an OpenAI-API
+	// one after the endpoint is edited. unknown for a broken record.
+	Service enum.ProviderService
+	Style        enum.Style
+	Endpoint     string
+	KeyRef       string // "env:NAME" | "secret:<key>" | ""
+	KeySet       bool   // a credential is stored in any form — ref or literal
+	Broken       bool   // record can't decode, or its key ref won't resolve
 	// Unreadable marks only the undecodable-record half of Broken — the
 	// management edits refuse on it, while a record whose key ref merely
 	// fails to resolve in the caller's own environment stays editable.
@@ -477,6 +486,7 @@ func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 		Credential:  snap.Credential,
 		KeyResolved: snap.KeyResolved,
 		Unreadable:  snap.Provider == nil,
+		Service:     enum.ServiceUnknown,
 	}
 	if snap.Provider != nil {
 		if _, ok := app.deviceAuthorizer(snap.Provider); ok {
@@ -496,6 +506,8 @@ func (app *ProviderApp) toInfo(snap drepo.ProviderSnapshot) ProviderInfo {
 	}
 	prov := snap.Provider
 	info.Name = prov.Name()
+	info.ServiceLabel = prov.ServiceLabel()
+	info.Service = prov.ServiceKind()
 	info.Style = prov.Style()
 	info.Endpoint = prov.Endpoint()
 	info.Stream = prov.StreamMode()

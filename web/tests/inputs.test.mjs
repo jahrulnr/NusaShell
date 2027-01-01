@@ -466,3 +466,148 @@ test('a read answered after the queue drained does not bring the retired row bac
     host.remove();
   }
 });
+
+// ---------- the drained turn's recent ----------
+//
+// A queued send runs later as a server-initiated turn: no requestId, no
+// watcher needed. Its terminal conversation.activity names the durable
+// input and the dispatched binding, which is how this tab records the
+// recent after the owner left the room. Only inputs this tab queued
+// match — another tab's, a channel's, an agent's never do.
+
+const recentKeys = () => state.prefs['models.recent.bindings'] || [];
+const activity = (conversationId, turnId, payload) =>
+  ws.serve({ type: 'conversation.activity', conversationId, turnId, payload });
+const BIND_A = { runtime: 'harness', providerId: 'p1', modelId: 'm1', service: 'openai_api' };
+const BIND_B = { runtime: 'harness', providerId: 'p2', modelId: 'm2', service: 'chatgpt_plan' };
+const keyOf = (b) => JSON.stringify([b.runtime, b.providerId || b.agentId, b.modelId, b.service]);
+
+test('a queued send records its recent from the drained turn — after leaving the room', async () => {
+  const { r } = await openBusyThread();
+  calls.length = 0;
+  r.draft = '';
+  assert.equal(chat.submit(r, 'queued words'), true);
+  await sleep(30);
+  const inputId = inputCalls()[0].body.inputId;
+  assert.ok(inputId, 'the post carried the client-minted id');
+  state.prefs = { ...state.prefs, 'models.recent.bindings': [] };
+
+  // The owner navigates away and the room is gone before the drain runs.
+  chat.navigate('#/');
+  delete state.rooms.c_1;
+  activity('c_1', 't_main', { state: 'completed', kind: 'send', inputId, binding: BIND_A });
+  await sleep(20);
+  assert.deepEqual(recentKeys(), [keyOf(BIND_A)], 'the terminal activity recorded the actual route');
+});
+
+test('a turn.send deferred to the queue records its recent the same way', async () => {
+  serveThread('c_1', { messages: [{ id: 'm1', role: 'user', content: 'first' }] });
+  const home = chat.freshRoom();
+  home.sel = { runtime: 'harness', providerId: 'p', modelId: 'm' };
+  home.draft = '';
+  state.prefs = { ...state.prefs, 'models.recent.bindings': [] };
+  assert.equal(chat.submit(home, 'deferred words'), true);
+  const cmd = sentTurns().at(-1);
+  opened(cmd, 'c_1', 't9');
+  await sleep(10);
+  ws.serve({
+    type: 'turn.queued', requestId: cmd.requestId, conversationId: 'c_1', turnId: 't9', seq: 1,
+    payload: { queued: true, inputId: 'in_srv', userMessagePersisted: false, resyncRequired: true },
+  });
+  await sleep(20);
+  assert.deepEqual(recentKeys(), [], 'the queue acceptance itself records nothing');
+
+  // The drain runs it as its own turn; the room was never opened here.
+  activity('c_1', 't_dq', { state: 'completed', kind: 'send', inputId: 'in_srv', binding: BIND_B });
+  await sleep(20);
+  assert.deepEqual(recentKeys(), [keyOf(BIND_B)]);
+});
+
+test('foreign inputs, opened edges, and binding-less terminals record nothing', async () => {
+  const { r } = await openBusyThread();
+  calls.length = 0;
+  r.draft = '';
+  assert.equal(chat.submit(r, 'queued words'), true);
+  await sleep(30);
+  const inputId = inputCalls()[0].body.inputId;
+  state.prefs = { ...state.prefs, 'models.recent.bindings': [] };
+
+  // Another tab's (or a channel's) input id never matches this tab's set.
+  activity('c_1', 't_x', { state: 'completed', kind: 'send', inputId: 'in_foreign', binding: BIND_A });
+  // The opened edge names no input and no binding.
+  activity('c_1', 't_x', { state: 'opened', kind: 'send' });
+  // A failed terminal for our input without a binding — the turn died
+  // before dispatch — retires the id and records nothing.
+  activity('c_1', 't_x', { state: 'failed', kind: 'send', inputId });
+  await sleep(20);
+  assert.deepEqual(recentKeys(), []);
+
+  // A second queued input whose terminal completes with no binding —
+  // same answer: the id retires, the recents stay empty.
+  assert.equal(chat.submit(r, 'again'), true);
+  await sleep(30);
+  const inputId2 = inputCalls().at(-1).body.inputId;
+  activity('c_1', 't_y', { state: 'completed', kind: 'send', inputId: inputId2 });
+  await sleep(20);
+  assert.deepEqual(recentKeys(), []);
+});
+
+test('a refused queue post leaves an id that can never record', async () => {
+  await openBusyThread({
+    'POST /api/conversations/c_1/inputs': [429, { code: 'queue_full', detail: 'queue full' }],
+  });
+  const r = state.rooms.c_1;
+  calls.length = 0;
+  r.draft = '';
+  assert.equal(chat.submit(r, 'do not lose me'), true);
+  await sleep(40);
+  const inputId = inputCalls()[0].body.inputId;
+  assert.ok(inputId);
+  state.prefs = { ...state.prefs, 'models.recent.bindings': [] };
+  // Even if a terminal activity somehow named the refused id, this tab
+  // untracked it when the POST was refused.
+  activity('c_1', 't_z', { state: 'completed', kind: 'send', inputId, binding: BIND_A });
+  await sleep(20);
+  assert.deepEqual(recentKeys(), []);
+});
+
+test('terminal and activity mirrors record once — replay cannot reorder recents', async () => {
+  serveThread('c_1', { messages: [{ id: 'm1', role: 'user', content: 'first' }] });
+  chat.navigate('#/c/c_1');
+  await sleep(40);
+  const r = state.rooms.c_1;
+  state.prefs = { ...state.prefs, 'models.recent.bindings': [] };
+  // Two explicit queue posts: the ids the drain's turns will name.
+  assert.equal(chat.submit(r, 'first queued', [], [], '', true), true);
+  await sleep(20);
+  const in1 = inputCalls().at(-1).body.inputId;
+  assert.equal(chat.submit(r, 'second queued', [], [], '', true), true);
+  await sleep(20);
+  const in2 = inputCalls().at(-1).body.inputId;
+
+  const term = (turnId, binding) =>
+    ws.serve({ type: 'turn.completed', requestId: '', conversationId: 'c_1', turnId, seq: 1,
+      payload: { userMessagePersisted: true, binding } });
+
+  // Turn 1: the activity mirror lands before the journaled terminal.
+  activity('c_1', 'td1', { state: 'opened', kind: 'send' });
+  await sleep(10);
+  activity('c_1', 'td1', { state: 'completed', kind: 'send', inputId: in1, binding: BIND_A });
+  term('td1', BIND_A);
+  await sleep(20);
+  assert.deepEqual(recentKeys(), [keyOf(BIND_A)]);
+
+  // Turn 2: the journaled terminal lands first, the mirror after.
+  activity('c_1', 'td2', { state: 'opened', kind: 'send' });
+  await sleep(10);
+  term('td2', BIND_B);
+  activity('c_1', 'td2', { state: 'completed', kind: 'send', inputId: in2, binding: BIND_B });
+  await sleep(20);
+  assert.deepEqual(recentKeys(), [keyOf(BIND_B), keyOf(BIND_A)]);
+
+  // A replayed pair for the older turn cannot move it ahead of the newer.
+  activity('c_1', 'td1', { state: 'completed', kind: 'send', inputId: in1, binding: BIND_A });
+  term('td1', BIND_A);
+  await sleep(20);
+  assert.deepEqual(recentKeys(), [keyOf(BIND_B), keyOf(BIND_A)]);
+});

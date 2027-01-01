@@ -117,3 +117,69 @@ test('R11 the input array and its rows are unchanged', () => {
   rankModels(rows, '', { pins: ['a'] });
   assert.deepEqual(rows, before);
 });
+
+// --- binding-key membership: pins/recents rank by the stored
+// [runtime, runtimeId, model, service] key, so the same model id on two
+// providers, an agent, or the other OpenAI service ranks by route, never
+// by bare id. ---
+
+const bindKey = (runtime, rid, model, service) =>
+  JSON.stringify([runtime, rid, model, service ?? (runtime === 'agent' ? 'unknown' : 'other')]);
+const brow = (id, name, kind, rid, extra = {}) => ({
+  id, name, kind, providerName: rid,
+  service: kind === 'agent' ? 'unknown' : 'other',
+  ...(kind === 'agent' ? { agentId: rid, providerId: 'agent:' + rid } : { providerId: rid, agentId: '' }),
+  ...extra,
+});
+
+test('R12 pinKeys/recentKeys rank the matching route only', () => {
+  const rows = [
+    brow('shared', 'Shared Model', 'provider', 'p1'),
+    brow('shared', 'Shared Model', 'provider', 'p2'),
+    brow('shared', 'Shared Model', 'agent', 'a1'),
+  ];
+  const out = rankModels(rows, 'shared', {
+    pinKeys: [bindKey('harness', 'p2', 'shared')],
+    recentKeys: [bindKey('agent', 'a1', 'shared')],
+  });
+  assert.deepEqual(out.map((m) => m.providerId), ['p2', 'agent:a1', 'p1']);
+});
+
+test('R13 a stored variant member id ranks its own provider\'s group', () => {
+  const group = brow('m-high', 'Mod', 'provider', 'p1', {
+    variantGroup: true,
+    variantMembers: [{ id: 'm-high', values: {} }, { id: 'm-low', values: {} }],
+  });
+  const other = brow('m-low', 'Mod', 'provider', 'p2');
+  const out = rankModels([other, group], 'mod', { recentKeys: [bindKey('harness', 'p1', 'm-low')] });
+  assert.deepEqual(out, [group, other], 'the member key did not land on p1\'s group');
+});
+
+test('R14 malformed and unmatched keys change nothing', () => {
+  const rows = [mdl('a', 'Match One'), mdl('b', 'Match Two')];
+  const out = rankModels(rows, 'match', {
+    pinKeys: ['alpha', '["studio","p","m"]', '["harness","p"]', bindKey('harness', 'p', 'ghost')],
+    recentKeys: [null, bindKey('agent', 'a', 'b')],
+  });
+  assert.deepEqual(ids(out), ['a', 'b'], 'a non-binding key reordered the rows');
+});
+
+test('R15 bare pins and binding keys compose — either marks the row', () => {
+  const rows = [
+    mdl('bare', 'Match Bare', 'p1', 'One'),
+    brow('k', 'Match Keyed', 'provider', 'p2'),
+    mdl('plain', 'Match Plain', 'p3', 'Three'),
+  ];
+  const out = rankModels(rows, 'match', { pins: ['bare'], pinKeys: [bindKey('harness', 'p2', 'k')] });
+  assert.deepEqual(ids(out), ['bare', 'k', 'plain']);
+});
+
+test('R16 the same route under two services ranks by service, not bare id', () => {
+  const rows = [
+    brow('shared', 'Shared Model', 'provider', 'p1', { service: 'openai_api' }),
+    brow('shared', 'Shared Model', 'provider', 'p1', { service: 'chatgpt_plan' }),
+  ];
+  const out = rankModels(rows, 'shared', { recentKeys: [bindKey('harness', 'p1', 'shared', 'chatgpt_plan')] });
+  assert.deepEqual(out.map((m) => m.service), ['chatgpt_plan', 'openai_api'],
+    'the plan-service recent did not rank only its own service row');
+});

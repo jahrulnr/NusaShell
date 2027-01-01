@@ -305,6 +305,14 @@ func filter(c *gin.Context, withStatus bool) (drepo.ModelCallFilter, bool) {
 		}
 		f.Purpose = p
 	}
+	if raw := c.Query("service"); raw != "" {
+		s, valid := enum.ParseProviderService(raw)
+		if !valid {
+			transport.RespondError(c, apperror.New(400, "service must be unknown, openai_api, chatgpt_plan or other", nil))
+			return f, false
+		}
+		f.Service = s
+	}
 	switch status := c.Query("status"); {
 	case !withStatus || status == "":
 	case status == "ok":
@@ -389,6 +397,7 @@ func usageJSON(view apptelemetry.UsageView) map[string]any {
 			"runtime":   string(s.Runtime),
 			"runtimeId": s.RuntimeID,
 			"model":     s.Model,
+			"service":   s.Service.String(),
 		}, s.UsageTotals))
 	}
 	models := make([]map[string]any, 0, len(view.Models))
@@ -397,6 +406,7 @@ func usageJSON(view apptelemetry.UsageView) map[string]any {
 			"runtime":   string(m.Runtime),
 			"runtimeId": m.RuntimeID,
 			"model":     m.Model,
+			"service":   m.Service.String(),
 		}, m.UsageTotals))
 	}
 	purposes := make([]map[string]any, 0, len(view.Purposes))
@@ -470,6 +480,7 @@ func modelsPageJSON(view apptelemetry.ModelsPageView) map[string]any {
 			"runtime":   string(m.Runtime),
 			"runtimeId": m.RuntimeID,
 			"model":     m.Model,
+			"service":   m.Service.String(),
 		}, m.UsageTotals))
 	}
 	return map[string]any{
@@ -495,6 +506,7 @@ func callJSON(c apptelemetry.CallView) map[string]any {
 		"runtime":         string(m.Runtime),
 		"runtimeId":       m.RuntimeID,
 		"model":           m.Model,
+		"service":         m.Service.String(),
 		"purpose":         string(m.Purpose),
 		"stream":          m.Stream,
 		"failed":          m.Failed,

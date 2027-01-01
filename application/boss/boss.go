@@ -175,7 +175,7 @@ const (
 // Delivery is what the web shows of one report's trip to one chat; the
 // stored record also holds the chat and the text.
 type Delivery struct {
-	ID        string
+	ID        string    `json:"id"`
 	MessageID string    `json:"messageId"`
 	Chat      string    `json:"chat"`
 	Channel   string    `json:"channel"`

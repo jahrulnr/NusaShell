@@ -305,6 +305,70 @@ export function modelRowId(id) {
   return parseCompositeModelId(id).base;
 }
 
+// BINDING_SERVICES is the closed set a stored binding key's service
+// element may name — the server's ProviderService enum, which the
+// terminal frame and the provider DTO both carry. A key naming anything
+// else — including the 3-element form the unreleased slice wrote — is
+// not a binding key and is ignored, never reinterpreted.
+const BINDING_SERVICES = new Set(['unknown', 'openai_api', 'chatgpt_plan', 'other']);
+
+// parseBindingKey reads one stored preference key — the JSON quadruple
+// [runtime, runtimeId, model, service] a recent or pin records — back
+// into its parts, or null when the value is not exactly that shape.
+// runtime is 'harness' or 'agent'; runtimeId is the providerId or
+// agentId; model is already a modelRowId; service is the billing service
+// the route's endpoint belonged to at dispatch, so a provider edited
+// from ChatGPT plan to OpenAI API stops resolving the stored Plan key
+// instead of silently inheriting the API route — and resolves again
+// when the endpoint comes back. An agent has no endpoint to classify,
+// so its key always carries 'unknown'; any other service on an agent
+// key is not a binding key.
+export function parseBindingKey(key) {
+  if (typeof key !== 'string') return null;
+  let v;
+  try { v = JSON.parse(key); } catch { return null; }
+  if (!Array.isArray(v) || v.length !== 4) return null;
+  const [runtime, runtimeId, model, service] = v;
+  if ((runtime !== 'harness' && runtime !== 'agent')
+    || typeof runtimeId !== 'string' || !runtimeId
+    || typeof model !== 'string' || !model
+    || !BINDING_SERVICES.has(service)
+    || (runtime === 'agent' && service !== 'unknown')) return null;
+  return v;
+}
+
+// catalogRowBinding answers the picker-identity binding one catalog row
+// carries — the same quadruple a stored preference key and a terminal
+// frame's binding name: runtime 'agent' for agent rows and 'harness' for
+// provider rows (a studio room's provider rows are harness too), the
+// agentId or providerId, every modelRowId the row answers to — its own
+// id plus each variant member's, so a stored member id resolves to its
+// own provider's group rather than to a same-named row elsewhere — and
+// the billing service. Provider rows take the service the server put on
+// the provider; agent rows and a row whose service never arrived read
+// 'unknown', matching the terminal contract. Bare/unknown agent answers
+// are not models and answer null, as does a row that is not a catalog
+// model at all.
+export function catalogRowBinding(row) {
+  const r = row || {};
+  if (r.__bare || r.__unknown) return null;
+  const runtime = r.kind === 'agent' ? 'agent' : r.kind === 'provider' ? 'harness' : '';
+  if (!runtime) return null;
+  const runtimeId = runtime === 'agent' ? (r.agentId || '') : (r.providerId || '');
+  if (!runtimeId) return null;
+  const models = new Set();
+  const own = modelRowId(r.id);
+  if (own) models.add(own);
+  if (r.variantGroup) {
+    for (const m of r.variantMembers || []) {
+      const mid = modelRowId(m && m.id);
+      if (mid) models.add(mid);
+    }
+  }
+  const service = runtime === 'agent' ? 'unknown' : (r.service || 'unknown');
+  return { runtime, runtimeId, service, models };
+}
+
 // rankModels filters a flat catalog to the rows matching query and orders
 // them for the picker. Every whitespace-separated token of the normalized
 // query must match (AND). A row's tier is the first that applies:
@@ -318,8 +382,16 @@ export function modelRowId(id) {
 // providerId before matching; an empty query returns the scoped rows in
 // input order with no reordering. The input array and its rows are never
 // mutated.
+//
+// Preference membership comes in two shapes: opts.pins/opts.recents are
+// bare model ids matched on m.id — the generic form callers without a
+// catalog binding use — while opts.pinKeys/opts.recentKeys are stored
+// preference keys (parseBindingKey quadruples) matched on the row's whole
+// binding, so the same model on two providers, an agent, or the other
+// billing service ranks by the route it was pinned or sent through,
+// never by bare id alone.
 export function rankModels(models, query, opts) {
-  const { scope = '', pins = [], recents = [] } = opts || {};
+  const { scope = '', pins = [], recents = [], pinKeys = [], recentKeys = [] } = opts || {};
   const list = (models || []).filter((m) => !scope || m.providerId === scope);
   const q = normalizeSearchText(query);
   const tokens = q ? q.split(' ') : [];
@@ -327,6 +399,22 @@ export function rankModels(models, query, opts) {
 
   const pinSet = new Set(pins || []);
   const recentSet = new Set(recents || []);
+  const pinTriples = (pinKeys || []).map(parseBindingKey).filter(Boolean);
+  const recentTriples = (recentKeys || []).map(parseBindingKey).filter(Boolean);
+  // A row's binding is computed at most once per call, and only while a
+  // key list exists to match against.
+  const bindCache = new Map();
+  const bindingHit = (keys, m) => {
+    if (!keys.length) return false;
+    let b = bindCache.get(m);
+    if (b === undefined) {
+      b = catalogRowBinding(m);
+      bindCache.set(m, b);
+    }
+    if (!b) return false;
+    return keys.some(([runtime, runtimeId, model, service]) =>
+      runtime === b.runtime && runtimeId === b.runtimeId && service === b.service && b.models.has(model));
+  };
   const hits = [];
   for (const m of list) {
     const nameN = normalizeSearchText(m.name);
@@ -339,7 +427,9 @@ export function rankModels(models, query, opts) {
     else if (tokens.every((t) => nameHay.includes(t))) tier = 2;
     else if (tokens.every((t) => provHay.includes(t))) tier = 3;
     if (tier < 0) continue;
-    hits.push({ m, tier, cls: pinSet.has(m.id) ? 0 : recentSet.has(m.id) ? 1 : 2 });
+    const cls = pinSet.has(m.id) || bindingHit(pinTriples, m) ? 0
+      : recentSet.has(m.id) || bindingHit(recentTriples, m) ? 1 : 2;
+    hits.push({ m, tier, cls });
   }
   hits.sort((a, b) => a.tier - b.tier || a.cls - b.cls);
   return hits.map((h) => h.m);

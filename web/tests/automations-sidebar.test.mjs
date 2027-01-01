@@ -322,3 +322,62 @@ test('an unannounced new automation room makes Load more read the held range aga
   // The held range plus one page: the 30 held rows and the page above them.
   assert.deepEqual(ids, rows.slice(0, 60).map((x) => x.id), 'the held range was not read back in the server order');
 });
+
+// The two smart sections share one gap-px stack: 1rem above whichever shows
+// first, 1px between them like project rows — measured after expanded content.
+test('Channels and Automations sit one pixel apart like project rows, collapsed or expanded', async () => {
+  const linked = room('c_linked', 'Channel room', { links: [{ channel: 'whatsapp', chatId: '1', key: 'whatsapp:1:', display: 'Ana', since: '2026-12-01T09:00:00Z' }] });
+  const auto = room('c_auto', 'Automation daily', { automationRoom: true });
+  state.channelRooms = { status: 'ready', items: [linked], error: null, total: 1 };
+  state.convs = { items: [auto, linked], total: 2, hasMore: false, status: 'ready', error: null, more: false };
+  state.automationRooms = { status: 'ready', items: [auto], error: null, total: 1, hasMore: false, more: false, windowStart: 0 };
+  const host = mount();
+  try {
+    const channelsBox = host.querySelector('[aria-controls="channel-rooms"]').parentNode;
+    const automationsBox = host.querySelector('[aria-controls="automation-rooms"]').parentNode;
+    const wrap = channelsBox.parentNode;
+    assert.ok(wrap.className.includes('gap-px'), `the sections lost their 1px stack: ${wrap.className}`);
+    assert.ok(channelsBox.className.includes('pt-4') && !channelsBox.className.includes('pb-'), `channels wrapper: ${channelsBox.className}`);
+    assert.ok(automationsBox.className.includes('pb-1') && !automationsBox.className.includes('pt-4'), `automations wrapper: ${automationsBox.className}`);
+    for (const sel of ['[aria-controls="channel-rooms"]', '[aria-controls="automation-rooms"]']) {
+      assert.ok(host.querySelector(sel).className.includes('h-8'), `${sel} lost its row height`);
+    }
+    // Collapsed: the two h-8 rows are the wrappers' only content, 1px apart.
+    const sections = () => [...wrap.childNodes].filter((n) => n.nodeType === 1);
+    assert.deepEqual(sections().slice(0, 2), [channelsBox, automationsBox], 'the sections are not adjacent in the gap stack');
+    // Expanded: the gap is still between the wrappers — after the opened list.
+    host.querySelector('[aria-controls="channel-rooms"]').click();
+    await sleep(20);
+    assert.ok(host.querySelector('#channel-rooms'), 'Channels did not expand');
+    assert.deepEqual(sections().slice(0, 2), [channelsBox, automationsBox], 'expanding Channels moved the sections');
+    assert.ok(wrap.contains(channelsBox) && wrap.contains(automationsBox), 'the gap stack broke on expand');
+    assert.equal(state.prefs.channelsOpen, true, 'opening Channels was not remembered');
+  } finally { unmount(host); }
+});
+
+test('Automations alone keeps its 1rem top space and Channels alone keeps the Projects gap', async () => {
+  const auto = room('c_auto', 'Automation daily', { automationRoom: true });
+  state.channelRooms = { status: 'ready', items: [], error: null, total: 0 };
+  state.convs = { items: [auto], total: 1, hasMore: false, status: 'ready', error: null, more: false };
+  state.automationRooms = { status: 'ready', items: [auto], error: null, total: 1, hasMore: false, more: false, windowStart: 0 };
+  let host = mount();
+  try {
+    assert.equal(host.querySelector('[aria-controls="channel-rooms"]'), null, 'Channels rendered with nothing to show');
+    const automationsBox = host.querySelector('[aria-controls="automation-rooms"]').parentNode;
+    assert.ok(automationsBox.className.includes('pt-4') && automationsBox.className.includes('pb-1'), `automations-only wrapper: ${automationsBox.className}`);
+    assert.ok(automationsBox.parentNode.className.includes('gap-px'), 'the lone section lost its stack');
+  } finally { unmount(host); }
+
+  const linked = room('c_linked', 'Channel room', { links: [{ channel: 'whatsapp', chatId: '1', key: 'whatsapp:1:', display: 'Ana', since: '2026-12-01T09:00:00Z' }] });
+  state.channelRooms = { status: 'ready', items: [linked], error: null, total: 1 };
+  state.convs = { items: [linked], total: 1, hasMore: false, status: 'ready', error: null, more: false };
+  state.automationRooms = { status: 'ready', items: [], error: null, total: 0, hasMore: false, more: false, windowStart: 0 };
+  host = mount();
+  try {
+    assert.equal(host.querySelector('[aria-controls="automation-rooms"]'), null, 'Automations rendered with nothing to show');
+    const channelsBox = host.querySelector('[aria-controls="channel-rooms"]').parentNode;
+    assert.ok(channelsBox.className.includes('pt-4'), `channels-only wrapper: ${channelsBox.className}`);
+    const projectsHead = [...host.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === 'Projects');
+    assert.ok(projectsHead?.className.includes('pt-5'), `the Projects heading lost its top gap: ${projectsHead?.className}`);
+  } finally { unmount(host); }
+});

@@ -49,17 +49,23 @@ type ModelCall struct {
 	Runtime        enum.Runtime // harness | agent
 	RuntimeID      string       // provider id or agent id
 	Model          string
-	Purpose        enum.CallPurpose
-	Stream         bool
-	Failed         bool
-	StatusCode     int
-	ErrorKind      string
-	Error          string // public apperror message, cut to 500 runes
-	FinishReason   string
-	Input          int // uncached input
-	CacheRead      int
-	CacheWrite     int
-	Output         int
+	// Service is the billing service the call's provider endpoint belonged
+	// to when the call was dispatched — openai_api, chatgpt_plan, other —
+	// so the same provider id and model never merge a ChatGPT-plan row
+	// into an OpenAI-API one after the endpoint is edited. Agent calls
+	// and rows written before the column existed read unknown.
+	Service      enum.ProviderService
+	Purpose      enum.CallPurpose
+	Stream       bool
+	Failed       bool
+	StatusCode   int
+	ErrorKind    string
+	Error        string // public apperror message, cut to 500 runes
+	FinishReason string
+	Input        int // uncached input
+	CacheRead    int
+	CacheWrite   int
+	Output       int
 	// OutputEstimated marks Output as an estimate — bytes/4 of what an ACP
 	// turn streamed — rather than a provider-reported count. Estimated
 	// output never feeds cost.
@@ -68,8 +74,14 @@ type ModelCall struct {
 	// CostEstimated marks CostUSD as estimated from a public price list,
 	// because neither the provider nor the agent reported a price.
 	CostEstimated bool
-	DurationMS    int64
-	TTFTMS        int64
+	// EstimateEligible records whether a later catalog estimate may price
+	// this call's nil cost — decided when the call was recorded, so a
+	// provider edited afterwards never rewrites what the call could have
+	// been priced by. Rows written before the column existed read false:
+	// unknown, hence never estimated.
+	EstimateEligible bool
+	DurationMS       int64
+	TTFTMS           int64
 	// ModelMS is the time the model had the work, the basis of the row's
 	// speed: the whole request for a harness row, the turn less its tool
 	// runs and owner waits for an agent row. 0 when unmeasured, or when the
@@ -171,20 +183,24 @@ type UsageTotals struct {
 	TTFTCount  int64
 }
 
-// UsageBucket is one time bucket's totals for one runtime/model pair.
+// UsageBucket is one time bucket's totals for one runtime/service/model
+// triple — service keeps same-named provider routes apart.
 type UsageBucket struct {
 	Start     time.Time
 	Runtime   enum.Runtime
 	RuntimeID string
 	Model     string
+	Service   enum.ProviderService
 	UsageTotals
 }
 
-// UsageGroup is the totals for one runtime/model pair over a window.
+// UsageGroup is the totals for one runtime/service/model triple over a
+// window.
 type UsageGroup struct {
 	Runtime   enum.Runtime
 	RuntimeID string
 	Model     string
+	Service   enum.ProviderService
 	UsageTotals
 }
 

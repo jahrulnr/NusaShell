@@ -302,3 +302,13 @@ export function setPref(key, value) {
   try { localStorage.setItem('nusashell.prefs', JSON.stringify(state.prefs)); } catch { /* private mode */ }
   emit();
 }
+// clearPref removes a stored preference outright — the key leaves state and
+// storage, so nothing reads it again. Absent is a no-op.
+export function clearPref(key) {
+  if (!(key in state.prefs)) return;
+  const next = { ...state.prefs };
+  delete next[key];
+  state.prefs = next;
+  try { localStorage.setItem('nusashell.prefs', JSON.stringify(state.prefs)); } catch { /* private mode */ }
+  emit();
+}

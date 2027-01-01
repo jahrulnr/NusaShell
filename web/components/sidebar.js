@@ -152,6 +152,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     || (x.title || 'Untitled thread').toLowerCase().includes(needle)
     || (x.links || []).some((l) => (l.display || '').toLowerCase().includes(needle));
   const channelHits = channelRows.filter(matchChannel);
+  const channelsVisible = channelHits.length > 0 || (s.channelRooms.status === 'error' && !channelRows.length);
   // A search opens the section: its hits are the only rows worth seeing then.
   const channelsOpen = needle ? true : s.prefs.channelsOpen === true;
   const automationRows = s.automationRooms.items;
@@ -312,7 +313,8 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
 
     <div ref=${listEl} id=${desktop ? 'thread-list' : undefined} class=${cx('flex-1 min-h-0 overflow-y-auto px-2 pb-2', compact && 'hidden')}>
       ${needle ? searchResults : html`
-      ${(channelHits.length > 0 || (s.channelRooms.status === 'error' && !channelRows.length)) && html`<div class="pt-4 pb-1">
+      ${(channelsVisible || automationVisible) && html`<div class="flex flex-col gap-px">
+      ${channelsVisible && html`<div class="pt-4">
         ${channelHits.length > 0 ? html`<${ChannelsRow} open=${channelsOpen} rows=${channelHits} onToggle=${() => setPref('channelsOpen', !channelsOpen)} />
           ${channelsOpen && html`<ul id="channel-rooms" class="ml-3 pl-2 border-l border-line flex flex-col gap-px my-0.5">
             ${channelHits.map((x) => html`<li key=${x.id}>${thread(x, true, x.links)}</li>`)}
@@ -323,7 +325,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
             </div>`}
       </div>`}
 
-      ${automationVisible && html`<div class="pt-4 pb-1">
+      ${automationVisible && html`<div class=${channelsVisible ? 'pb-1' : 'pt-4 pb-1'}>
         <${AutomationsRow} open=${automationsOpen} count=${s.automationRooms.hasMore && s.automationRooms.total > automationRows.length ? `${automationRows.length}/${s.automationRooms.total}` : automationRows.length} onToggle=${() => setPref('automationRoomsOpen', !automationsOpen)} />
         ${s.automationRooms.status === 'error' && html`<div class="flex items-center gap-2 h-8 px-2.5 text-sm text-faint">
           <span>Automations unavailable</span>
@@ -345,6 +347,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
             ${s.automationRooms.more && html`<${Spinner} />`} Load more
           </button>`}
         </div>`}
+      </div>`}
       </div>`}
 
       <div class="flex items-center justify-between pl-2 pr-1 pt-5 pb-1 text-xs text-faint">

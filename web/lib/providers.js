@@ -85,6 +85,18 @@ export function connectLabel(provider) {
   return null;
 }
 
+// providerDisplay is the picker's name for a provider: its own name plus
+// the service label the server classified the endpoint as, when that adds
+// anything — two providers can share a name ("OpenAI" the API and the
+// ChatGPT plan) and only the label tells them apart. A provider already
+// named by its label, or carrying none, shows its name once.
+export function providerDisplay(provider) {
+  const name = (provider && (provider.name || provider.id)) || '';
+  const label = (provider && provider.serviceLabel) || '';
+  if (!label || label === name) return name;
+  return name ? `${name} · ${label}` : label;
+}
+
 // presetProviderDocument is the PUT document a preset's Connect writes
 // before the sign-in starts: the preset's own endpoint and style, no models
 // yet (the catalog merge fills them), and no apiKey — there is no key to

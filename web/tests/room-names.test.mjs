@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { state } from '../lib/store.js';
 import * as chat from '../lib/chat.js';
-import { toolRoom, shortHandle } from '../lib/turn.js';
+import { toolRoom, shortHandle } from '../lib/tool-view/room.js';
 
 // book is a fake room book: the named rooms are loaded, and the ids given are
 // among the ids the client has met.

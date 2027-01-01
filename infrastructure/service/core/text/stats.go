@@ -37,6 +37,14 @@ type Attempt struct {
 	messages        int
 	tools           int
 	toolSchemaBytes int
+	// rateCost and estimateEligible are the provider's cost decisions
+	// captured at dispatch: a provider edited later never rewrites what
+	// this call could have been priced by. service is the endpoint's
+	// billing service captured the same way, so telemetry keeps
+	// ChatGPT-plan and OpenAI-API rows of one provider id apart.
+	rateCost         bool
+	estimateEligible bool
+	service          enum.ProviderService
 
 	start    time.Time
 	first    time.Time
@@ -53,13 +61,16 @@ type Attempt struct {
 // can price the attempt from the model's rate card.
 func NewAttempt(prov *aggregate.Provider, model entity.Model, stream bool, requestBytes, messages, toolCount int, toolSchemas any) *Attempt {
 	a := &Attempt{
-		provider:     prov.ID(),
-		model:        model,
-		stream:       stream,
-		requestBytes: requestBytes,
-		messages:     messages,
-		tools:        toolCount,
-		start:        time.Now(),
+		provider:         prov.ID(),
+		model:            model,
+		stream:           stream,
+		requestBytes:     requestBytes,
+		messages:         messages,
+		tools:            toolCount,
+		rateCost:         prov.AllowsModelRateCost(),
+		estimateEligible: prov.AllowsCatalogCostEstimate(),
+		service:          prov.ServiceKind(),
+		start:            time.Now(),
 	}
 	if toolCount > 0 {
 		if raw, err := json.Marshal(toolSchemas); err == nil {
@@ -114,8 +125,10 @@ func (a *Attempt) CaptureRawUsage(u valueobject.RawTokenUsage) {
 // partial reply. Token counters
 // are the usage the attempt answered with, so earlier turns never leak
 // into this call's row. Cost is priced from the model's rate card over
-// those counters; a model with all four rates zero records a nil cost
-// (unknown, not free). Diagnostics never break a send:
+// those counters when the provider allows rate costs — a ChatGPT-plan
+// call records none; a model with all four rates zero records a nil cost
+// (unknown, not free). EstimateEligible rides the row so a later catalog
+// estimate knows whether it may price that nil cost. Diagnostics never break a send:
 // a nil store, conversation, or receiver is a no-op, a Record error is
 // swallowed, and the insert rides WithoutCancel so a canceled turn still
 // records. A panic unwinding through the caller's defer arrives as a nil
@@ -134,32 +147,36 @@ func (a *Attempt) Record(ctx context.Context, calls drepo.ModelCalls, conv *aggr
 		conversationID = ""
 	}
 	call := valueobject.ModelCall{
-		At:              a.start,
-		ConversationID:  conversationID,
-		Runtime:         enum.RuntimeHarness,
-		RuntimeID:       a.provider,
-		Model:           a.model.ID(),
-		Purpose:         valueobject.CallPurposeOf(ctx),
-		Stream:          a.stream,
-		StatusCode:      http.StatusOK,
-		FinishReason:    a.finishReason(reply),
-		Input:           input,
-		CacheRead:       cacheRead,
-		CacheWrite:      cacheWrite,
-		Output:          output,
-		DurationMS:      a.elapsed().Milliseconds(),
-		ModelMS:         a.elapsed().Milliseconds(),
-		TTFTMS:          a.ttft().Milliseconds(),
-		RequestBytes:    a.requestBytes,
-		Messages:        a.messages,
-		Tools:           a.tools,
-		ToolSchemaBytes: a.toolSchemaBytes,
-		RawUsage:        a.rawUsage,
+		At:               a.start,
+		ConversationID:   conversationID,
+		Runtime:          enum.RuntimeHarness,
+		RuntimeID:        a.provider,
+		Model:            a.model.ID(),
+		Purpose:          valueobject.CallPurposeOf(ctx),
+		Stream:           a.stream,
+		StatusCode:       http.StatusOK,
+		FinishReason:     a.finishReason(reply),
+		Input:            input,
+		CacheRead:        cacheRead,
+		CacheWrite:       cacheWrite,
+		Output:           output,
+		DurationMS:       a.elapsed().Milliseconds(),
+		ModelMS:          a.elapsed().Milliseconds(),
+		TTFTMS:           a.ttft().Milliseconds(),
+		RequestBytes:     a.requestBytes,
+		Messages:         a.messages,
+		Tools:            a.tools,
+		ToolSchemaBytes:  a.toolSchemaBytes,
+		Service:          a.service,
+		EstimateEligible: a.estimateEligible,
+		RawUsage:         a.rawUsage,
 	}
-	if pricing := a.model.Pricing(); pricing.InputPerM() != 0 || pricing.OutputPerM() != 0 || pricing.CacheReadPerM() != 0 || pricing.CacheWritePerM() != 0 {
-		if usage, uerr := valueobject.NewUsage(input, cacheRead, cacheWrite, output); uerr == nil {
-			cost := pricing.Cost(usage)
-			call.CostUSD = &cost
+	if a.rateCost {
+		if pricing := a.model.Pricing(); pricing.InputPerM() != 0 || pricing.OutputPerM() != 0 || pricing.CacheReadPerM() != 0 || pricing.CacheWritePerM() != 0 {
+			if usage, uerr := valueobject.NewUsage(input, cacheRead, cacheWrite, output); uerr == nil {
+				cost := pricing.Cost(usage)
+				call.CostUSD = &cost
+			}
 		}
 	}
 	if err != nil {

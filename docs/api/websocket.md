@@ -932,6 +932,18 @@ resync) change no room state and send nothing.
   `"automation"`, `"conversation"`, `"board"`, `"completion"`,
   `"event"`, `"continue"`, or `"agent"` — the last a run the room's
   agent started on its own.
+- `payload.inputId` and `payload.binding` — present together only on a
+  send's terminal activity (`"completed"` or `"failed"`) whose fact
+  reached dispatch with a durable acceptance: `inputId` is the queue's
+  own id for the input the turn ran, and `binding` is the same validated
+  `{ "runtime", "providerId"?, "agentId"?, "modelId", "service" }` the
+  terminal frame carries — the route that actually answered, fallback
+  included, with the billing service captured at dispatch. A tab that
+  queued the send matches `inputId` against the ids it submitted and
+  records the route as a recent even when it never watched the drained
+  turn; an opened edge, a `turn.queued` acceptance, a pre-dispatch
+  failure, and every non-send kind omit both. The input's words never
+  ride the frame.
 
 ### Room queue
 
@@ -1517,7 +1529,8 @@ server-initiated turn, announced by `conversation.activity` like any
 room job. The terminal carries `queued: true` and `inputId` — the
 acceptance's dedupe identity, also listed at
 `GET /api/conversations/{id}/inputs` — plus `userMessagePersisted:
-false` and `resyncRequired: true`.
+false` and `resyncRequired: true`. It never carries `binding`: no turn
+ran, so there is no dispatched route to name.
 
 ```json
 {
@@ -1549,6 +1562,7 @@ only the job's return ends the turn.
   "seq": 9,
   "payload": {
     "userMessagePersisted": true,
+    "binding": { "runtime": "harness", "providerId": "p_8f2kq7mz", "modelId": "gpt-5", "service": "openai_api" },
     "clock": "working",
     "promptedAt": 1763851201800,
     "lastUpdateAt": 1763851209000,
@@ -1561,6 +1575,22 @@ only the job's return ends the turn.
 }
 ```
 
+- `binding` — on send turns whose fact reached dispatch, the route that
+  actually ran: `{ "runtime": "harness" | "agent", "providerId"?,
+  "agentId"?, "modelId", "service" }`. A provider route names `providerId`
+  and `modelId`; an agent route names `agentId` and the model the agent
+  reported serving with as `modelId` — the pick the room asked for stands
+  in when the agent reported none. `service` is the billing service the
+  route's provider endpoint belonged to **at dispatch** — `openai_api`,
+  `chatgpt_plan`, `other`, or `unknown` for an agent route — captured
+  when the turn ran, so a provider edited to the other OpenAI service
+  before the terminal lands cannot reclassify it; a fallback turn names
+  the fallback provider/model and its own service, not the intended
+  binding it covered. A studio room's media model reports
+  `runtime: "harness"` with its provider/model and service, and an agent
+  that named neither a served nor a picked model carries no binding.
+  Absent on edit and resume terminals and on a send that never
+  dispatched.
 - `userMessagePersisted` — present on send turns, always `true` at
   `turn.completed` (a send cannot complete without committing the user
   line). Absent on edit and resume turns.
@@ -1628,6 +1658,11 @@ allocation gets `error`, not this frame — there is no turn to fail.)
   is the saved-or-not flag; no other field. On edit and resume turns
   it is absent, never claimed. No `turn.failed` means no receipt; the
   client does not say the line was saved.
+- `binding` — the same dispatched-route object as `turn.completed`,
+  present only when the turn reached dispatch before failing: a
+  post-dispatch failure names the route that ran (or the fallback that
+  covered), while a failure before dispatch omits it. Absent on edit
+  and resume terminals.
 - `afterText` — present and `true` only when the failed turn had already
   written assistant text before it died: the partial answer stays in
   history and is incomplete, so the failure surface says so rather than

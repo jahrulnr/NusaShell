@@ -1064,14 +1064,14 @@ test('the untouched picker warns when the Chat channels model is or resolves to 
 });
 
 test('the ACP sentence lives only in the shared disclosures module', async () => {
-  const { readdirSync, readFileSync } = await import('node:fs');
+  const { globSync, readFileSync } = await import('node:fs');
   const { join, dirname } = await import('node:path');
   const { fileURLToPath } = await import('node:url');
   const components = join(dirname(fileURLToPath(import.meta.url)), '../components');
   const needle = ACP_CONTACT_NOTICE.match(/NusaShell cannot control[^.]+/)?.[0];
   assert.ok(needle, 'the shared sentence lost the clause a component must not copy');
-  const hits = readdirSync(components).filter((f) => f.endsWith('.js'))
-    .filter((f) => readFileSync(join(components, f), 'utf8').includes(needle));
+  const hits = globSync(join(components, '**/*.js'))
+    .filter((f) => readFileSync(f, 'utf8').includes(needle));
   assert.deepEqual(hits, [], `the sentence is duplicated in ${hits.join(', ')} — it belongs to web/lib/disclosures.js`);
 });
 
@@ -1211,7 +1211,7 @@ test('the grants block is display only — no form controls inside it', async ()
 });
 
 test('the grant sentences live only in the shared disclosures module', async () => {
-  const { readdirSync, readFileSync } = await import('node:fs');
+  const { globSync, readFileSync } = await import('node:fs');
   const { join, dirname } = await import('node:path');
   const { fileURLToPath } = await import('node:url');
   const components = join(dirname(fileURLToPath(import.meta.url)), '../components');
@@ -1220,8 +1220,8 @@ test('the grant sentences live only in the shared disclosures module', async () 
     GRANT_MCP_RULE, GRANT_NO_PROMISE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GUARD_OFF, GUARD_OFF_GRANTS,
   ];
   for (const sentence of sentences) {
-    const hits = readdirSync(components).filter((f) => f.endsWith('.js'))
-      .filter((f) => readFileSync(join(components, f), 'utf8').includes(sentence));
+    const hits = globSync(join(components, '**/*.js'))
+      .filter((f) => readFileSync(f, 'utf8').includes(sentence));
     assert.deepEqual(hits, [], `"${sentence.slice(0, 40)}…" is duplicated in ${hits.join(', ')} — it belongs to web/lib/disclosures.js`);
   }
 });

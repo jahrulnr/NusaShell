@@ -34,8 +34,24 @@ export const PURPOSE_LABELS = {
 };
 export const RUNTIME_LABELS = { harness: 'Provider', agent: 'Agent' };
 
+// SERVICE_LABELS names the billing service a call captured at dispatch —
+// the server's closed set. Rows written before the column existed, and
+// agent calls, read unknown; it never merges into either named service.
+export const SERVICE_LABELS = {
+  openai_api: 'OpenAI API',
+  chatgpt_plan: 'ChatGPT plan',
+  other: 'Other',
+  unknown: 'Unknown',
+};
+export const serviceLabel = (s) => SERVICE_LABELS[s] || 'Unknown';
+// serviceOf normalizes a row's service for identity math: a missing field
+// (older fixture, folded row) reads unknown, same as the column default.
+export const serviceOf = (row) => row?.service || 'unknown';
+
 // filters is the one filter state every telemetry tab shares. runtimeId
-// and model travel with runtime (a model pick sets all three); status
+// and model travel with runtime (a model pick sets all three); service
+// travels with the model pick too — it is the fourth part of a group
+// identity, cleared whenever the model triple is. status
 // and conversation only narrow the requests listing, and the guard*
 // keys only the guard listing.
 export const filters = {
@@ -43,6 +59,7 @@ export const filters = {
   runtime: '',
   runtimeId: '',
   model: '',
+  service: '',
   purpose: '',
   status: '',
   conversation: '',
@@ -57,13 +74,15 @@ export function setFilters(patch) {
   Object.assign(filters, patch);
 }
 
-// modelValue encodes one usage.models row as a Select value; the three
-// parts ride together because the server filters them as a triple.
-export const modelValue = (m) => [m.runtime, m.runtimeId, m.model].map(encodeURIComponent).join('|');
+// modelValue encodes one usage.models row as a Select value; the four
+// parts ride together because the server filters them as a tuple —
+// service keeps a provider's ChatGPT-plan group apart from its
+// OpenAI-API one under the same runtime id and model.
+export const modelValue = (m) => [m.runtime, m.runtimeId, m.model, serviceOf(m)].map(encodeURIComponent).join('|');
 export function parseModelValue(v) {
-  if (!v) return { runtime: '', runtimeId: '', model: '' };
-  const [runtime, runtimeId, model] = v.split('|').map((s) => decodeURIComponent(s || ''));
-  return { runtime: runtime || '', runtimeId: runtimeId || '', model: model || '' };
+  if (!v) return { runtime: '', runtimeId: '', model: '', service: '' };
+  const [runtime, runtimeId, model, service] = v.split('|').map((s) => decodeURIComponent(s || ''));
+  return { runtime: runtime || '', runtimeId: runtimeId || '', model: model || '', service: service || '' };
 }
 
 // usageParams maps the shared filters to /usage query params, omitting
@@ -76,6 +95,7 @@ export function usageParams(f = filters, extra = {}) {
     runtime: f.runtime || undefined,
     runtimeId: f.runtimeId || undefined,
     model: f.model || undefined,
+    service: f.service || undefined,
     purpose: f.purpose || undefined,
     ...extra,
   };
@@ -440,7 +460,49 @@ export function resetSeriesColors() {
   nextSlot = 0;
 }
 
-export const modelKey = (row) => `${row.runtimeId}/${row.model}`;
+// modelKey is one usage group's chart/table identity — the same
+// (runtime, runtime id, model, service) tuple the server groups by, so a
+// harness call and an agent turn on the same model never merge into one
+// series, and neither do a provider's ChatGPT-plan and OpenAI-API rows.
+export const modelKey = (row) => JSON.stringify([row.runtime, row.runtimeId, row.model, serviceOf(row)]);
+
+// modelTripleKey is the group identity without service — the key
+// serviceAmbiguous groups rows under to decide which need a service
+// label beside them.
+export const modelTripleKey = (row) => JSON.stringify([row.runtime, row.runtimeId, row.model]);
+
+// serviceAmbiguous answers the set of modelTripleKeys whose rows carry
+// more than one service — the breakdown rows and select options under
+// those keys need the service label to stay tellable apart.
+export function serviceAmbiguous(rows) {
+  const seen = new Map(); // triple → Set of services
+  for (const row of rows || []) {
+    const k = modelTripleKey(row);
+    if (!seen.has(k)) seen.set(k, new Set());
+    seen.get(k).add(serviceOf(row));
+  }
+  const out = new Set();
+  for (const [k, svcs] of seen) if (svcs.size > 1) out.add(k);
+  return out;
+}
+
+// NAMED_SERVICES are the billing routes whose label always shows: the
+// plan/API choice is the reason the service identity exists, so those
+// two name themselves even when no peer competes for the label — a lone
+// OpenAI API series still says it bills as API. other and unknown stay
+// quiet until a same-triple peer makes the service the tell.
+const NAMED_SERVICES = new Set(['openai_api', 'chatgpt_plan']);
+
+// serviceNamed answers whether a row's service is one of the
+// always-labeled billing routes.
+export const serviceNamed = (row) => NAMED_SERVICES.has(serviceOf(row));
+
+// serviceVisible answers whether a breakdown row, select option, or
+// filter-page row carries its service label: the named services always,
+// every other service only when ambiguous peers share its
+// runtime/runtimeId/model triple. `ambiguous` is serviceAmbiguous's set.
+export const serviceVisible = (row, ambiguous) =>
+  serviceNamed(row) || !!(ambiguous && ambiguous.has(modelTripleKey(row)));
 
 // ---------- usage shaping ----------
 
@@ -517,16 +579,32 @@ export function foldSeries(usage, metric, top = 6) {
   const shown = ranked.slice(0, top).map(([k]) => k);
   const folded = ranked.slice(top).map(([k]) => k);
 
-  const modelNameByKey = new Map();
+  const rowByKey = new Map();
   for (const row of [...models, ...(usage?.series || [])]) {
-    if (!modelNameByKey.has(modelKey(row))) modelNameByKey.set(modelKey(row), row.model);
+    const key = modelKey(row);
+    if (!rowByKey.has(key)) rowByKey.set(key, row);
   }
+  const keyedRows = [...rowByKey.entries()];
   const labelOf = (key) => {
-    const name = modelNameByKey.get(key) || key;
-    const dup = [...modelNameByKey.entries()].some(([k, n]) => k !== key && n === name && name !== '');
-    if (!dup) return name;
-    const row = models.find((m) => modelKey(m) === key) || (usage?.series || []).find((r) => modelKey(r) === key);
-    return row ? `${name} · ${row.runtimeId}` : name;
+    const row = rowByKey.get(key);
+    const name = row?.model || key;
+    // The named billing services label themselves even as the only
+    // series — the plan/API choice stays visible on the chart itself.
+    const named = row ? serviceNamed(row) : false;
+    const peers = keyedRows.filter(([k, r]) => k !== key && r.model === name && name !== '');
+    if (!peers.length || !row) return named ? `${name} · ${serviceLabel(serviceOf(row))}` : name;
+    // Same-name duplicates keep the runtime-id suffix; a peer sharing the
+    // id differs by runtime or service, and each label joins only when it
+    // is what tells the rows apart — a provider's ChatGPT-plan and
+    // OpenAI-API rows of one model read "… · ChatGPT plan" / "… · OpenAI
+    // API", while runtime twins keep "… · runtime".
+    const sameId = peers.filter(([, r]) => r.runtimeId === row.runtimeId);
+    let label = `${name} · ${row.runtimeId}`;
+    if (sameId.some(([, r]) => r.runtime !== row.runtime)) label += ` · ${row.runtime}`;
+    if (named || sameId.some(([, r]) => r.runtime === row.runtime && serviceOf(r) !== serviceOf(row))) {
+      label += ` · ${serviceLabel(serviceOf(row))}`;
+    }
+    return label;
   };
 
   const series = shown.map((key) => ({

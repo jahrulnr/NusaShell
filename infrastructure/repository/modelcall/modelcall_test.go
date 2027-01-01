@@ -226,6 +226,109 @@ func TestUsageBucketsInZoneAndTotals(t *testing.T) {
 	}
 }
 
+// Service is part of the group identity end to end: the same runtime id
+// and model recorded under two services aggregates as two model groups
+// and two series buckets, a service filter narrows reads and usage, and
+// a call written without one stores unknown — never a guess.
+func TestUsageServiceGroupingAndFilter(t *testing.T) {
+	r := newRepo(t)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	base := valueobject.ModelCall{
+		At: at, ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
+		Model: "gpt-test", Purpose: enum.CallPurposeTurn, Input: 10, Output: 5,
+	}
+	plan := base
+	plan.Service = enum.ServiceChatGPTPlan
+	plan.Input, plan.Output = 20, 10
+	record(t, r, plan)
+	api := base
+	api.Service = enum.ServiceOpenAIAPI
+	record(t, r, api)
+	legacy := base // zero service: the write normalizes to unknown
+	legacy.Input, legacy.Output = 30, 15
+	record(t, r, legacy)
+
+	// List round-trips the captured service and the normalized default.
+	rows, err := r.List(t.Context(), drepo.ModelCallQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+	services := map[string]int{}
+	for _, row := range rows {
+		services[row.Service.String()]++
+	}
+	if services["chatgpt_plan"] != 1 || services["openai_api"] != 1 || services["unknown"] != 1 {
+		t.Fatalf("services = %v, want one of each", services)
+	}
+
+	// The service filter narrows the listing.
+	filtered, err := r.List(t.Context(), drepo.ModelCallQuery{
+		Filter: drepo.ModelCallFilter{RuntimeID: "prov-1", Model: "gpt-test", Service: enum.ServiceChatGPTPlan},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered) != 1 || filtered[0].Input != 20 {
+		t.Fatalf("service filter = %+v, want the plan row", filtered)
+	}
+
+	report, err := r.Usage(t.Context(), drepo.UsageQuery{
+		From: at.Add(-time.Hour), To: at.Add(time.Hour), Bucket: 24 * time.Hour, TopThreads: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three services of one runtime id + model stay three groups, ordered
+	// by total tokens: unknown (45) > chatgpt_plan (30) > openai_api (15).
+	if len(report.Models) != 3 {
+		t.Fatalf("models = %+v, want 3 service-split groups", report.Models)
+	}
+	want := []enum.ProviderService{enum.ServiceUnknown, enum.ServiceChatGPTPlan, enum.ServiceOpenAIAPI}
+	for i, g := range report.Models {
+		if g.Service != want[i] || g.RuntimeID != "prov-1" || g.Model != "gpt-test" {
+			t.Fatalf("models[%d] = %+v, want service %s", i, g, want[i])
+		}
+	}
+	if report.Models[0].Input != 30 || report.Models[1].Input != 20 || report.Models[2].Input != 10 {
+		t.Fatalf("group inputs = %d/%d/%d, want 30/20/10", report.Models[0].Input, report.Models[1].Input, report.Models[2].Input)
+	}
+	// Series carries the same split inside one bucket (ordered by service
+	// name there, not by tokens).
+	if len(report.Series) != 3 {
+		t.Fatalf("series = %+v, want 3 service-split buckets", report.Series)
+	}
+	seriesServices := map[string]bool{}
+	for _, b := range report.Series {
+		seriesServices[b.Service.String()] = true
+	}
+	for _, s := range []string{"unknown", "chatgpt_plan", "openai_api"} {
+		if !seriesServices[s] {
+			t.Fatalf("series services = %v, missing %s", seriesServices, s)
+		}
+	}
+
+	// Filtering usage to one service narrows totals, groups, and series.
+	planOnly, err := r.Usage(t.Context(), drepo.UsageQuery{
+		From: at.Add(-time.Hour), To: at.Add(time.Hour), Bucket: 24 * time.Hour,
+		Filter: drepo.ModelCallFilter{RuntimeID: "prov-1", Service: enum.ServiceChatGPTPlan},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planOnly.Totals.Requests != 1 || planOnly.Totals.Input != 20 {
+		t.Fatalf("plan-only totals = %+v, want the single plan call", planOnly.Totals)
+	}
+	if len(planOnly.Models) != 1 || planOnly.Models[0].Service != enum.ServiceChatGPTPlan {
+		t.Fatalf("plan-only models = %+v", planOnly.Models)
+	}
+	if len(planOnly.Series) != 1 || planOnly.Series[0].Service != enum.ServiceChatGPTPlan {
+		t.Fatalf("plan-only series = %+v", planOnly.Series)
+	}
+}
+
 // Prune deletes strictly older rows and answers the count.
 func TestPrune(t *testing.T) {
 	r := newRepo(t)
@@ -306,17 +409,21 @@ func TestRecordRoundTripsOutputEstimateAndSpan(t *testing.T) {
 	}
 }
 
-// EstimateCost prices exactly the unpriced text calls of one model from
-// the rate card and marks them; every other row is left alone.
+// EstimateCost prices exactly the unpriced, estimate-eligible text calls
+// of one model from the rate card and marks them; every other row is left
+// alone — including an identical row whose writer saved it ineligible.
 func TestEstimateCost(t *testing.T) {
 	r := newRepo(t)
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	base := valueobject.ModelCall{
 		At: at, ConversationID: "room-a", Runtime: enum.RuntimeHarness, RuntimeID: "prov-1",
-		Model: "m1", Purpose: enum.CallPurposeTurn,
+		Model: "m1", Purpose: enum.CallPurposeTurn, EstimateEligible: true,
 		Input: 1000, CacheRead: 2000, CacheWrite: 500, Output: 250,
 	}
 	record(t, r, base) // priced by the estimate
+	ineligible := base
+	ineligible.EstimateEligible = false
+	record(t, r, ineligible) // same triple, saved ineligible: untouched
 	priced := base
 	cost := 0.5
 	priced.CostUSD = &cost
@@ -392,6 +499,16 @@ func TestEstimateCost(t *testing.T) {
 		if row.RuntimeID == "prov-2" && (row.CostUSD != nil || row.CostEstimated) {
 			t.Fatalf("other provider's row priced: %+v", row)
 		}
+	}
+	// The same-triple row saved ineligible stayed unpriced, and the flag
+	// itself round-trips both ways.
+	for _, row := range rows {
+		if !row.EstimateEligible && (row.CostUSD != nil || row.CostEstimated) {
+			t.Fatalf("ineligible row priced: %+v", row)
+		}
+	}
+	if !estimated.EstimateEligible {
+		t.Fatalf("priced row lost its eligibility flag: %+v", estimated)
 	}
 
 	// UnpricedModels now lists only prov-2's row for this model.

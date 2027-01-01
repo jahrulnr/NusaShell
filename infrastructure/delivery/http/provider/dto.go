@@ -203,13 +203,23 @@ type accountDTO struct {
 }
 
 type providerDTO struct {
-	ID         string        `json:"id"`
-	Name       string        `json:"name"`
-	Style      string        `json:"style"`
-	Endpoint   string        `json:"endpoint"`
-	Credential credentialDTO `json:"credential"`
-	Broken     bool          `json:"broken"`
-	Stream     bool          `json:"stream"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Style    string `json:"style"`
+	Endpoint string `json:"endpoint"`
+	// ServiceLabel is the server's classification of the endpoint's known
+	// service — "ChatGPT plan", "OpenAI API", or "" — always present so a
+	// surface can tell same-named providers apart. Read-only.
+	ServiceLabel string `json:"serviceLabel"`
+	// Service is the same classification as the closed enum — the billing
+	// service a dispatched call captures — `openai_api`, `chatgpt_plan`,
+	// `other`, or `unknown` for a broken record. Read-only; a stored
+	// preference keys on it so an endpoint edit cannot silently move a
+	// pin or recent onto the other service.
+	Service string `json:"service"`
+	Credential   credentialDTO `json:"credential"`
+	Broken       bool          `json:"broken"`
+	Stream       bool          `json:"stream"`
 	// Aggregator is the self-hosted aggregator software: "" (none),
 	// omniroute, or 9router.
 	Aggregator string `json:"aggregator"`
@@ -298,6 +308,8 @@ func toProvider(i appprovider.ProviderInfo) providerDTO {
 		Name:               i.Name,
 		Style:              i.Style.String(),
 		Endpoint:           i.Endpoint,
+		ServiceLabel:       i.ServiceLabel,
+		Service:            i.Service.String(),
 		Credential:         toCredential(i),
 		Broken:             i.Broken,
 		Stream:             i.Stream,

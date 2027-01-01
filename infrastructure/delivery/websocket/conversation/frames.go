@@ -19,6 +19,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/mediacodec"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/turninput"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -282,6 +283,14 @@ type activityPayload struct {
 	// from this notice (before or without a watch replay) times the work
 	// from when it actually started, never from when the tab noticed.
 	StartedAt int64 `json:"startedAt"`
+	// InputID and Binding ride a send's terminal activity only: the
+	// durable acceptance the drained turn ran and the route that
+	// actually answered — the same validated binding the terminal frame
+	// carries. A tab that queued the send and left matches its own
+	// tracked input id here; a turn.queued acceptance, an opened edge,
+	// and a failure before dispatch omit both.
+	InputID string                    `json:"inputId,omitempty"`
+	Binding *dispatchedBindingPayload `json:"binding,omitempty"`
 }
 
 // activityFrame projects a turn's open/terminal edge into the
@@ -290,17 +299,30 @@ type activityPayload struct {
 // replay must never reproduce it. The frame carries no top-level
 // requestId: it answers no command.
 func activityFrame(t *turn, state string) serverFrame {
+	p := activityPayload{
+		State:     state,
+		Kind:      t.kind.String(),
+		Origin:    t.origin.Kind.String(),
+		RequestID: t.requestID,
+		StartedAt: t.startedAt.UnixMilli(),
+	}
+	// A send's terminal activity names the durable input it ran and the
+	// dispatched route, so the tab that queued the message records the
+	// same recent the terminal frame would have — even when it never
+	// watched the drained turn. Only a real dispatch qualifies: the
+	// fact's binding resolves and its input id is nonempty.
+	if t.kind == turnSend && (state == "completed" || state == "failed") && t.fact.InputID != "" {
+		if b, ok := t.fact.DispatchedBinding(); ok {
+			binding := dispatchedBindingOf(b)
+			p.Binding = &binding
+			p.InputID = t.fact.InputID
+		}
+	}
 	return serverFrame{
 		Type:           "conversation.activity",
 		ConversationID: t.conversationID,
 		TurnID:         t.id,
-		Payload: activityPayload{
-			State:     state,
-			Kind:      t.kind.String(),
-			Origin:    t.origin.Kind.String(),
-			RequestID: t.requestID,
-			StartedAt: t.startedAt.UnixMilli(),
-		},
+		Payload:        p,
 	}
 }
 
@@ -455,6 +477,45 @@ type terminalPayload struct {
 	// and no turn ran. The input delivers through the drain.
 	Queued  bool   `json:"queued,omitempty"`
 	InputID string `json:"inputId,omitempty"`
+	// Binding is the turn's validated dispatched route — the provider/model
+	// or agent/model that actually ran, fallback included — so a client
+	// records which binding answered rather than re-deriving it. Present
+	// only on turnSend terminals whose fact reached dispatch; a queued
+	// acceptance, a pre-dispatch failure, and edit/resume terminals omit
+	// it. Built from the domain fact, never request data.
+	Binding *dispatchedBindingPayload `json:"binding,omitempty"`
+}
+
+// dispatchedBindingPayload is the wire shape of a turn's dispatched
+// route: the runtime kind plus the ids that name it. An agent route names
+// agentId and its reported model; a provider route names providerId and
+// modelId. The value comes from valueobject.RuntimeBinding, already
+// validated — this type only renames its fields for the wire.
+type dispatchedBindingPayload struct {
+	Runtime    string `json:"runtime"`
+	ProviderID string `json:"providerId,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	ModelID    string `json:"modelId"`
+	// Service is the billing service the route's provider endpoint
+	// belonged to at dispatch — openai_api, chatgpt_plan, other, or
+	// unknown for an agent route — captured when the turn ran so a later
+	// endpoint edit cannot reclassify it. Always present.
+	Service string `json:"service"`
+}
+
+// dispatchedBindingOf renders a domain binding for the terminal frame.
+// An agent binding keeps its model on AgentModel — ModelID is empty for
+// that kind by construction.
+func dispatchedBindingOf(b valueobject.RuntimeBinding) dispatchedBindingPayload {
+	p := dispatchedBindingPayload{Runtime: b.Kind().String(), Service: b.Service().String()}
+	if b.Kind() == enum.RuntimeAgent {
+		p.AgentID = b.AgentID()
+		p.ModelID = b.AgentModel()
+	} else {
+		p.ProviderID = b.ProviderID()
+		p.ModelID = b.ModelID()
+	}
+	return p
 }
 
 // marshalFrame serializes a frame and enforces the outbound size cap —

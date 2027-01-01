@@ -216,13 +216,18 @@ func (app *ConversationApp) recordUtilityCall(ctx context.Context, convID, agent
 		Runtime:        enum.RuntimeAgent,
 		RuntimeID:      agentID,
 		Model:          model,
-		Purpose:        purpose,
-		Input:          usage.InputTokens(),
-		CacheRead:      usage.CacheReadTokens(),
-		CacheWrite:     usage.CacheWriteTokens(),
-		Output:         usage.OutputTokens(),
-		CostUSD:        costUSD,
-		DurationMS:     time.Since(start).Milliseconds(),
+		// An agent call has no provider endpoint to classify.
+		Service:    enum.ServiceUnknown,
+		Purpose:    purpose,
+		Input:      usage.InputTokens(),
+		CacheRead:  usage.CacheReadTokens(),
+		CacheWrite: usage.CacheWriteTokens(),
+		Output:     usage.OutputTokens(),
+		CostUSD:    costUSD,
+		// Agent rows keep the catalog estimate: when the agent reports
+		// no cost, a public price list may fill it.
+		EstimateEligible: true,
+		DurationMS:       time.Since(start).Milliseconds(),
 	}
 	if callErr != nil {
 		appErr := apperror.As(callErr)

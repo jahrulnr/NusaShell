@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { dismissToast, state } from '../lib/store.js';
-import { connectLabel, presetProviderDocument, presetsWithoutProviders } from '../lib/providers.js';
+import { connectLabel, presetProviderDocument, presetsWithoutProviders, providerDisplay } from '../lib/providers.js';
 import { resetModelPresets } from '../lib/modelpresets.js';
 
 installDOM();
@@ -79,6 +79,20 @@ test('C1 connectLabel follows the server fields', () => {
   assert.equal(connectLabel(prov('b')), 'Connect');
   assert.equal(connectLabel(prov('c', { credential: { kind: 'oauth', state: 'signed_in' } })), null);
   assert.equal(connectLabel(prov('d', { connection: 'api_key' })), null);
+});
+
+// providerDisplay composes name + serviceLabel only when the label adds
+// something: distinct labels join with " · ", a name already equal to its
+// label or a missing label shows the name once, and a missing name falls
+// back to the id before the label.
+test('providerDisplay joins the service label only when it adds information', () => {
+  assert.equal(providerDisplay({ id: 'oai', name: 'OpenAI', serviceLabel: 'OpenAI API' }), 'OpenAI · OpenAI API');
+  assert.equal(providerDisplay({ id: 'cg', name: 'OpenAI', serviceLabel: 'ChatGPT plan' }), 'OpenAI · ChatGPT plan');
+  assert.equal(providerDisplay({ id: 'x', name: 'ChatGPT plan', serviceLabel: 'ChatGPT plan' }), 'ChatGPT plan');
+  assert.equal(providerDisplay({ id: 'or', name: 'OpenRouter', serviceLabel: '' }), 'OpenRouter');
+  assert.equal(providerDisplay({ id: 'or', name: 'OpenRouter' }), 'OpenRouter');
+  assert.equal(providerDisplay({ id: 'oai', serviceLabel: 'OpenAI API' }), 'oai · OpenAI API');
+  assert.equal(providerDisplay(undefined), '');
 });
 
 // C2 — presetProviderDocument carries exactly the settled keys, no apiKey.

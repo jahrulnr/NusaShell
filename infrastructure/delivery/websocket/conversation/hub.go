@@ -940,6 +940,16 @@ func (h *Hub) sealTurn(t *turn, persisted, queued bool, inputID string, err erro
 	}
 	if t.kind == turnSend {
 		p.UserMessagePersisted = &persisted
+		// The dispatched route rides send terminals only: a queued
+		// acceptance ran nothing, and edit/resume turns never carry it.
+		// The fact is the job's own record of what ran — a pre-dispatch
+		// failure resolves to no binding and the field stays absent.
+		if !p.Queued {
+			if b, ok := t.fact.DispatchedBinding(); ok {
+				binding := dispatchedBindingOf(b)
+				p.Binding = &binding
+			}
+		}
 	}
 	// ClassifyError folds a 401/403 into a 502. An agent credential keeps
 	// the status the class names, and the quartet rides this terminal.

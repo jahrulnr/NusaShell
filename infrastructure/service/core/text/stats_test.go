@@ -154,6 +154,58 @@ func TestAttemptUnpricedModelAndUtilityDefault(t *testing.T) {
 	}
 }
 
+// The provider's cost decisions and billing service are captured at
+// dispatch and ride the row: a ChatGPT plan records no rate-card cost,
+// no catalog eligibility, and the chatgpt_plan service; OpenRouter and
+// this-machine providers keep the rate card but stay ineligible for
+// catalog estimates; an ordinary API provider allows both.
+func TestAttemptCostEligibility(t *testing.T) {
+	cases := []struct {
+		name     string
+		endpoint string
+		wantCost bool
+		wantElig bool
+		wantSvc  enum.ProviderService
+	}{
+		{"chatgpt plan", "https://chatgpt.com/backend-api/codex", false, false, enum.ServiceChatGPTPlan},
+		{"openai api", "https://api.openai.com/v1", true, true, enum.ServiceOpenAIAPI},
+		{"openrouter", "https://openrouter.ai/api/v1", true, false, enum.ServiceOther},
+		{"this machine", "http://localhost:11434/v1", true, false, enum.ServiceOther},
+		{"api provider", "https://api.test", true, true, enum.ServiceOther},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			conv := newConv(t)
+			p, err := aggregate.NewProvider("p1", "test", c.endpoint, enum.StyleCompletion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			usage, _ := valueobject.NewUsage(100, 0, 0, 50)
+			att := NewAttempt(&p, pricedModel(t), false, 64, 1, 0, nil)
+			calls := &fakeCalls{}
+			att.Record(t.Context(), calls, conv, entity.TextReply{Usage: usage}, nil)
+			rec := calls.last(t)
+			// The usage counters record regardless of the cost verdict.
+			if rec.Input != 100 || rec.Output != 50 {
+				t.Fatalf("usage counters = %d/%d, want 100/50", rec.Input, rec.Output)
+			}
+			if c.wantCost {
+				if rec.CostUSD == nil {
+					t.Fatal("cost = nil, want the rate-card cost")
+				}
+			} else if rec.CostUSD != nil {
+				t.Fatalf("cost = %v, want nil", *rec.CostUSD)
+			}
+			if rec.EstimateEligible != c.wantElig {
+				t.Fatalf("estimate_eligible = %v, want %v", rec.EstimateEligible, c.wantElig)
+			}
+			if rec.Service != c.wantSvc {
+				t.Fatalf("service = %q, want %q", rec.Service, c.wantSvc)
+			}
+		})
+	}
+}
+
 func TestAttemptRecordsError(t *testing.T) {
 	conv := newConv(t)
 	u, _ := entity.NewMessage(enum.RoleUser, "hi")

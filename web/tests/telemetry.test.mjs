@@ -11,6 +11,7 @@ import {
   seriesColors, seriesColor, resetSeriesColors, foldSeries, breakdownSeries, bucketTotals,
   bucketLabel, modelValue, parseModelValue, usageParams, callsParams, filters,
   niceAxis, dayTime, setFilters, setModelsQuery,
+  modelKey, modelTripleKey, serviceAmbiguous, serviceLabel, serviceNamed, serviceOf, serviceVisible, SERVICE_LABELS,
 } from '../lib/telemetry.js';
 
 installDOM();
@@ -115,7 +116,7 @@ test('series colours stick to the entity when a filter drops a series', () => {
 const B1 = '2026-12-08T17:00:00+07:00';
 const B2 = '2026-12-09T17:00:00+07:00';
 function usageFixture() {
-  const row = (at, runtimeId, model, t) => ({ at, runtime: 'harness', runtimeId, model, ...T(t) });
+  const row = (at, runtimeId, model, t, runtime = 'harness') => ({ at, runtime, runtimeId, model, ...T(t) });
   return {
     range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1, B2],
     totals: T({ requests: 10 }),
@@ -124,7 +125,7 @@ function usageFixture() {
       row(B1, 'p1', 'm1', { requests: 3, input: 100, cacheRead: 0, cacheWrite: 0, output: 10 }),
       row(B2, 'p1', 'm1', { requests: 2, input: 200, output: 20, costUsd: 0.5, pricedRequests: 2 }),
       row(B1, 'p2', 'm2', { requests: 4, input: 50, output: 5 }),
-      row(B2, 'claude', 'opus', { requests: 1, input: 70, output: 7 }),
+      row(B2, 'claude', 'opus', { requests: 1, input: 70, output: 7 }, 'agent'),
       // p3/m3 has a models row but no series rows in B2 and none priced.
       row(B1, 'p3', 'm3', { requests: 1, input: 30, output: 3 }),
     ],
@@ -144,7 +145,7 @@ test('foldSeries aligns to buckets, folds the tail into Other, colours by models
   const series = foldSeries(usage, 'tokens', 2);
   // Tokens: m1 330, opus 77, m2 55, m3 33 → top2 = m1, opus; Other = m2+m3.
   assert.equal(series.length, 3);
-  assert.deepEqual(series.map((s) => s.key), ['p1/m1', 'claude/opus', '__other']);
+  assert.deepEqual(series.map((s) => s.key), ['["harness","p1","m1","unknown"]', '["agent","claude","opus","unknown"]', '__other']);
   assert.deepEqual(series[0].values, [110, 220]);
   assert.deepEqual(series[1].values, [0, 77]); // missing bucket → 0
   assert.deepEqual(series[2].values, [88, 0]);
@@ -163,8 +164,230 @@ test('foldSeries cost treats null prices as zero', () => {
   assert.equal(total, 0.5);
   // Unpriced models carry no cost signal: they leave the stack and the
   // legend, and the priced survivor keeps the colour its entity owns.
-  assert.deepEqual(series.map((s) => s.key), ['p1/m1']);
-  assert.equal(series[0].color, seriesColor('p1/m1'));
+  assert.deepEqual(series.map((s) => s.key), ['["harness","p1","m1","unknown"]']);
+  assert.equal(series[0].color, seriesColor('["harness","p1","m1","unknown"]'));
+});
+
+// A harness call and an agent turn on the same runtime id and model are
+// two usage groups on the wire; the chart must keep them as two series
+// with their own values and labels that tell them apart.
+test('foldSeries keeps harness and agent runtimes of one model apart', () => {
+  resetSeriesColors();
+  const srow = (at, runtime, t) => ({ at, runtime, runtimeId: 'prov', model: 'shared', ...T(t) });
+  const usage = {
+    range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1, B2],
+    totals: T(), previous: T(), purposes: [], threads: [],
+    models: [
+      { runtime: 'harness', runtimeId: 'prov', model: 'shared', ...T({ requests: 3, input: 30, output: 12 }) },
+      { runtime: 'agent', runtimeId: 'prov', model: 'shared', ...T({ requests: 2, input: 20, output: 8 }) },
+      { runtime: 'harness', runtimeId: 'prov', model: 'solo', ...T({ requests: 1, input: 10, output: 4 }) },
+    ],
+    series: [
+      srow(B1, 'harness', { requests: 2, input: 20, output: 8 }),
+      srow(B2, 'harness', { requests: 1, input: 10, output: 4 }),
+      srow(B1, 'agent', { requests: 1, input: 10, output: 4 }),
+      srow(B2, 'agent', { requests: 1, input: 10, output: 4 }),
+      { at: B1, runtime: 'harness', runtimeId: 'prov', model: 'solo', ...T({ requests: 1, input: 10, output: 4 }) },
+    ],
+  };
+  const series = foldSeries(usage, 'tokens', 2);
+  // Tokens: harness/shared 42, agent/shared 28, solo 14 → top2 shown,
+  // solo folds into Other.
+  assert.equal(series.length, 3);
+  assert.deepEqual(series.map((s) => s.key), [
+    '["harness","prov","shared","unknown"]',
+    '["agent","prov","shared","unknown"]',
+    '__other',
+  ]);
+  assert.deepEqual(series.map((s) => s.label), ['shared · prov · harness', 'shared · prov · agent', 'Other']);
+  assert.deepEqual(series[0].values, [28, 14]);
+  assert.deepEqual(series[1].values, [14, 14]);
+  assert.deepEqual(series[2].values, [14, 0]);
+  assert.equal(series[0].color, 'var(--series-1)');
+  assert.equal(series[1].color, 'var(--series-2)');
+});
+
+// Same model name under different runtime ids keeps the "name · id"
+// label; a pair that also shares the id differs only by runtime, so the
+// runtime joins the label — while a third row with its own id does not.
+test('foldSeries labels same-name models by runtime id, adding runtime on id ties', () => {
+  resetSeriesColors();
+  const drow = (runtime, runtimeId, t) => ({ at: B1, runtime, runtimeId, model: 'dup', ...T(t) });
+  const usage = {
+    range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1],
+    totals: T(), previous: T(), purposes: [], threads: [],
+    models: [
+      { runtime: 'harness', runtimeId: 'p1', model: 'dup', ...T({ requests: 3, input: 25, output: 15 }) },
+      { runtime: 'agent', runtimeId: 'p1', model: 'dup', ...T({ requests: 2, input: 15, output: 10 }) },
+      { runtime: 'harness', runtimeId: 'p2', model: 'dup', ...T({ requests: 1, input: 8, output: 2 }) },
+    ],
+    series: [
+      drow('harness', 'p1', { requests: 3, input: 25, output: 15 }),
+      drow('agent', 'p1', { requests: 2, input: 15, output: 10 }),
+      drow('harness', 'p2', { requests: 1, input: 8, output: 2 }),
+    ],
+  };
+  const series = foldSeries(usage, 'tokens', 6);
+  assert.deepEqual(series.map((s) => s.key), [
+    '["harness","p1","dup","unknown"]',
+    '["agent","p1","dup","unknown"]',
+    '["harness","p2","dup","unknown"]',
+  ]);
+  assert.deepEqual(series.map((s) => s.label), ['dup · p1 · harness', 'dup · p1 · agent', 'dup · p2']);
+  assert.deepEqual(series.map((s) => s.values), [[40], [25], [10]]);
+});
+
+// ---------- service identity ----------
+
+test('serviceOf normalizes a missing service to unknown; serviceLabel names the closed set', () => {
+  assert.equal(serviceOf({}), 'unknown');
+  assert.equal(serviceOf({ service: 'chatgpt_plan' }), 'chatgpt_plan');
+  assert.equal(serviceOf(null), 'unknown');
+  assert.deepEqual(SERVICE_LABELS, {
+    openai_api: 'OpenAI API', chatgpt_plan: 'ChatGPT plan', other: 'Other', unknown: 'Unknown',
+  });
+  assert.equal(serviceLabel('openai_api'), 'OpenAI API');
+  assert.equal(serviceLabel('chatgpt_plan'), 'ChatGPT plan');
+  assert.equal(serviceLabel('other'), 'Other');
+  assert.equal(serviceLabel('unknown'), 'Unknown');
+  assert.equal(serviceLabel('bogus'), 'Unknown');
+  assert.equal(serviceLabel(undefined), 'Unknown');
+});
+
+test('modelKey carries the service tuple; modelTripleKey groups without it', () => {
+  const api = { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'openai_api' };
+  const plan = { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'chatgpt_plan' };
+  const legacy = { runtime: 'harness', runtimeId: 'p', model: 'm' };
+  assert.notEqual(modelKey(api), modelKey(plan));
+  assert.notEqual(modelKey(api), modelKey(legacy)); // missing service → unknown, never merges
+  assert.equal(modelKey(legacy), modelKey({ ...legacy, service: 'unknown' }));
+  assert.equal(modelTripleKey(api), modelTripleKey(plan));
+  assert.equal(modelTripleKey(api), modelTripleKey(legacy));
+});
+
+test('serviceAmbiguous flags only triples carrying more than one service', () => {
+  const rows = [
+    { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'openai_api' },
+    { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'chatgpt_plan' },
+    { runtime: 'harness', runtimeId: 'p', model: 'solo', service: 'openai_api' },
+    { runtime: 'harness', runtimeId: 'p', model: 'solo', service: 'openai_api' }, // dup, same service
+    { runtime: 'agent', runtimeId: 'p', model: 'm', service: 'unknown' }, // different runtime → own triple
+  ];
+  const amb = serviceAmbiguous(rows);
+  assert.equal(amb.size, 1);
+  assert.ok(amb.has(modelTripleKey(rows[0])));
+  assert.ok(!amb.has(modelTripleKey(rows[2])));
+  assert.ok(!amb.has(modelTripleKey(rows[4])));
+  assert.equal(serviceAmbiguous([]).size, 0);
+  assert.equal(serviceAmbiguous(null).size, 0);
+});
+
+test('foldSeries keeps one model\'s ChatGPT-plan and OpenAI-API rows apart and labels them', () => {
+  resetSeriesColors();
+  const srow = (service, t) => ({ at: B1, runtime: 'harness', runtimeId: 'prov', model: 'shared', service, ...T(t) });
+  const usage = {
+    range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1],
+    totals: T(), previous: T(), purposes: [], threads: [],
+    models: [
+      { runtime: 'harness', runtimeId: 'prov', model: 'shared', service: 'openai_api', ...T({ requests: 3, input: 30, output: 12 }) },
+      { runtime: 'harness', runtimeId: 'prov', model: 'shared', service: 'chatgpt_plan', ...T({ requests: 2, input: 20, output: 8 }) },
+      { runtime: 'harness', runtimeId: 'prov', model: 'solo', service: 'other', ...T({ requests: 1, input: 10, output: 4 }) },
+    ],
+    series: [
+      srow('openai_api', { requests: 3, input: 30, output: 12 }),
+      srow('chatgpt_plan', { requests: 2, input: 20, output: 8 }),
+      { at: B1, runtime: 'harness', runtimeId: 'prov', model: 'solo', service: 'other', ...T({ requests: 1, input: 10, output: 4 }) },
+    ],
+  };
+  const series = foldSeries(usage, 'tokens', 6);
+  assert.deepEqual(series.map((s) => s.key), [
+    '["harness","prov","shared","openai_api"]',
+    '["harness","prov","shared","chatgpt_plan"]',
+    '["harness","prov","solo","other"]',
+  ]);
+  // Same runtime id + model, same runtime: only the service tells them
+  // apart, so each label carries its service name.
+  assert.deepEqual(series.map((s) => s.label), [
+    'shared · prov · OpenAI API',
+    'shared · prov · ChatGPT plan',
+    'solo',
+  ]);
+  assert.deepEqual(series.map((s) => s.values), [[42], [28], [14]]);
+});
+
+test('foldSeries does not label service when it is not what tells rows apart', () => {
+  resetSeriesColors();
+  // Two non-named services on DIFFERENT models: the model name already
+  // differs and neither service always labels, so no service suffix
+  // appears.
+  const usage = {
+    range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1],
+    totals: T(), previous: T(), purposes: [], threads: [],
+    models: [
+      { runtime: 'harness', runtimeId: 'prov', model: 'alpha', service: 'other', ...T({ requests: 1, input: 10, output: 4 }) },
+      { runtime: 'harness', runtimeId: 'prov', model: 'beta', service: 'unknown', ...T({ requests: 1, input: 8, output: 2 }) },
+    ],
+    series: [
+      { at: B1, runtime: 'harness', runtimeId: 'prov', model: 'alpha', service: 'other', ...T({ requests: 1, input: 10, output: 4 }) },
+      { at: B1, runtime: 'harness', runtimeId: 'prov', model: 'beta', service: 'unknown', ...T({ requests: 1, input: 8, output: 2 }) },
+    ],
+  };
+  const series = foldSeries(usage, 'tokens', 6);
+  assert.deepEqual(series.map((s) => s.label), ['alpha', 'beta']);
+});
+
+test('foldSeries labels the named billing services even as the only series', () => {
+  resetSeriesColors();
+  // The plan/API choice is why service identity exists: a lone
+  // openai_api or chatgpt_plan series still names its billing route,
+  // while other and unknown stay quiet without a same-triple peer.
+  const row = (model, service, input, output) =>
+    ({ runtime: 'harness', runtimeId: 'prov', model, service, ...T({ requests: 1, input, output }) });
+  const usage = {
+    range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1],
+    totals: T(), previous: T(), purposes: [], threads: [],
+    models: [
+      row('solo-api', 'openai_api', 10, 4),
+      row('solo-plan', 'chatgpt_plan', 8, 2),
+      row('solo-other', 'other', 6, 1),
+      { runtime: 'agent', runtimeId: 'ag', model: 'solo-agent', service: 'unknown', ...T({ requests: 1, input: 5, output: 1 }) },
+    ],
+    series: [
+      { at: B1, ...row('solo-api', 'openai_api', 10, 4) },
+      { at: B1, ...row('solo-plan', 'chatgpt_plan', 8, 2) },
+      { at: B1, ...row('solo-other', 'other', 6, 1) },
+      { at: B1, runtime: 'agent', runtimeId: 'ag', model: 'solo-agent', service: 'unknown', ...T({ requests: 1, input: 5, output: 1 }) },
+    ],
+  };
+  const series = foldSeries(usage, 'tokens', 6);
+  assert.deepEqual(series.map((s) => s.label), [
+    'solo-api · OpenAI API',
+    'solo-plan · ChatGPT plan',
+    'solo-other',
+    'solo-agent',
+  ]);
+});
+
+test('serviceVisible labels named services always; others only when ambiguous', () => {
+  const amb = serviceAmbiguous([
+    { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'openai_api' },
+    { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'other' },
+  ]);
+  const api = { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'openai_api' };
+  const other = { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'other' };
+  const lonePlan = { runtime: 'harness', runtimeId: 'p', model: 'solo', service: 'chatgpt_plan' };
+  const loneOther = { runtime: 'harness', runtimeId: 'p', model: 'solo2', service: 'other' };
+  const agent = { runtime: 'agent', runtimeId: 'a', model: 'x' };
+  assert.equal(serviceNamed(api), true);
+  assert.equal(serviceNamed(lonePlan), true);
+  assert.equal(serviceNamed(other), false);
+  assert.equal(serviceNamed(agent), false);
+  assert.equal(serviceVisible(api, amb), true);        // named
+  assert.equal(serviceVisible(other, amb), true);      // ambiguous triple
+  assert.equal(serviceVisible(lonePlan, amb), true);   // named, not ambiguous
+  assert.equal(serviceVisible(loneOther, amb), false); // not named, not ambiguous
+  assert.equal(serviceVisible(agent, amb), false);     // unknown, not ambiguous
+  assert.equal(serviceVisible(api, new Set()), true);  // named needs no ambiguity set
 });
 
 test('breakdownSeries sums the four token fields into slots 1–4', () => {
@@ -198,19 +421,21 @@ test('bucketLabel honours the zone for hour and day buckets', () => {
 
 test('modelValue round-trips through parseModelValue', () => {
   const v = modelValue({ runtime: 'harness', runtimeId: 'open router', model: 'vendor/model:x' });
-  assert.deepEqual(parseModelValue(v), { runtime: 'harness', runtimeId: 'open router', model: 'vendor/model:x' });
-  assert.deepEqual(parseModelValue(''), { runtime: '', runtimeId: '', model: '' });
+  assert.deepEqual(parseModelValue(v), { runtime: 'harness', runtimeId: 'open router', model: 'vendor/model:x', service: 'unknown' });
+  assert.deepEqual(parseModelValue(modelValue({ runtime: 'harness', runtimeId: 'p', model: 'm', service: 'chatgpt_plan' })),
+    { runtime: 'harness', runtimeId: 'p', model: 'm', service: 'chatgpt_plan' });
+  assert.deepEqual(parseModelValue(''), { runtime: '', runtimeId: '', model: '', service: '' });
 });
 
 test('usageParams/callsParams map the shared filters, omitting empties', () => {
-  const f = { ...filters, range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn', status: 'error', conversation: 'c_1' };
+  const f = { ...filters, range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', service: 'chatgpt_plan', purpose: 'turn', status: 'error', conversation: 'c_1' };
   // The thread filter belongs to the requests listing: /usage never sees
   // it unless a caller passes it explicitly.
-  assert.deepEqual(usageParams(f), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn' });
+  assert.deepEqual(usageParams(f), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', service: 'chatgpt_plan', purpose: 'turn' });
   assert.equal('conversation' in usageParams(f), false);
   assert.equal(usageParams(f, { conversation: 'c_1' }).conversation, 'c_1');
-  assert.deepEqual(callsParams(f, { before: 7 }), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', purpose: 'turn', conversation: 'c_1', status: 'error', before: 7 });
-  const bare = usageParams({ ...filters, range: '', runtime: '', runtimeId: '', model: '', purpose: '', conversation: '' });
+  assert.deepEqual(callsParams(f, { before: 7 }), { range: '30d', runtime: 'agent', runtimeId: 'claude', model: 'opus', service: 'chatgpt_plan', purpose: 'turn', conversation: 'c_1', status: 'error', before: 7 });
+  const bare = usageParams({ ...filters, range: '', runtime: '', runtimeId: '', model: '', service: '', purpose: '', conversation: '' });
   assert.deepEqual(Object.entries(bare).filter(([, v]) => v !== undefined), []);
 });
 

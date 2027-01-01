@@ -17,6 +17,30 @@ import (
 // the job finished. A lost fact is loud, never a silent fallback read.
 var turnFactMisses atomic.Int64
 
+// servedModelSink is the turn's served-model recorder: the agent attempt's
+// report drain calls it on the job goroutine — never a runtime callback —
+// so the fact learns what actually served without the call ledger being
+// wired. A turn that never bound one (harness, studio, edit, resume,
+// follow) carries none.
+type servedModelSink func(string)
+
+// servedModelKey carries the send turn's served-model sink to the agent
+// attempt that drains its reports.
+type servedModelKey struct{}
+
+// withServedModelSink binds the fact's served-model recorder to the turn's
+// context for the agent attempt to find at its drain.
+func withServedModelSink(ctx context.Context, fn servedModelSink) context.Context {
+	return context.WithValue(ctx, servedModelKey{}, fn)
+}
+
+// servedModelSinkFrom answers the turn's served-model recorder, nil when
+// the turn wired none.
+func servedModelSinkFrom(ctx context.Context) servedModelSink {
+	fn, _ := ctx.Value(servedModelKey{}).(servedModelSink)
+	return fn
+}
+
 // turnFact accumulates the finished-turn fact one turn job publishes once, at
 // exit, to the live-turn surface that journaled it. The job builds it from
 // the aggregate it already owns: none-before-load until the room is read,
@@ -139,16 +163,33 @@ func (f *turnFact) eventLine(user entity.Message) {
 // dispatched marks the runtime chosen: resolved, or fallback when a BL-35
 // cover answered — providerID/modelID then name what answered, kept in the
 // fallback fields so the intended binding above them stays untouched.
-func (f *turnFact) dispatched(providerID, modelID string, usedFallback bool) {
+// service is the billing service the route's provider endpoint belonged to
+// at this moment — the resolved provider's own kind, the fallback's when a
+// cover answered, unknown for an agent route.
+func (f *turnFact) dispatched(providerID, modelID string, usedFallback bool, service enum.ProviderService) {
 	if f == nil {
 		return
 	}
 	if usedFallback {
 		f.fact.Resolution = enum.TurnFactFallback
 		f.fact.FallbackProviderID, f.fact.FallbackModelID = providerID, modelID
+	} else {
+		f.fact.Resolution = enum.TurnFactResolved
+	}
+	f.fact.DispatchedService = service
+}
+
+// servedModel records the model the agent reported serving the turn with.
+// The last nonempty report of the turn's attempts wins — each attempt's
+// report drain calls once — while the intended ModelID the binding falls
+// back to stays untouched. It runs on the job goroutine at the drain,
+// never from a runtime callback, through the sink withServedModelSink
+// binds for a send turn.
+func (f *turnFact) servedModel(model string) {
+	if f == nil || model == "" {
 		return
 	}
-	f.fact.Resolution = enum.TurnFactResolved
+	f.fact.ServedModelID = model
 }
 
 // handoffTurn marks the fact when this turn is a side room's handed work:

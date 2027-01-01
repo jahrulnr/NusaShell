@@ -5736,6 +5736,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
+        - { name: service, in: query, required: false, schema: { type: string, enum: [unknown, openai_api, chatgpt_plan, other] }, description: "The billing service captured at dispatch; narrows the model triple so one provider id + model never merges ChatGPT-plan and OpenAI-API rows. Anything else is 400." }
         - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string }, description: Only calls made for this room. }
       responses:
@@ -5833,6 +5834,7 @@ paths:
         - { name: runtime, in: query, required: false, schema: { type: string, enum: [harness, agent] } }
         - { name: runtimeId, in: query, required: false, schema: { type: string }, description: Provider id or agent id. }
         - { name: model, in: query, required: false, schema: { type: string } }
+        - { name: service, in: query, required: false, schema: { type: string, enum: [unknown, openai_api, chatgpt_plan, other] } }
         - { name: purpose, in: query, required: false, schema: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] } }
         - { name: conversation, in: query, required: false, schema: { type: string } }
         - { name: status, in: query, required: false, schema: { type: string, enum: [ok, error] } }
@@ -11843,21 +11845,23 @@ components:
       allOf:
         - $ref: "#/components/schemas/TelemetryTotals"
         - type: object
-          required: [at, runtime, runtimeId, model]
+          required: [at, runtime, runtimeId, model, service]
           properties:
             at: { type: string, format: date-time, description: "Bucket start in the window's zone." }
             runtime: { type: string, enum: [harness, agent, ""], description: "Empty on the folded `other` entry, which sums across runtimes." }
             runtimeId: { type: string }
             model: { type: string }
+            service: { $ref: "#/components/schemas/ProviderService", description: "`unknown` on the folded `other` entry." }
     TelemetryModelRow:
       allOf:
         - $ref: "#/components/schemas/TelemetryTotals"
         - type: object
-          required: [runtime, runtimeId, model]
+          required: [runtime, runtimeId, model, service]
           properties:
             runtime: { type: string, enum: [harness, agent] }
             runtimeId: { type: string }
             model: { type: string }
+            service: { $ref: "#/components/schemas/ProviderService" }
     TelemetryModelsOther:
       description: "The model groups folded past the usage report's 50-group cap: the same numeric fields summed, plus `count` of the folded groups. Present only when some were folded."
       allOf:
@@ -11893,9 +11897,13 @@ components:
         cacheCreationInput: { type: integer, nullable: true }
         output: { type: integer, nullable: true }
         total: { type: integer, nullable: true }
+    ProviderService:
+      type: string
+      enum: [unknown, openai_api, chatgpt_plan, other]
+      description: "The billing service a provider endpoint belonged to when the call was dispatched — `openai_api` for api.openai.com, `chatgpt_plan` for chatgpt.com, `other` for every other provider endpoint, `unknown` for agent calls and rows written before migration 0089. Captured at dispatch, so an endpoint edit never reclassifies old rows."
     TelemetryCall:
       type: object
-      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, rawUsage, outputEstimated, modelMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
+      required: [id, at, conversationId, title, deleted, runtime, runtimeId, model, service, purpose, stream, failed, statusCode, errorKind, error, finishReason, input, cacheRead, cacheWrite, output, rawUsage, outputEstimated, modelMs, costUsd, costEstimated, durationMs, ttftMs, requestBytes, messages, tools, toolSchemaBytes]
       properties:
         id: { type: integer, format: int64 }
         at: { type: string, format: date-time }
@@ -11905,6 +11913,7 @@ components:
         runtime: { type: string, enum: [harness, agent] }
         runtimeId: { type: string, description: "Provider id (harness) or agent id (agent)." }
         model: { type: string }
+        service: { $ref: "#/components/schemas/ProviderService" }
         purpose: { type: string, enum: [turn, compact, keepalive, title, guard, utility, image, video, speech, transcription, music] }
         stream: { type: boolean }
         failed: { type: boolean }
@@ -13319,7 +13328,7 @@ components:
 
     Provider:
       type: object
-      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, keySignInSupported, connection, models]
+      required: [id, name, style, endpoint, serviceLabel, service, credential, broken, stream, aggregator, signInSupported, keySignInSupported, connection, models]
       properties:
         id: { type: string, example: "openrouter" }
         name: { type: string, description: "Display name; may be empty." }
@@ -13328,6 +13337,12 @@ components:
           enum: [completion, responses, messages, generatecontent]
           description: Wire paradigm the provider speaks.
         endpoint: { type: string, format: uri, example: "https://openrouter.ai/api/v1" }
+        serviceLabel:
+          type: string
+          description: "The server's classification of the endpoint's known service — `ChatGPT plan` or `OpenAI API` — and the empty string for every other provider, so two providers sharing a name stay distinguishable. Derived from the exact endpoint host, never the provider or model name; read-only."
+        service:
+          $ref: "#/components/schemas/ProviderService"
+          description: "The same classification as the closed enum — the billing service a dispatched call captures and a stored picker preference keys on, so an endpoint edit cannot silently move a pin or recent onto the other service. `unknown` for a broken record; read-only like `serviceLabel`."
         credential:
           $ref: "#/components/schemas/ProviderCredential"
         broken:
@@ -13358,7 +13373,7 @@ components:
 
     ProviderWriteResult:
       type: object
-      required: [id, name, style, endpoint, credential, broken, stream, aggregator, signInSupported, keySignInSupported, connection, models, added, removed]
+      required: [id, name, style, endpoint, serviceLabel, service, credential, broken, stream, aggregator, signInSupported, keySignInSupported, connection, models, added, removed]
       description: |
         The provider projection plus the import outcome of the write that
         produced it — the response shape of `PUT /api/providers/{id}` and
@@ -13371,6 +13386,12 @@ components:
           enum: [completion, responses, messages, generatecontent]
           description: Wire paradigm the provider speaks.
         endpoint: { type: string, format: uri, example: "https://openrouter.ai/api/v1" }
+        serviceLabel:
+          type: string
+          description: "The server's classification of the endpoint's known service — `ChatGPT plan` or `OpenAI API` — and the empty string for every other provider, so two providers sharing a name stay distinguishable. Derived from the exact endpoint host, never the provider or model name; read-only."
+        service:
+          $ref: "#/components/schemas/ProviderService"
+          description: "The same classification as the closed enum — the billing service a dispatched call captures and a stored picker preference keys on. `unknown` for a broken record; read-only like `serviceLabel`."
         credential:
           $ref: "#/components/schemas/ProviderCredential"
         broken:

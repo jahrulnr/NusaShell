@@ -218,6 +218,7 @@ func (a *App) Check(ctx context.Context, q valueobject.GuardQuery) valueobject.G
 				Runtime:        enum.RuntimeHarness,
 				RuntimeID:      providerID,
 				Model:          modelID,
+				Service:        prov.ServiceKind(),
 				Purpose:        enum.CallPurposeGuard,
 				StatusCode:     http.StatusOK,
 				FinishReason:   finish,
@@ -225,7 +226,10 @@ func (a *App) Check(ctx context.Context, q valueobject.GuardQuery) valueobject.G
 				CacheRead:      ans.Usage.CacheReadTokens(),
 				Output:         ans.Usage.OutputTokens(),
 				CostUSD:        ans.CostUSD,
-				DurationMS:     decision.LatencyMS,
+				// The provider's dispatch-time answer decides whether a
+				// later catalog estimate may price this row's nil cost.
+				EstimateEligible: prov.AllowsCatalogCostEstimate(),
+				DurationMS:       decision.LatencyMS,
 			}
 			if err != nil {
 				appErr := apperror.As(err)

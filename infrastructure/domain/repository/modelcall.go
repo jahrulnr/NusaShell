@@ -11,9 +11,14 @@ import (
 // ModelCallFilter scopes model-call reads and aggregations. Empty fields
 // (and a nil Failed) match everything.
 type ModelCallFilter struct {
-	Runtime        enum.Runtime // "" = any
-	RuntimeID      string       // provider id or agent id
-	Model          string
+	Runtime   enum.Runtime // "" = any
+	RuntimeID string       // provider id or agent id
+	Model     string
+	// Service narrows to one captured billing service (enum.ProviderService);
+	// "" = any. It travels with the model triple so a selected group never
+	// folds a ChatGPT-plan row into an OpenAI-API one — or an old unknown
+	// row into either.
+	Service        enum.ProviderService
 	Purpose        enum.CallPurpose // "" = any
 	ConversationID string
 	Failed         *bool // nil = any

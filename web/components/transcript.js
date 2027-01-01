@@ -5,7 +5,9 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/prea
 import { renderInto, renderUserInto, disposeTree, handleCopyClick } from '../lib/markdown.js';
 import { historyItems, liveHistory, liveSegments, joinText, group, joinLiveWork, thoughtRuns, foldGhosts, placeSubagents, applyLiveEnd, toolEnding, chatOrigin, provenance, senderHead, turnEndDetails, turnSeconds, isQuietReply, foldHeartbeats, ownerResolution, reminderBody, reminderBodies, hookReminder, COMPACTING, askInline, replyPace } from '../lib/turn.js';
 import { queuedFor, watchQueued } from '../lib/queued.js';
-import { ToolRow, SubagentCard, DelegatedRow, Clip } from './toolcard.js';
+import { ToolRow } from './toolcard.js';
+import { SubagentCard, DelegatedRow } from './toolcard/subagent.js';
+import { Clip } from './toolcard/clip.js';
 import { Attachments, ToolMedia } from './media.js';
 import { ElicitationCard } from './elicitation.js';
 import { referencesFromStored, editReferences, insertReference } from '../lib/references.js';

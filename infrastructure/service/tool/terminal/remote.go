@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/ssh"
@@ -44,15 +45,57 @@ func (r Remote) Run(ctx context.Context, command, workspace string, stdin io.Rea
 	}
 	p, err := conn.Start(ctx, ssh.Command{Script: command, Dir: workspace, Stdin: stdin})
 	if err != nil {
+		if errors.Is(err, ssh.ErrStopUnconfirmed) {
+			// The exec was accepted but the process never reported:
+			// the remote end is unknown even though no Process exists.
+			_, _ = io.WriteString(output, "Remote process may still be running; SSH could not confirm it stopped.\n")
+		}
 		return dservice.ProcessExit{}, err
 	}
 	stop := context.AfterFunc(ctx, p.Kill)
 	defer stop()
-	exit := p.Drain(output)
-	if ctx.Err() != nil && exit.Err == nil && exit.Code == 0 {
-		return dservice.ProcessExit{Signal: exit.Signal, Err: ctx.Err()}, nil
+	probe := &lastWriter{w: output}
+	exit := p.Drain(probe)
+	if ctx.Err() != nil {
+		if errors.Is(exit.Err, ssh.ErrConnectionLost) || errors.Is(exit.Err, ssh.ErrStopUnconfirmed) {
+			// The remote end is unknown — the transport died or the stop
+			// could not be confirmed — and the caller must hear it.
+			if probe.midline() {
+				_, _ = io.WriteString(output, "\n")
+			}
+			_, _ = io.WriteString(output, "Remote process may still be running; SSH could not confirm it stopped.\n")
+		}
+		if exit.Err == nil && exit.Code == 0 {
+			return dservice.ProcessExit{Signal: exit.Signal, Err: ctx.Err()}, nil
+		}
 	}
 	return dservice.ProcessExit{Code: exit.Code, Signal: exit.Signal, Err: exit.Err}, nil
+}
+
+// lastWriter remembers whether the stream ended mid-line so a status
+// sentence appended afterwards can start on a fresh one.
+type lastWriter struct {
+	mu   sync.Mutex
+	w    io.Writer
+	n    int
+	last byte
+}
+
+func (l *lastWriter) Write(p []byte) (int, error) {
+	n, err := l.w.Write(p)
+	l.mu.Lock()
+	if n > 0 {
+		l.n += n
+		l.last = p[n-1]
+	}
+	l.mu.Unlock()
+	return n, err
+}
+
+func (l *lastWriter) midline() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.n > 0 && l.last != '\n'
 }
 
 // Sessions is the shared store with new sessions starting on the target.

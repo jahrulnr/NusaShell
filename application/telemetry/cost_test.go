@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -27,25 +26,6 @@ func (f *fakeCosts) EstimateCost(_ context.Context, m valueobject.UnpricedModel,
 	return 1, nil
 }
 
-// fakeProviders answers a fixed provider list.
-type fakeProviders struct {
-	list []aggregate.Provider
-	err  error
-}
-
-func (f *fakeProviders) List(context.Context) ([]aggregate.Provider, error) {
-	return f.list, f.err
-}
-
-func mustProvider(t *testing.T, id, endpoint string) aggregate.Provider {
-	t.Helper()
-	p, err := aggregate.NewProvider(id, id, endpoint, enum.StyleCompletion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
 // catalogWith is a small price list covering the test models.
 func catalogWith(t *testing.T) valueobject.PriceCatalog {
 	t.Helper()
@@ -64,33 +44,29 @@ func catalogWith(t *testing.T) valueobject.PriceCatalog {
 	})
 }
 
-// Unpriced harness and agent calls price through the catalog; calls on an
-// OpenRouter provider, a this-machine provider, and a deleted provider do
-// not.
+// estimateCosts prices every unpriced model the store reports when the
+// catalog knows it. Which rows the store reports is the eligibility each
+// writer saved when the call was recorded — this layer never re-derives
+// it from the provider's current endpoint, so a provider edited after
+// capture cannot leak a ChatGPT-plan, OpenRouter, or local row back in.
 func TestEstimateCostsThroughUsage(t *testing.T) {
 	costs := &fakeCosts{unpriced: []valueobject.UnpricedModel{
 		{Runtime: enum.RuntimeHarness, RuntimeID: "prov-ok", Model: "deepseek-v4.1-flash"},
 		{Runtime: enum.RuntimeAgent, RuntimeID: "claude", Model: "claude-haiku-5-5"},
-		{Runtime: enum.RuntimeHarness, RuntimeID: "prov-or", Model: "gpt-6-luna"},
 		{Runtime: enum.RuntimeHarness, RuntimeID: "prov-local", Model: "qwen3-7-max"},
-		{Runtime: enum.RuntimeHarness, RuntimeID: "prov-gone", Model: "qwen3-7-max"},
-	}}
-	providers := &fakeProviders{list: []aggregate.Provider{
-		mustProvider(t, "prov-ok", "https://api.example.com/v1"),
-		mustProvider(t, "prov-or", "https://openrouter.ai/api/v1"),
-		mustProvider(t, "prov-local", "http://localhost:11434/v1"),
+		{Runtime: enum.RuntimeHarness, RuntimeID: "prov-gone", Model: "gpt-6-luna"},
+		{Runtime: enum.RuntimeHarness, RuntimeID: "prov-x", Model: "not-in-catalog"},
 	}}
 	app := testApp(&fakeCalls{}, &fakeConvs{titles: map[string]string{}})
 	app.costs = costs
-	app.providers = providers
 	app.priceCatalog = catalogWith(t)
 	app.hasCatalog = true
 
 	if _, err := app.Usage(t.Context(), "7d", drepo.ModelCallFilter{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(costs.priced) != 2 {
-		t.Fatalf("priced = %+v, want the ok harness and the agent rows only", costs.priced)
+	if len(costs.priced) != 4 {
+		t.Fatalf("priced = %+v, want the four catalog-known rows", costs.priced)
 	}
 	if costs.priced[0].RuntimeID != "prov-ok" || costs.priced[1].Runtime != enum.RuntimeAgent {
 		t.Fatalf("priced rows = %+v", costs.priced)
@@ -105,7 +81,6 @@ func TestEstimateCostsFailuresAreSilent(t *testing.T) {
 	}}
 	app := testApp(&fakeCalls{}, &fakeConvs{titles: map[string]string{}})
 	app.costs = costs
-	app.providers = &fakeProviders{}
 	// No catalog yet: the pass is a no-op.
 	if _, err := app.Usage(t.Context(), "7d", drepo.ModelCallFilter{}); err != nil {
 		t.Fatal(err)

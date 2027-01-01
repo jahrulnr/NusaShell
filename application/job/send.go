@@ -1031,7 +1031,21 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 		}
-		fact.dispatched(rt.providerID, rt.modelID, rt.fallback != nil)
+		// The route's billing service is captured now, at dispatch: an
+		// endpoint edit before the terminal cannot reclassify what answered.
+		// rt.prov is the provider that actually resolved — the fallback's
+		// own when a cover ran — and an agent route has none, so it reads
+		// unknown.
+		dispatchedService := enum.ServiceUnknown
+		if rt.prov != nil {
+			dispatchedService = rt.prov.ServiceKind()
+		}
+		fact.dispatched(rt.providerID, rt.modelID, rt.fallback != nil, dispatchedService)
+		// The durable acceptance this turn runs rides the fact from
+		// dispatch on: the room-activity terminal names it so the tab
+		// that queued the send matches the drained turn back to its own
+		// input — never the words, only the id.
+		fact.fact.InputID = inputID
 		// The input line's own handoff marks the fact again — a deferred
 		// accept's identity only exists once the line does. The report
 		// read deferred above still lands on every exit — success,
@@ -1042,6 +1056,14 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// event, or a system line is not. The ctx continues into the guard
 		// replacement round below, which answers the same input.
 		ctx = withOwnerCarrier(ctx, user.OwnerChat())
+		// An agent's finished reports name the model that actually served —
+		// the fact's dispatched binding reads it, so the pick the room asked
+		// for and the model that answered stay separate. The sink rides the
+		// context to the attempt's report drain; harness and studio turns
+		// never set it.
+		if conv.Runtime() == enum.RuntimeAgent {
+			ctx = withServedModelSink(ctx, fact.servedModel)
+		}
 		err = ex.run(ctx, d, convID, conv, driver, user, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID)
 		if ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)

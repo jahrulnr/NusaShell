@@ -25,13 +25,13 @@ var _ drepo.ModelCalls = (*Repository)(nil)
 var _ drepo.ModelCallCosts = (*Repository)(nil)
 
 // unpricedCond is the one condition UnpricedModels and EstimateCost share:
-// a text call with tokens, no cost, and a provider- or agent-reported
-// output count.
-const unpricedCond = `cost_usd IS NULL AND model != '' AND output_estimated = 0 AND purpose IN ('turn','compact','keepalive','title','guard','utility') AND input + cache_read + cache_write + output > 0`
+// a text call with tokens, no cost, a provider- or agent-reported output
+// count, and the eligibility its writer saved at record time.
+const unpricedCond = `cost_usd IS NULL AND estimate_eligible = 1 AND model != '' AND output_estimated = 0 AND purpose IN ('turn','compact','keepalive','title','guard','utility') AND input + cache_read + cache_write + output > 0`
 
-const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total`
+const columns = `id,at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,estimate_eligible,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total,service`
 
-const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total`
+const insertColumns = `at_ms,conversation_id,runtime,runtime_id,model,purpose,stream,failed,status_code,error_kind,error,finish_reason,input,cache_read,cache_write,output,cost_usd,cost_estimated,estimate_eligible,duration_ms,ttft_ms,request_bytes,messages,tools,tool_schema_bytes,output_estimated,model_ms,raw_input,raw_cache_read,raw_cache_write,raw_cache_creation_input,raw_output,raw_total,service`
 
 // Record implements the repository port. A zero At is stored as the
 // current time; a nil CostUSD stores NULL (no price set).
@@ -48,13 +48,28 @@ func (r *Repository) Record(ctx context.Context, c valueobject.ModelCall) error 
 	if c.CostEstimated {
 		estimated = 1
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	eligible := 0
+	if c.EstimateEligible {
+		eligible = 1
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO model_calls(`+insertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		at.UnixMilli(), c.ConversationID, string(c.Runtime), c.RuntimeID, c.Model, string(c.Purpose),
 		c.Stream, c.Failed, c.StatusCode, c.ErrorKind, c.Error, c.FinishReason,
-		c.Input, c.CacheRead, c.CacheWrite, c.Output, cost, estimated, c.DurationMS, c.TTFTMS,
+		c.Input, c.CacheRead, c.CacheWrite, c.Output, cost, estimated, eligible, c.DurationMS, c.TTFTMS,
 		c.RequestBytes, c.Messages, c.Tools, c.ToolSchemaBytes, c.OutputEstimated, c.ModelMS,
-		c.RawUsage.Input, c.RawUsage.CacheRead, c.RawUsage.CacheWrite, c.RawUsage.CacheCreationInput, c.RawUsage.Output, c.RawUsage.Total)
+		c.RawUsage.Input, c.RawUsage.CacheRead, c.RawUsage.CacheWrite, c.RawUsage.CacheCreationInput, c.RawUsage.Output, c.RawUsage.Total,
+		serviceValue(c.Service))
 	return err
+}
+
+// serviceValue normalizes the captured service for storage: a zero,
+// missing, or unrecognized value writes unknown, the same default the
+// column gives rows that predate it.
+func serviceValue(s enum.ProviderService) string {
+	if parsed, ok := enum.ParseProviderService(string(s)); ok {
+		return string(parsed)
+	}
+	return string(enum.ServiceUnknown)
 }
 
 func scan(row interface{ Scan(...any) error }) (valueobject.ModelCall, error) {
@@ -62,18 +77,22 @@ func scan(row interface{ Scan(...any) error }) (valueobject.ModelCall, error) {
 	var at int64
 	var runtime, purpose string
 	var cost sql.NullFloat64
-	var estimated int
+	var estimated, eligible int
+	var service string
 	if err := row.Scan(&c.ID, &at, &c.ConversationID, &runtime, &c.RuntimeID, &c.Model, &purpose,
 		&c.Stream, &c.Failed, &c.StatusCode, &c.ErrorKind, &c.Error, &c.FinishReason,
-		&c.Input, &c.CacheRead, &c.CacheWrite, &c.Output, &cost, &estimated, &c.DurationMS, &c.TTFTMS,
+		&c.Input, &c.CacheRead, &c.CacheWrite, &c.Output, &cost, &estimated, &eligible, &c.DurationMS, &c.TTFTMS,
 		&c.RequestBytes, &c.Messages, &c.Tools, &c.ToolSchemaBytes, &c.OutputEstimated, &c.ModelMS,
-		&c.RawUsage.Input, &c.RawUsage.CacheRead, &c.RawUsage.CacheWrite, &c.RawUsage.CacheCreationInput, &c.RawUsage.Output, &c.RawUsage.Total); err != nil {
+		&c.RawUsage.Input, &c.RawUsage.CacheRead, &c.RawUsage.CacheWrite, &c.RawUsage.CacheCreationInput, &c.RawUsage.Output, &c.RawUsage.Total,
+		&service); err != nil {
 		return valueobject.ModelCall{}, err
 	}
 	c.At = time.UnixMilli(at).UTC()
 	c.Runtime = enum.Runtime(runtime)
 	c.Purpose, _ = enum.ParseCallPurpose(purpose)
+	c.Service, _ = enum.ParseProviderService(service)
 	c.CostEstimated = estimated != 0
+	c.EstimateEligible = eligible != 0
 	if cost.Valid {
 		v := cost.Float64
 		c.CostUSD = &v
@@ -105,6 +124,10 @@ func where(f drepo.ModelCallFilter, from, to time.Time) (string, []any) {
 	if f.Model != "" {
 		conds = append(conds, `model = ?`)
 		args = append(args, f.Model)
+	}
+	if f.Service != "" {
+		conds = append(conds, `service = ?`)
+		args = append(args, string(f.Service))
 	}
 	if f.Purpose != "" {
 		conds = append(conds, `purpose = ?`)
@@ -233,9 +256,9 @@ func (r *Repository) series(ctx context.Context, q drepo.UsageQuery, conds strin
 	bucket := `((at_ms + ?) / ?) * ? - ?`
 	queryArgs := []any{offsetMS, bucketMS, bucketMS, offsetMS}
 	queryArgs = append(queryArgs, args...)
-	query := `SELECT ` + bucket + ` AS bucket_start, runtime, runtime_id, model, ` + totalsColumns +
+	query := `SELECT ` + bucket + ` AS bucket_start, runtime, runtime_id, model, service, ` + totalsColumns +
 		` FROM model_calls` + conds +
-		` GROUP BY bucket_start, runtime, runtime_id, model ORDER BY bucket_start, runtime, runtime_id, model`
+		` GROUP BY bucket_start, runtime, runtime_id, model, service ORDER BY bucket_start, runtime, runtime_id, model, service`
 	rows, err := r.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, err
@@ -245,22 +268,23 @@ func (r *Repository) series(ctx context.Context, q drepo.UsageQuery, conds strin
 	for rows.Next() {
 		var b valueobject.UsageBucket
 		var start int64
-		var runtime string
-		if err := rows.Scan(&start, &runtime, &b.RuntimeID, &b.Model,
+		var runtime, service string
+		if err := rows.Scan(&start, &runtime, &b.RuntimeID, &b.Model, &service,
 			&b.Requests, &b.Failed, &b.Input, &b.CacheRead, &b.CacheWrite, &b.Output,
 			&b.CostUSD, &b.Priced, &b.Estimated, &b.DurationMS, &b.TTFTMS, &b.TTFTCount); err != nil {
 			return nil, err
 		}
 		b.Start = time.UnixMilli(start).UTC()
 		b.Runtime = enum.Runtime(runtime)
+		b.Service, _ = enum.ParseProviderService(service)
 		out = append(out, b)
 	}
 	return out, rows.Err()
 }
 
 func (r *Repository) models(ctx context.Context, conds string, args []any) ([]valueobject.UsageGroup, error) {
-	query := `SELECT runtime, runtime_id, model, ` + totalsColumns + ` FROM model_calls` + conds +
-		` GROUP BY runtime, runtime_id, model ORDER BY (SUM(input)+SUM(cache_read)+SUM(cache_write)+SUM(output)) DESC, runtime, runtime_id, model`
+	query := `SELECT runtime, runtime_id, model, service, ` + totalsColumns + ` FROM model_calls` + conds +
+		` GROUP BY runtime, runtime_id, model, service ORDER BY (SUM(input)+SUM(cache_read)+SUM(cache_write)+SUM(output)) DESC, runtime, runtime_id, model, service`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -269,13 +293,14 @@ func (r *Repository) models(ctx context.Context, conds string, args []any) ([]va
 	out := []valueobject.UsageGroup{}
 	for rows.Next() {
 		var g valueobject.UsageGroup
-		var runtime string
-		if err := rows.Scan(&runtime, &g.RuntimeID, &g.Model,
+		var runtime, service string
+		if err := rows.Scan(&runtime, &g.RuntimeID, &g.Model, &service,
 			&g.Requests, &g.Failed, &g.Input, &g.CacheRead, &g.CacheWrite, &g.Output,
 			&g.CostUSD, &g.Priced, &g.Estimated, &g.DurationMS, &g.TTFTMS, &g.TTFTCount); err != nil {
 			return nil, err
 		}
 		g.Runtime = enum.Runtime(runtime)
+		g.Service, _ = enum.ParseProviderService(service)
 		out = append(out, g)
 	}
 	return out, rows.Err()

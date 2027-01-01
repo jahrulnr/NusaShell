@@ -98,3 +98,36 @@ func TestProviderAPIFamily(t *testing.T) {
 		})
 	}
 }
+
+// The service label and kind are read off the exact endpoint host, never
+// off the provider name: the two OpenAI surfaces classify distinctly
+// while every other endpoint — lookalike hosts included — is other.
+func TestProviderServiceLabel(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		endpoint string
+		want     string
+		kind     enum.ProviderService
+	}{
+		{"chatgpt plan host", "https://chatgpt.com/backend-api/codex", "ChatGPT plan", enum.ServiceChatGPTPlan},
+		{"openai api host", "https://api.openai.com/v1", "OpenAI API", enum.ServiceOpenAIAPI},
+		{"host match ignores case and path", "HTTPS://CHATGPT.COM/backend-api/codex", "ChatGPT plan", enum.ServiceChatGPTPlan},
+		{"openrouter", "https://openrouter.ai/api/v1", "", enum.ServiceOther},
+		{"localhost", "http://localhost:11434/v1", "", enum.ServiceOther},
+		{"chatgpt lookalike subdomain", "https://chatgpt.com.evil.test/v1", "", enum.ServiceOther},
+		{"chatgpt lookalike prefix", "https://notchatgpt.com/v1", "", enum.ServiceOther},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, err := NewProvider("g", "n", c.endpoint, enum.StyleCompletion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := g.ServiceLabel(); got != c.want {
+				t.Fatalf("ServiceLabel() = %q, want %q", got, c.want)
+			}
+			if got := g.ServiceKind(); got != c.kind {
+				t.Fatalf("ServiceKind() = %q, want %q", got, c.kind)
+			}
+		})
+	}
+}

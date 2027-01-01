@@ -22,9 +22,6 @@ import (
 )
 
 const (
-	// startWait bounds how long a command may take to report its process
-	// id, which it does before anything of its own runs.
-	startWait = 20 * time.Second
 	// drainWait is how long output may keep coming once the command itself
 	// has exited: a child it left behind can hold the stream open.
 	drainWait = 2 * time.Second
@@ -34,6 +31,11 @@ const (
 	// id, without which the command cannot be ended on the target.
 	cancelGrace = 5 * time.Second
 )
+
+// startWait bounds how long a command may take to report its process
+// id, which it does before anything of its own runs; the bound covers
+// the channel open too. A variable so a test can shorten it.
+var startWait = 20 * time.Second
 
 // Command is one process to start on the target.
 type Command struct {
@@ -115,9 +117,62 @@ func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 		execLine = "exec /bin/sh -c " + quote(b.String())
 	}
 
+	returned := make(chan struct{})
+	defer close(returned)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// OpenChannel cannot be canceled and x/crypto frees the goroutine
+	// waiting on it only when the transport dies, so the open runs under
+	// the same startWait budget as the rest of the start and under the
+	// caller's context: whichever fires while the open is unanswered
+	// closes this connection — the pool dials again on the next call,
+	// and the target's other channels end with it. A channel that still
+	// opens after the caller is gone is closed before it can run.
+	var mu sync.Mutex
+	var openCh ssh.Channel
+	late := time.AfterFunc(startWait, func() {
+		mu.Lock()
+		ch := openCh
+		mu.Unlock()
+		if ch == nil {
+			c.close()
+			return
+		}
+		// The escalation is armed before the close: Close itself can
+		// block on a transport whose writes are stuck.
+		time.AfterFunc(cancelGrace, func() {
+			select {
+			case <-returned:
+			default:
+				c.close()
+			}
+		})
+		_ = ch.Close()
+	})
+	defer late.Stop()
+	stopOpen := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		pending := openCh == nil
+		mu.Unlock()
+		if pending {
+			c.close()
+		}
+	})
+	defer stopOpen()
+
 	ch, reqs, err := c.client.OpenChannel("session", nil)
+	mu.Lock()
+	if err == nil {
+		openCh = ch
+	}
+	mu.Unlock()
+	stopOpen()
 	if err != nil {
-		if !c.live() {
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case !c.live():
 			return nil, ErrConnectionLost
 		}
 		return nil, fmt.Errorf("the remote machine refused another command (its limit is MaxSessions in sshd_config; end a session you no longer need): %w", err)
@@ -126,16 +181,57 @@ func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 	go p.watch(reqs)
 	// Closing the channel leaves a command running, so a stop that comes
 	// before the command reports in waits a moment for the id to kill. A
-	// host that never answers has its channel closed.
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(cancelGrace, func() { _ = ch.Close() }) })
+	// host that never answers has its channel closed, and one that never
+	// answers the close gets its transport closed after one more grace —
+	// the only way a stuck request is freed. A start that already
+	// answered keeps its connection.
+	stop := context.AfterFunc(ctx, func() {
+		time.AfterFunc(cancelGrace, func() {
+			select {
+			case <-returned:
+				return
+			default:
+			}
+			// Armed before the close, which can itself block on a stuck
+			// transport write.
+			time.AfterFunc(cancelGrace, func() {
+				select {
+				case <-returned:
+				default:
+					c.close()
+				}
+			})
+			_ = ch.Close()
+		})
+	})
+	execSent, execRefused := false, false
 	fail := func(err error) (*Process, error) {
 		stop()
 		_ = ch.Close()
+		// Once the exec request was dispatched the remote may be running:
+		// unless the server answered no, or an exit already confirmed how
+		// it ended, the failure is unconfirmed — a canceled caller sees
+		// both truths at once.
+		unconfirmed := execSent && !execRefused && !(p.done() && p.exit.Err == nil)
 		switch {
 		case ctx.Err() != nil:
+			if unconfirmed {
+				return nil, errors.Join(ctx.Err(), ErrStopUnconfirmed)
+			}
 			return nil, ctx.Err()
 		case !c.live():
+			if unconfirmed {
+				return nil, errors.Join(ErrConnectionLost, ErrStopUnconfirmed)
+			}
 			return nil, ErrConnectionLost
+		}
+		if unconfirmed {
+			// The recorded end says how the transport accounted for the
+			// process — a lost connection is part of the answer.
+			if p.done() && p.exit.Err != nil {
+				return nil, errors.Join(err, p.exit.Err, ErrStopUnconfirmed)
+			}
+			return nil, errors.Join(err, ErrStopUnconfirmed)
 		}
 		return nil, err
 	}
@@ -153,8 +249,10 @@ func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 	if ctx.Err() != nil {
 		return fail(ctx.Err())
 	}
+	execSent = true
 	ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{execLine}))
 	if err != nil || !ok {
+		execRefused = err == nil
 		return fail(errors.New("the remote machine refused to run a command"))
 	}
 	if lead != "" {
@@ -164,8 +262,6 @@ func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 			return fail(err)
 		}
 	}
-	late := time.AfterFunc(startWait, func() { _ = ch.Close() })
-	defer late.Stop()
 	marker := []byte("\x1e" + nonce + ":")
 	var seen []byte
 	buf := make([]byte, 4096)
@@ -204,6 +300,13 @@ func (c *Conn) Start(ctx context.Context, cmd Command) (*Process, error) {
 	}
 	if !stop() || ctx.Err() != nil {
 		p.Kill()
+		// The pid is known but the kill may not have landed: an
+		// unconfirmed end travels with the cancel instead of being
+		// flattened into it.
+		if exit := p.Wait(); exit.Err != nil &&
+			(errors.Is(exit.Err, ErrStopUnconfirmed) || errors.Is(exit.Err, ErrConnectionLost)) {
+			return nil, errors.Join(ctx.Err(), ErrStopUnconfirmed)
+		}
 		return nil, ctx.Err()
 	}
 	switch {
@@ -295,6 +398,11 @@ func (p *Process) Drain(w io.Writer) Exit {
 		}
 	}()
 	exit := p.Wait()
+	// A confirmed exit may keep streaming — a child it left behind can
+	// hold the stream open — so output still arriving earns another
+	// quiet window. An end nobody confirmed gets an absolute bound:
+	// output flowing does not extend it.
+	confirmed := exit.Err == nil
 	quiet := time.NewTimer(drainWait)
 	defer quiet.Stop()
 	for {
@@ -302,18 +410,27 @@ func (p *Process) Drain(w io.Writer) Exit {
 		case <-copied:
 			return exit
 		case <-moved:
-			quiet.Reset(drainWait)
+			if confirmed {
+				quiet.Reset(drainWait)
+			}
 			continue
 		case <-quiet.C:
 		}
-		// The close frees the reader once the host answers it.
-		_ = p.ch.Close()
-		select {
-		case <-copied:
-		case <-time.After(drainWait):
-		}
-		return exit
+		break
 	}
+	// The close frees the reader once the host answers it.
+	_ = p.ch.Close()
+	select {
+	case <-copied:
+		return exit
+	case <-time.After(drainWait):
+	}
+	// A host that never answers the close gets its transport closed —
+	// the pool dials again on the next call. The dead transport is what
+	// finishes the reader, so it is waited for rather than abandoned.
+	p.conn.close()
+	<-copied
+	return exit
 }
 
 func (p *Process) done() bool {
@@ -368,9 +485,16 @@ func (p *Process) Interrupt() error {
 // answers, and nobody waits for it.
 func (p *Process) Kill() {
 	p.killed.Do(func() {
-		_ = p.signalKill()
+		// The end is recorded before the channel closes so the watcher
+		// cannot answer first with a plainer — and wrong — account. An
+		// exit the remote already confirmed stands; a kill that could
+		// not be confirmed says so instead of claiming the process died.
+		if err := p.signalKill(); err != nil {
+			p.end(Exit{Err: errors.Join(ErrStopUnconfirmed, err)})
+		} else {
+			p.end(Exit{Signal: "signal: killed"})
+		}
 		_ = p.ch.Close()
-		p.end(Exit{Signal: "signal: killed"})
 	})
 }
 
@@ -388,7 +512,7 @@ func (p *Process) Stop() error {
 // is the error the caller reports.
 func (p *Process) signalKill() error {
 	if p.done() {
-		return nil
+		return p.unconfirmed()
 	}
 	var sigErr error
 	if err := p.request("KILL"); err != nil {
@@ -396,7 +520,7 @@ func (p *Process) signalKill() error {
 	}
 	select {
 	case <-p.exited:
-		return nil
+		return p.unconfirmed()
 	case <-time.After(500 * time.Millisecond):
 	}
 	if err := p.signal("KILL"); err != nil {
@@ -404,10 +528,21 @@ func (p *Process) signalKill() error {
 	}
 	select {
 	case <-p.exited:
-		return nil
+		return p.unconfirmed()
 	case <-time.After(drainWait):
 	}
 	return cmp.Or(sigErr, errors.New("the remote process did not end"))
+}
+
+// unconfirmed answers nil only when the recorded end proves the remote
+// process is gone. An end the transport merely reported — the connection
+// dropped before an exit status arrived — says nothing about the target,
+// so it is an error, not a confirmation.
+func (p *Process) unconfirmed() error {
+	if p.exit.Err != nil {
+		return p.exit.Err
+	}
+	return nil
 }
 
 // request asks the server to signal the channel's process.
@@ -434,7 +569,39 @@ func (p *Process) signal(name string) error {
 // Output runs a script in the home directory and returns what it printed
 // on stdout; a nonzero exit is an error carrying stderr.
 func (c *Conn) Output(ctx context.Context, script string, stdin io.Reader) ([]byte, error) {
-	s, err := c.client.NewSession()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// NewSession cannot be canceled; a channel open that goes unanswered
+	// is freed the same way Start frees its own — the transport closes
+	// and the pool dials again on the next call.
+	type opened struct {
+		s   *ssh.Session
+		err error
+	}
+	res := make(chan opened, 1)
+	go func() {
+		s, err := c.client.NewSession()
+		res <- opened{s, err}
+	}()
+	var s *ssh.Session
+	var err error
+	select {
+	case r := <-res:
+		s, err = r.s, r.err
+	case <-ctx.Done():
+		// An open that already answered is used even though the caller
+		// is gone: only one still waiting is cut loose with the
+		// transport.
+		select {
+		case r := <-res:
+			s, err = r.s, r.err
+		default:
+			c.close()
+			<-res
+			return nil, ctx.Err()
+		}
+	}
 	if err != nil {
 		if !c.live() {
 			return nil, ErrConnectionLost
@@ -446,9 +613,25 @@ func (c *Conn) Output(ctx context.Context, script string, stdin io.Reader) ([]by
 	s.Stdin, s.Stdout, s.Stderr = stdin, &out, &errs
 	line := "exec /bin/sh -c " + quote(script)
 	if !c.windows {
-		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
-		defer stop()
-		err = s.Run(line)
+		done := make(chan error, 1)
+		go func() { done <- s.Run(line) }()
+		select {
+		case err = <-done:
+		case <-ctx.Done():
+			_ = s.Close()
+			select {
+			case err = <-done:
+			case <-time.After(cancelGrace):
+				// A host that never answers the close gets its
+				// transport closed — the only way the session's
+				// pending request is freed.
+				c.close()
+				select {
+				case err = <-done:
+				case <-time.After(cancelGrace):
+				}
+			}
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -475,8 +658,13 @@ func (c *Conn) Output(ctx context.Context, script string, stdin io.Reader) ([]by
 		_ = s.Signal(ssh.SIGKILL)
 		_ = s.Close()
 		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
+		case err = <-done:
+		case <-time.After(cancelGrace):
+			c.close()
+			select {
+			case err = <-done:
+			case <-time.After(cancelGrace):
+			}
 		}
 		return nil, ctx.Err()
 	}

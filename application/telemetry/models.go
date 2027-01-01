@@ -89,10 +89,11 @@ func sortModelGroups(groups []valueobject.UsageGroup) {
 }
 
 // seriesKey identifies one model group across the models breakdown and
-// the series: the same (runtime, runtime id, model) triple the
-// repository groups by.
-func seriesKey(runtime enum.Runtime, runtimeID, model string) string {
-	return string(runtime) + "\x00" + runtimeID + "\x00" + model
+// the series: the same (runtime, runtime id, model, service) tuple the
+// repository groups by — service keeps a provider's ChatGPT-plan rows
+// apart from its OpenAI-API ones.
+func seriesKey(runtime enum.Runtime, runtimeID, model string, service enum.ProviderService) string {
+	return string(runtime) + "\x00" + runtimeID + "\x00" + model + "\x00" + service.String()
 }
 
 // capUsageSeries applies the report's model cap to the time series:
@@ -108,7 +109,7 @@ func capUsageSeries(series []valueobject.UsageBucket, kept []valueobject.UsageGr
 	}
 	top := make(map[string]bool, len(kept))
 	for _, g := range kept {
-		top[seriesKey(g.Runtime, g.RuntimeID, g.Model)] = true
+		top[seriesKey(g.Runtime, g.RuntimeID, g.Model, g.Service)] = true
 	}
 	out := make([]valueobject.UsageBucket, 0, len(series))
 	var start time.Time
@@ -126,7 +127,7 @@ func capUsageSeries(series []valueobject.UsageBucket, kept []valueobject.UsageGr
 			flush()
 			start = b.Start
 		}
-		if top[seriesKey(b.Runtime, b.RuntimeID, b.Model)] {
+		if top[seriesKey(b.Runtime, b.RuntimeID, b.Model, b.Service)] {
 			out = append(out, b)
 			continue
 		}

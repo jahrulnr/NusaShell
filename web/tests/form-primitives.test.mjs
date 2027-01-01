@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
-import { readdirSync, readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { installDOM, doc, Ev } from './dom.mjs';
@@ -22,10 +22,10 @@ const mount = (vnode) => {
 };
 
 test('no component file keeps a private inputCls or areaCls', () => {
-  for (const name of readdirSync(COMPONENTS).filter((n) => n.endsWith('.js'))) {
-    const src = readFileSync(join(COMPONENTS, name), 'utf8');
-    assert.ok(!/\binputCls\b/.test(src), `${name} still names inputCls`);
-    assert.ok(!/\bareaCls\b/.test(src), `${name} still names areaCls`);
+  for (const file of globSync(join(COMPONENTS, '**/*.js'))) {
+    const src = readFileSync(file, 'utf8');
+    assert.ok(!/\binputCls\b/.test(src), `${file} still names inputCls`);
+    assert.ok(!/\bareaCls\b/.test(src), `${file} still names areaCls`);
   }
 });
 

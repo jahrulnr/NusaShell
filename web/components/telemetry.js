@@ -11,7 +11,8 @@ import {
   modelValue, parseModelValue, loadUsage, loadCalls, loadGuard, loadServerLog, loadDiagnostics, loadSystem,
   modelsPage, setModelsQuery, loadMoreModels, onModelsPage,
   fmtCount, fmtUsd, fmtCost, fmtBytes, fmtMs, fmtUptime, fmtRate, fmtPct, totalsMetric, delta, speed,
-  seriesColor, seriesVar, modelKey, foldSeries, breakdownSeries, bucketTotals, bucketLabel, bucketTitle,
+  seriesColor, seriesVar, modelKey, serviceAmbiguous, serviceLabel, serviceOf, serviceVisible,
+  foldSeries, breakdownSeries, bucketTotals, bucketLabel, bucketTitle,
   clockTime, dayTime,
 } from '../lib/telemetry.js';
 import { cx, Button, ErrorBlock, IconButton, Select, Spinner, Tabs, TextInput, Toggle, relTime, fmtTokens } from './ui.js';
@@ -81,7 +82,7 @@ function useModelOptions(deps, extra = {}) {
   const key = deps.join('|');
   useEffect(() => {
     let alive = true;
-    loadUsage({ ...filters, runtimeId: '', model: '' }, extra)
+    loadUsage({ ...filters, runtimeId: '', model: '', service: '' }, extra)
       .then((u) => { if (alive) setModels(u.models || []); })
       .catch(() => {});
     return () => { alive = false; };
@@ -90,10 +91,17 @@ function useModelOptions(deps, extra = {}) {
 }
 
 function ModelSelect({ models, bump }) {
-  const value = filters.model ? modelValue({ runtime: filters.runtime, runtimeId: filters.runtimeId, model: filters.model }) : '';
+  const value = filters.model ? modelValue({ runtime: filters.runtime, runtimeId: filters.runtimeId, model: filters.model, service: filters.service }) : '';
+  // Groups sharing runtime id and model but differing by service get the
+  // service label in their option text — the values already differ. The
+  // two named billing services label themselves even alone.
+  const ambiguous = useMemo(() => serviceAmbiguous(models), [models]);
   const options = useMemo(
-    () => [{ value: '', text: 'All models' }, ...models.map((m) => ({ value: modelValue(m), text: `${m.model} · ${m.runtimeId}` }))],
-    [models],
+    () => [{ value: '', text: 'All models' }, ...models.map((m) => {
+      const svc = serviceVisible(m, ambiguous) ? ` · ${serviceLabel(serviceOf(m))}` : '';
+      return { value: modelValue(m), text: `${m.model} · ${m.runtimeId}${svc}` };
+    })],
+    [models, ambiguous],
   );
   return html`<${Select} dense label="Model" value=${value} options=${options}
     onChange=${(v) => { setFilters(parseModelValue(v)); bump(); }} />`;
@@ -206,15 +214,17 @@ function ModelTableHead() {
 }
 
 // ModelTableRow is one model-group row of the Top models card — the
-// report's capped rows and the filter page's rows share it.
-function ModelTableRow({ m, rank, onPick }) {
+// report's capped rows and the filter page's rows share it. service is
+// the label the parent resolved for rows whose runtime id + model carry
+// more than one billing service; '' leaves the subtext as the id alone.
+function ModelTableRow({ m, rank, onPick, service = '' }) {
   return html`<button type="button" onClick=${() => onPick(m)} class=${cx(MODEL_ROW, 'rounded-md hover:bg-hover')}>
     <span class=${MODEL_NAME}>
       <span class="text-faint tabular-nums shrink-0 text-2xs w-4 text-right">${rank}</span>
       <span class="size-2 rounded-sm shrink-0 self-center" style=${{ background: seriesColor(modelKey(m)) }}></span>
       <span class="flex-1 min-w-0 flex @xl:block items-baseline gap-2">
         <span class="block font-medium truncate shrink-0 max-w-full" title=${m.model}>${m.model}</span>
-        <span class="block min-w-0 text-2xs text-faint truncate">${m.runtimeId}</span>
+        <span class="block min-w-0 text-2xs text-faint truncate">${m.runtimeId}${service ? ` · ${service}` : ''}</span>
       </span>
     </span>
     <span class="tabular-nums text-right whitespace-nowrap">${fmtCount(m.requests)}</span>
@@ -249,6 +259,8 @@ function ModelsOtherRow({ other }) {
 // the server's rows when ready, Load more while a page remains.
 function ModelsFilterRows({ onPick }) {
   const mq = modelsPage;
+  const ambiguous = serviceAmbiguous(mq.rows);
+  const svc = (m) => (serviceVisible(m, ambiguous) ? serviceLabel(serviceOf(m)) : '');
   return html`<div class="@container">
     <${ModelTableHead} />
     ${mq.state === 'loading' && mq.rows.length === 0
@@ -257,7 +269,7 @@ function ModelsFilterRows({ onPick }) {
         ? html`<p class="text-muted text-sm py-6 text-center">${mq.error}</p>`
         : mq.rows.length === 0
           ? html`<p class="text-muted text-sm py-6 text-center">No models match.</p>`
-          : mq.rows.map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${onPick} />`)}
+          : mq.rows.map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${onPick} service=${svc(m)} />`)}
     ${mq.state === 'ready' && mq.rows.length > 0 && mq.rows.length < mq.total && html`
       <div class="pt-2 text-center">
         <${Button} kind="ghost" busy=${mq.loadingMore} onClick=${loadMoreModels}>Load more</${Button}>
@@ -284,7 +296,7 @@ function OverviewTab({ onLoaded }) {
       (e) => setDoc((d) => (d.status === 'ready' ? { ...d, refreshing: false } : { status: 'error', error: errorText(e) })),
     );
   }, [onLoaded]);
-  useEffect(load, [load, filters.range, filters.runtime, filters.runtimeId, filters.model, filters.purpose]);
+  useEffect(load, [load, filters.range, filters.runtime, filters.runtimeId, filters.model, filters.service, filters.purpose]);
 
   if (doc.status === 'loading') {
     return html`<div>
@@ -299,13 +311,15 @@ function OverviewTab({ onLoaded }) {
     return html`<${ErrorBlock} title="Could not load usage" message=${doc.error} onRetry=${load} />`;
   }
   const u = doc.usage;
+  const ambiguousModels = serviceAmbiguous(u.models || []);
+  const modelSvc = (m) => (serviceVisible(m, ambiguousModels) ? serviceLabel(serviceOf(m)) : '');
   const labels = (u.buckets || []).map((b) => (u.bucket === 'hour' ? bucketTitle(b, 'hour', u.zone) : bucketLabel(b, 'day', u.zone)));
   const bt = bucketTotals(u);
   const spark = (kind) => bt.map((t) => totalsMetric(t, kind) ?? 0);
   const t = u.totals;
   const p = u.previous;
   const dim = doc.refreshing ? 'opacity-60 pointer-events-none' : '';
-  const pickModel = (m) => { setFilters({ runtime: m.runtime, runtimeId: m.runtimeId, model: m.model }); bump(); };
+  const pickModel = (m) => { setFilters({ runtime: m.runtime, runtimeId: m.runtimeId, model: m.model, service: serviceOf(m) }); bump(); };
 
   return html`<div class=${dim}>
     <${FilterRow}>
@@ -314,7 +328,7 @@ function OverviewTab({ onLoaded }) {
       <${Select} dense label="Purpose" value=${filters.purpose} options=${PURPOSE_OPTIONS}
         onChange=${(purpose) => { setFilters({ purpose }); bump(); }} />
       <${Select} dense label="Runtime" value=${filters.runtime} options=${RUNTIME_OPTIONS}
-        onChange=${(runtime) => { setFilters({ runtime, runtimeId: '', model: '' }); bump(); }} />
+        onChange=${(runtime) => { setFilters({ runtime, runtimeId: '', model: '', service: '' }); bump(); }} />
     </${FilterRow}>
     ${t.requests === 0 ? html`<${Card} title="Usage">
       <p class="text-muted text-sm py-6 text-center">No model calls in this range yet — NusaShell records each provider request and agent turn from this version on.</p>
@@ -375,7 +389,7 @@ function OverviewTab({ onLoaded }) {
             ? html`<p class="text-muted text-sm py-6 text-center">No models recorded in this range.</p>`
             : html`<div class="@container">
               <${ModelTableHead} />
-              ${(u.models || []).map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${pickModel} />`)}
+              ${(u.models || []).map((m, i) => html`<${ModelTableRow} key=${modelKey(m)} m=${m} rank=${i + 1} onPick=${pickModel} service=${modelSvc(m)} />`)}
               ${u.modelsOther && html`<${ModelsOtherRow} other=${u.modelsOther} />`}
             </div>`}
       </${Card}>
@@ -449,7 +463,7 @@ function RequestsTab({ onLoaded }) {
     setRows([]);
     setNext(null);
     load(null, false);
-  }, [filters.range, filters.runtime, filters.runtimeId, filters.model, filters.purpose, filters.status, filters.conversation]);
+  }, [filters.range, filters.runtime, filters.runtimeId, filters.model, filters.service, filters.purpose, filters.status, filters.conversation]);
 
   if (status === 'error') {
     return html`<div>
@@ -501,6 +515,7 @@ function RequestsTab({ onLoaded }) {
       ['Tools', fmtCount(c.tools)],
       ['Tool schema bytes', fmtCount(c.toolSchemaBytes)],
       ['Runtime', `${RUNTIME_LABELS[c.runtime] || c.runtime} · ${c.runtimeId}`],
+      ['Service', serviceLabel(serviceOf(c))],
     ];
     return html`<tr key=${c.id + 'd'}><td colspan="12" class="bg-raised/60 px-4 py-3">
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-x-4 gap-y-2 text-xs">
@@ -520,7 +535,7 @@ function RequestsTab({ onLoaded }) {
       <${Select} dense label="Purpose" value=${filters.purpose} options=${PURPOSE_OPTIONS}
         onChange=${(purpose) => { setFilters({ purpose }); bump(); }} />
       <${Select} dense label="Runtime" value=${filters.runtime} options=${RUNTIME_OPTIONS}
-        onChange=${(runtime) => { setFilters({ runtime, runtimeId: '', model: '' }); bump(); }} />
+        onChange=${(runtime) => { setFilters({ runtime, runtimeId: '', model: '', service: '' }); bump(); }} />
       <${Select} dense label="Status" value=${filters.status} options=${STATUS_OPTIONS}
         onChange=${(status) => { setFilters({ status }); bump(); }} />
       ${filters.conversation && html`<span class="inline-flex items-center gap-1.5 h-7 pl-2.5 pr-1 rounded-full border border-line text-xs bg-raised">

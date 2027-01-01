@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolSummary, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, senderHead, isPrompt, turnEnds, turnEndDetails, replyPace, toolRoom, shortHandle, reminderBody, reminderBodies, criticView } from '../lib/turn.js';
+import { newTurn, applyFrame, snapshotSegments, historyItems, liveHistory, liveSegments, joinText, group, thoughtRuns, foldGhosts, isGhostTool, toolFailed, closeStatus, toolEnding, userLayout, formatDuration, toolClock, provenance, chatOrigin, handoffTitle, relayName, senderHead, isPrompt, turnEnds, turnEndDetails, replyPace, reminderBody, reminderBodies } from '../lib/turn.js';
+import { toolSummary } from '../lib/tool-view/summary.js';
+import { toolRoom, shortHandle } from '../lib/tool-view/room.js';
+import { criticView } from '../lib/tool-view/fusion.js';
 
 const turn = () => newTurn({ turnId: 't1', requestId: 'r1', conversationId: 'c1', kind: 'send' });
 const frame = (type, payload, seq) => ({ type, payload, seq });

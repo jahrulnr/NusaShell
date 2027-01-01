@@ -9,10 +9,10 @@ import { state, useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind, isBossRoom, loadFusions } from '../lib/chat.js';
 import { studioModelServes } from '../lib/studio-capabilities.js';
-import { groupCatalogModels, modelRowId, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
+import { groupCatalogModels, catalogRowBinding, modelRowId, parseBindingKey, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
 import { normalizeSearchText, searchMatches } from '../lib/search.js';
 import { useFreshness } from '../lib/freshness.js';
-import { pinnedModelIds, recentModelIds, togglePinnedModel } from '../lib/model-prefs.js';
+import { bindingKey, migrateLegacyPrefs, pinnedBindingKeys, recentBindingKeys, togglePinnedBinding } from '../lib/model-prefs.js';
 import { readRecentFolders, recordRecentFolder, removeRecentFolder } from '../lib/recent-folders.js';
 import { Icon, iconSVG } from './icons.js';
 import { AgentOptionsNotice } from './agentbar.js';
@@ -20,6 +20,7 @@ import { FolderBrowser } from './folders.js';
 import { WindowedList } from './windowed-list.js';
 import { Button, cx, Popover, Spinner, ErrorBlock, Field, Select, TextInput, Toggle, fmtTokens, usePopoverTrigger } from './ui.js';
 import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, fallbackOffer, isBindingBroken, missingRowTitle } from '../lib/binding.js';
+import { providerDisplay } from '../lib/providers.js';
 import { AWAY_REASON } from '../lib/disclosures.js';
 import { roomFusion, sideEffort, fusionHasAgent, fusionSides, sidePicked, SIDES, leadOf } from '../lib/fusions.js';
 import { rootOf } from '../lib/place.js';
@@ -95,6 +96,54 @@ export function sideLabel(s, side) {
 // inputs must not rebuild it (web/AGENTS.md → Data growth).
 export const pickerRankStats = { calls: 0 };
 
+// rowKey is a catalog row's identity across the picker's lists — kind,
+// runtime id, and row id — so the same model id on two providers or an
+// agent never collides the way a bare id did.
+const rowKey = (r) => r.kind + ':' + (r.agentId || r.providerId) + ':' + r.id;
+
+// resolveBindingRows answers the catalog rows a stored preference key
+// list names, in stored order, each row once: the scope triple narrows
+// to one provider's or agent's rows at one service — the stored key's
+// own, so a Plan key never lands on the API route the endpoint became —
+// then the stored model picks the row, a variant member id landing on
+// its own provider's group. The first row a key resolves to wins, the
+// same first-match rule the flat catalog always had; a key naming
+// nothing resolves to no row.
+const resolveBindingRows = (index, keys) => {
+  const out = [];
+  const seen = new Set();
+  for (const key of keys) {
+    const t = parseBindingKey(key);
+    if (!t) continue;
+    const rows = index.get(JSON.stringify([t[0], t[1], t[3]]));
+    const hit = rows && rows.find((e) => e.models.has(t[2]));
+    if (hit && !seen.has(hit.rowKey)) {
+      seen.add(hit.rowKey);
+      out.push(hit.row);
+    }
+  }
+  return out;
+};
+
+// storedRowKeys answers the stored keys that resolve to one catalog row —
+// every key in the row's scope and service whose model the row answers
+// to, so a pin written under a variant member id clears with the row's
+// own id rather than surviving as a second entry for the same row, and a
+// pin of the other service stays untouched.
+const storedRowKeys = (index, keys, row) => {
+  const b = catalogRowBinding(row);
+  if (!b) return [];
+  const rows = index.get(JSON.stringify([b.runtime, b.runtimeId, b.service])) || [];
+  const entry = rows.find((e) => e.rowKey === rowKey(row));
+  if (!entry) return [];
+  const out = [];
+  for (const key of keys) {
+    const t = parseBindingKey(key);
+    if (t && t[0] === b.runtime && t[1] === b.runtimeId && t[3] === b.service && entry.models.has(t[2])) out.push(key);
+  }
+  return out;
+};
+
 // The picker's scroll body is one flat item list for WindowedList: section
 // heads, group heads, rows, Show-all buttons, and state notes are all items,
 // and only model/fusion/bare rows activate. The callbacks are module-level
@@ -123,7 +172,7 @@ export function studioCatalogGroups(providers, kind, needle = '') {
   return (providers || []).filter((g) => !g.broken).map((g) => {
     const models = groupCatalogModels((g.models || []).filter((m) => studioModelServes(m, kind)), { source: 'provider' })
       .filter((m) => searchMatches([m.name, m.id, g.id, g.name].join(' '), needle));
-    return { kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, models };
+    return { kind: 'provider', id: g.id, name: providerDisplay(g), broken: g.broken, models };
   }).filter((x) => x.models.length);
 }
 
@@ -374,10 +423,14 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       const pool = studio
         ? (g.models || []).filter((m) => studioModelServes(m, studio))
         : (g.models || []).filter((m) => m.listed !== false);
+      const pname = providerDisplay(g);
+      // The provider's service is the server's own classification of its
+      // endpoint — the same word a terminal binding and a stored key
+      // carry, so a row resolves only the service it currently is.
       const rows = groupCatalogModels(pool, { source: 'provider' })
-        .map((m) => ({ ...m, providerId: g.id, providerName: g.name || g.id, kind: 'provider', agentId: '' }));
+        .map((m) => ({ ...m, providerId: g.id, providerName: pname, kind: 'provider', agentId: '', service: g.service || 'unknown' }));
       if (rows.length) {
-        groups.push({ kind: 'provider', id: g.id, name: g.name || g.id, broken: g.broken, scopeId: g.id, rows });
+        groups.push({ kind: 'provider', id: g.id, name: pname, broken: g.broken, scopeId: g.id, rows });
         flat.push(...rows);
       }
     }
@@ -388,7 +441,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         // not the catalog, and it must not become the empty-list row.
         const unknown = st.report === 'unknown';
         const grouped = unknown ? [] : groupCatalogModels(st.list || [], { source: 'agent' });
-        const rows = grouped.map((m) => ({ ...m, providerId: 'agent:' + a.id, providerName: a.name || a.id, kind: 'agent', agentId: a.id }));
+        const rows = grouped.map((m) => ({ ...m, providerId: 'agent:' + a.id, providerName: a.name || a.id, kind: 'agent', agentId: a.id, service: 'unknown' }));
         // An agent whose list came back empty still runs — on a model only
         // it can name. That is a known empty catalog, not an unknown one.
         const bare = st.status === 'ready' && !unknown && !(st.list || []).length;
@@ -401,7 +454,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         if (bare || unknown) {
           flat.push({
             id: a.id, name: a.name || a.id, providerId: 'agent:' + a.id, providerName: a.name || a.id,
-            kind: 'agent', agentId: a.id, __bare: bare || undefined, __unknown: unknown || undefined,
+            kind: 'agent', agentId: a.id, service: 'unknown', __bare: bare || undefined, __unknown: unknown || undefined,
             reason: grp.reason, deflt: grp.deflt,
           });
         }
@@ -411,32 +464,63 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     return { groups, flat, scopes };
   }, [provs.items, agents.items, agentModelsKey, studio]);
 
-  const pins = pinnedModelIds(s.prefs);
-  const recents = recentModelIds(s.prefs);
+  // The released bare-id recents and pins are carried into binding keys
+  // once the catalog can say which route each named: providers and agents
+  // answered, and every agent's model read settled — a half-read catalog
+  // could call an id one provider's while an agent it has not read yet
+  // also answers it. The studio picker's catalog is the media models
+  // alone, so it never migrates; nothing is guessed either, an id no row
+  // answers or two routes answer is dropped. The migration writes only
+  // when a legacy key is still stored.
+  const legacyCatalogReady = !studio && provs.status === 'ready' && agents.status === 'ready'
+    && agents.items.every((a) => {
+      const m = s.agentModels[a.id];
+      return !!m && m.status !== 'idle' && m.status !== 'loading';
+    });
+  useEffect(() => {
+    if (legacyCatalogReady) migrateLegacyPrefs(catalog.flat);
+  }, [legacyCatalogReady, catalog]);
+
+  const pins = pinnedBindingKeys(s.prefs);
+  const recents = recentBindingKeys(s.prefs);
   const pinsKey = pins.join('');
   const recentsKey = recents.join('');
   const expandedKey = [...expanded].sort().join('');
   const selKey = [sel.runtime, sel.agentId, sel.providerId, sel.modelId, sel.fusionId, sel.effort, sel.upstream].join('');
   const roomInfo = simple ? null : room?.info;
 
-  // Catalog rows by short id — the Recent and Pinned sections resolve
-  // their stored ids through it, skipping agent bare/unknown answers the
-  // same way they always did.
-  const byId = useMemo(() => {
-    const m = new Map();
+  // Catalog rows by binding scope — the Recent and Pinned sections resolve
+  // their stored keys through it: runtime+runtimeId+service narrows to
+  // one provider's or agent's rows at the service the key recorded — a
+  // provider edited to the other OpenAI service stops answering the old
+  // key until it comes back — then the stored model picks the row, a
+  // variant member id landing on its own provider's group. Agent
+  // bare/unknown answers resolve to nothing, the same way they always did.
+  const bindingIndex = useMemo(() => {
+    const byScope = new Map();
     for (const r of catalog.flat) {
-      if (r.__bare || r.__unknown || m.has(r.id)) continue;
-      m.set(r.id, r);
+      const b = catalogRowBinding(r);
+      if (!b) continue;
+      const sk = JSON.stringify([b.runtime, b.runtimeId, b.service]);
+      let arr = byScope.get(sk);
+      if (!arr) byScope.set(sk, arr = []);
+      arr.push({ row: r, rowKey: rowKey(r), models: b.models });
     }
-    return m;
+    return byScope;
   }, [catalog]);
-  // The Recent chip exists only while at least one stored recent still
-  // names a catalog row — the same rows the Recent scope would list,
-  // current model included.
-  const recentRows = useMemo(
-    () => recents.map((id) => byId.get(id)).filter(Boolean),
+  // The rows the stored keys name, in stored order — Recent newest-first,
+  // pins in pin order. A stored key that names no catalog row simply has
+  // no row; nothing is fabricated for it.
+  const pinRows = useMemo(() => resolveBindingRows(bindingIndex, pins),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [byId, recentsKey]);
+    [bindingIndex, pinsKey]);
+  const recentRows = useMemo(() => resolveBindingRows(bindingIndex, recents),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bindingIndex, recentsKey]);
+  // A row carries the pin marker when a stored pin key resolved to it —
+  // the same resolution the Pinned section lists, so marker and section
+  // can never disagree.
+  const pinnedRowKeys = useMemo(() => new Set(pinRows.map(rowKey)), [pinRows]);
 
   // The chips: All, then Recent and Fusions only while they have rows to
   // list, then the provider and agent scopes as before. Visibility reads
@@ -458,7 +542,6 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
   const items = useMemo(() => {
     pickerRankStats.calls++;
     const out = [];
-    const pinSet = new Set(pins);
     const selShort = modelRowId(sel.modelId || '');
     const searching = normalizeSearchText(q) !== '';
     const info = simple ? {} : room?.info || {};
@@ -472,7 +555,6 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       ? sel.runtime === 'agent' && sel.agentId === r.agentId && (sel.modelId ? selShort === r.id : !!r.current)
       : (sel.runtime === (studio ? 'studio' : 'harness')) && r.providerId === sel.providerId
         && (selShort === r.id || (!!r.variantGroup && (r.variantMembers || []).some((m) => m.id === sel.modelId))));
-    const rowKey = (r) => r.kind + ':' + (r.agentId || r.providerId) + ':' + r.id;
     // Under a local-models-only rule (ADR-0021) an away row stays listed —
     // visible, disabled, with its reason — so the owner sees what the
     // project cannot use rather than finding it gone. Agents are always
@@ -483,12 +565,12 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       if (sshMove) return 'ssh_move';
       return localRule ? 'agent' : '';
     };
-    const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinSet.has(r.id), away: awayFor(r) });
+    const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinnedRowKeys.has(rowKey(r)), away: awayFor(r) });
 
     if (broken && checked) {
       out.push({
         key: 'banner', t: 'banner',
-        banner: { title: missingRowTitle(missing), sub: providerRow?.name || info.providerId || '', offer },
+        banner: { title: missingRowTitle(missing), sub: providerDisplay(providerRow) || info.providerId || '', offer },
       });
     }
     const loading = provs.status === 'loading' || (!studio && agents.status === 'loading');
@@ -538,7 +620,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         else if (grp.status === 'error') out.push({ key: 'ast:' + grp.id + ':error', t: 'note', note: 'agent-error', grp });
       }
       const rankPool = scope === 'sec:recent' ? recentRows : catalog.flat;
-      const ranked = rankModels(rankPool, q, { scope: scope === 'sec:recent' ? '' : scope, pins, recents });
+      const ranked = rankModels(rankPool, q, { scope: scope === 'sec:recent' ? '' : scope, pinKeys: pins, recentKeys: recents });
       for (const r of ranked) {
         if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: sshRule ? 'ssh' : (sshMove ? 'ssh_move' : (localRule ? 'agent' : '')) });
         else if (r.__unknown) out.push({ key: 'q:unknown:' + r.agentId, t: 'note', note: 'agent-unknown', row: r });
@@ -587,20 +669,20 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           seen.add(rowKey(curRow));
         }
       }
-      const sectionRows = (ids) => {
-        const rows = [];
-        for (const id of ids) {
-          const r = byId.get(id);
-          if (r && !seen.has(rowKey(r))) { seen.add(rowKey(r)); rows.push(r); }
+      const sectionRows = (rows) => {
+        const out = [];
+        for (const r of rows) {
+          const k = rowKey(r);
+          if (!seen.has(k)) { seen.add(k); out.push(r); }
         }
-        return rows;
+        return out;
       };
-      const recentSec = sectionRows(recents);
+      const recentSec = sectionRows(recentRows);
       if (recentSec.length) {
         out.push({ key: 'sec:recent', t: 'section', sec: 'recent' });
         for (const r of recentSec) out.push(modelItem(r, 'sec:recent:' + rowKey(r), true));
       }
-      const pinSec = sectionRows(pins);
+      const pinSec = sectionRows(pinRows);
       if (pinSec.length) {
         out.push({ key: 'sec:pinned', t: 'section', sec: 'pinned' });
         for (const r of pinSec) out.push(modelItem(r, 'sec:pinned:' + rowKey(r), true));
@@ -636,7 +718,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       out.push({ key: 'note:empty', t: 'note', note: 'empty' });
     }
     return out;
-  }, [catalog, byId, recentRows, fusionOffer, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, sshRule, sshMove,
+  }, [catalog, recentRows, pinRows, pinnedRowKeys, fusionOffer, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, sshRule, sshMove,
     provs.status, provs.error, agents.status, agents.error]);
   itemsRef.current = items;
 
@@ -792,7 +874,8 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         const grp = item.grp;
         return html`<div class="px-3 pt-2 pb-1 text-2xs text-faint flex items-center gap-1.5" data-picker-kind=${grp.kind}>
           <span class="truncate">${grp.name}</span>
-          <span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">${grp.kind === 'agent' ? 'ACP' : grp.kind === 'fusion' ? 'Lead + sidekick' : 'API'}</span>
+          ${grp.kind === 'agent' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">ACP</span>`
+            : grp.kind === 'fusion' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">Lead + sidekick</span>` : null}
           ${grp.broken && html`<span class="text-bad">· broken</span>`}
           ${grp.status === 'loading' && html`<${Spinner} size=${11} />`}
         </div>`;
@@ -813,7 +896,20 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
             ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
           </button>
           <button type="button" aria-label=${item.pinned ? `Unpin ${name}` : `Pin ${name}`} aria-pressed=${item.pinned}
-            onClick=${(e) => { e.stopPropagation(); togglePinnedModel(r.id); }}
+            onClick=${(e) => {
+              e.stopPropagation();
+              const b = catalogRowBinding(r);
+              if (!b) return;
+              // Unpinning clears every stored key that resolves to this
+              // row — a member-id key names the same row, another
+              // service's key names a different route — while pinning
+              // writes the row's own binding key at its current service.
+              if (item.pinned) {
+                for (const k of storedRowKeys(bindingIndex, pins, r)) togglePinnedBinding(k);
+              } else {
+                togglePinnedBinding(bindingKey(b.runtime, b.runtimeId, r.id, b.service));
+              }
+            }}
             class="absolute right-0 top-0 h-8 w-9 flex items-center justify-center text-faint hover:text-fg">
             <${Icon} name="pin" size=${13} class=${item.pinned ? 'text-accent' : ''} />
           </button>

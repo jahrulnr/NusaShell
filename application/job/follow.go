@@ -72,7 +72,8 @@ func (j *AgentFollow) Execute(execCtx context.Context) (err error) {
 		}
 	}()
 	fact.loaded(ctx, conv, d.Projects)
-	fact.dispatched("", "", false)
+	// A follow is an agent turn — no provider endpoint to classify.
+	fact.dispatched("", "", false, enum.ServiceUnknown)
 	before := len(conv.Messages())
 	err = d.runAgentTurnMode(ctx, convID, conv, driver, entity.Message{}, onEvent, nil, origin, "", true)
 	worked = err != nil || len(conv.Messages()) > before

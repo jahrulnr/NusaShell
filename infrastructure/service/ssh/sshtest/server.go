@@ -46,10 +46,25 @@ type Server struct {
 	// channel's signal request is ignored and the fallback kill
 	// command is rejected — the process keeps running.
 	BlockKill atomic.Bool
+	// HoldOpen, when set, never accepts a channel open: the connection
+	// stays up but the client's open request goes unanswered.
+	HoldOpen atomic.Bool
+	// HoldExec, when set, accepts channels but never answers their exec
+	// request: sessions stay open and silent.
+	HoldExec atomic.Bool
+	// HoldRun, when set, answers exec but never runs the command: the
+	// channel stays open with no output, as a shell that never reports.
+	HoldRun atomic.Bool
+	// Freeze, when set, stops the server reading the connection the
+	// moment an exec request arrives: the request is never answered and
+	// a channel close is never seen — only the transport dying frees
+	// the client.
+	Freeze atomic.Bool
 
-	mu    sync.Mutex
-	key   ssh.Signer
-	conns map[net.Conn]bool
+	mu     sync.Mutex
+	key    ssh.Signer
+	conns  map[net.Conn]bool
+	frozen atomic.Bool
 }
 
 // Start serves until the test ends.
@@ -103,6 +118,9 @@ func (s *Server) ChangeHostKey(t testing.TB) {
 	s.key = key
 	s.mu.Unlock()
 }
+
+// Thaw lets a frozen server read again.
+func (s *Server) Thaw() { s.frozen.Store(false) }
 
 // Drop cuts every connection; running commands live on, as on a real host.
 func (s *Server) Drop() {
@@ -163,17 +181,18 @@ func (s *Server) serve(raw net.Conn, allowed ssh.PublicKey) {
 			return nil, nil
 		}
 	}
+	hc := &holdConn{Conn: raw, s: s, done: make(chan struct{})}
 	s.mu.Lock()
 	config.AddHostKey(s.key)
-	s.conns[raw] = true
+	s.conns[hc] = true
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(s.conns, raw)
+		delete(s.conns, hc)
 		s.mu.Unlock()
-		_ = raw.Close()
+		_ = hc.Close()
 	}()
-	_, chans, reqs, err := ssh.NewServerConn(raw, config)
+	_, chans, reqs, err := ssh.NewServerConn(hc, config)
 	if err != nil {
 		return
 	}
@@ -182,6 +201,9 @@ func (s *Server) serve(raw net.Conn, allowed ssh.PublicKey) {
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "")
+			continue
+		}
+		if s.HoldOpen.Load() {
 			continue
 		}
 		if ch, reqs, err := nc.Accept(); err == nil {
@@ -202,6 +224,15 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			var m struct{ Command string }
 			_ = ssh.Unmarshal(req.Payload, &m)
 			s.Execs.Add(1)
+			if s.Freeze.Load() {
+				// Stop reading: the exec goes unanswered and the close
+				// that follows is never seen.
+				s.frozen.Store(true)
+				continue
+			}
+			if s.HoldExec.Load() {
+				continue
+			}
 			if s.BlockKill.Load() && strings.Contains(m.Command, "kill -s KILL") {
 				// The fallback signal path opens a fresh command; while
 				// kills are blocked it is refused like a stopped exec.
@@ -212,6 +243,9 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			// at once closes the channel.
 			_ = req.Reply(true, nil)
 			req.WantReply = false
+			if s.HoldRun.Load() {
+				break
+			}
 			cmd = s.start(ch, m.Command, tty)
 		case "signal":
 			var m struct{ Signal string }
@@ -234,6 +268,31 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			_ = req.Reply(ok, nil)
 		}
 	}
+}
+
+// holdConn stops answering reads once the server freezes: every packet
+// after that — exec replies, channel closes — is dropped on the floor.
+type holdConn struct {
+	net.Conn
+	s    *Server
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *holdConn) Read(b []byte) (int, error) {
+	for c.s.frozen.Load() {
+		select {
+		case <-c.done:
+			return 0, errors.New("frozen connection closed")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return c.Conn.Read(b)
+}
+
+func (c *holdConn) Close() error {
+	c.once.Do(func() { close(c.done) })
+	return c.Conn.Close()
 }
 
 func (s *Server) start(ch ssh.Channel, command string, tty bool) *exec.Cmd {

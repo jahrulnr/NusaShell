@@ -46,7 +46,7 @@ const settle = async (ready, what) => {
 
 const mount = async (routes) => {
   setFilters({
-    range: '7d', runtime: '', runtimeId: '', model: '', purpose: '', status: '',
+    range: '7d', runtime: '', runtimeId: '', model: '', service: '', purpose: '', status: '',
     conversation: '', conversationTitle: '', guardContact: '', guardCheckpoint: '', guardVerdict: '',
     modelQuery: '',
   });
@@ -234,6 +234,96 @@ test('U8: the thread filter a Requests → link sets narrows Requests only, neve
     await settle(() => threadChip(), 'thread chip lost on return to Requests');
   } finally {
     setFilters({ conversation: '', conversationTitle: '' });
+    render(null, host);
+  }
+});
+
+// One provider id + model captured under two billing services is two
+// usage groups on the wire: the breakdown rows name their service, the
+// model select's options do too, and picking one filters by the whole
+// (runtime, runtimeId, model, service) identity — never the bare model.
+test('U9: same model under two services labels rows and options; the pick sends service', async () => {
+  const host = await mount({
+    'GET /api/telemetry/usage/models': { data: [], total: 0, offset: 0, limit: 50 },
+    'GET /api/telemetry/usage': usageBody([
+      modelRow(1, { runtimeId: 'prov-x', model: 'shared-model', service: 'openai_api', requests: 3, input: 30, output: 12 }),
+      modelRow(2, { runtimeId: 'prov-x', model: 'shared-model', service: 'chatgpt_plan', requests: 2, input: 20, output: 8 }),
+      modelRow(9, { runtimeId: 'prov-y', model: 'lone-model', service: 'other' }),
+    ], null),
+  });
+  const usageCalls = () => calls.filter((c) => {
+    const u = new URL(c.url, 'http://t');
+    return u.pathname === '/api/telemetry/usage';
+  });
+  try {
+    await settle(() => host.textContent.includes('shared-model'), 'model rows never rendered');
+    // The ambiguous pair's subtexts carry the service label; the lone
+    // row's stays the bare runtime id.
+    const subtexts = [...host.querySelectorAll('span')].map((s) => s.textContent);
+    assert.ok(subtexts.includes('prov-x · OpenAI API'), 'OpenAI API subtext missing');
+    assert.ok(subtexts.includes('prov-x · ChatGPT plan'), 'ChatGPT plan subtext missing');
+    assert.ok(subtexts.includes('prov-y'), 'lone row subtext changed');
+    assert.ok(!subtexts.includes('prov-y · Other'), 'lone row gained a service suffix');
+
+    // The model select disambiguates the same way; its options arrive on
+    // the second, service-cleared usage read.
+    const modelSelect = [...host.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === 'Model');
+    assert.ok(modelSelect?._slim, 'model select never mounted');
+    await settle(() => (modelSelect._slim.data || []).some((o) => o.text === 'shared-model · prov-x · ChatGPT plan'),
+      'model options never listed the service labels');
+    const optTexts = (modelSelect._slim.data || []).map((o) => o.text);
+    assert.ok(optTexts.includes('shared-model · prov-x · OpenAI API'), `options: ${optTexts.join(' | ')}`);
+    assert.ok(optTexts.includes('shared-model · prov-x · ChatGPT plan'), `options: ${optTexts.join(' | ')}`);
+    assert.ok(optTexts.includes('lone-model · prov-y'), `options: ${optTexts.join(' | ')}`);
+    assert.ok(!optTexts.some((t) => t.startsWith('lone-model · prov-y ·')), 'lone option gained a service suffix');
+
+    // Picking the ChatGPT-plan option filters by the whole identity.
+    const target = modelSelect._slim.data.find((o) => o.text === 'shared-model · prov-x · ChatGPT plan');
+    assert.ok(target, 'ChatGPT-plan option missing');
+    modelSelect._slim.events.afterChange([{ value: target.value }]);
+    await settle(() => usageCalls().some((c) => new URL(c.url, 'http://t').searchParams.get('service') === 'chatgpt_plan'),
+      'service filter never sent');
+    const p = new URL(usageCalls().filter((c) => new URL(c.url, 'http://t').searchParams.get('service') === 'chatgpt_plan').pop().url, 'http://t').searchParams;
+    assert.equal(p.get('runtime'), 'harness');
+    assert.equal(p.get('runtimeId'), 'prov-x');
+    assert.equal(p.get('model'), 'shared-model');
+    assert.equal(p.get('service'), 'chatgpt_plan');
+  } finally {
+    render(null, host);
+  }
+});
+
+// The plan/API billing choice stays visible even with no competing row:
+// a lone openai_api or chatgpt_plan group still names its service on the
+// breakdown row and the model select's options; other and unknown stay
+// quiet until a same-triple peer makes the service the tell.
+test('U10 lone named-service rows label their billing service; other stays quiet', async () => {
+  const host = await mount({
+    'GET /api/telemetry/usage/models': { data: [], total: 0, offset: 0, limit: 50 },
+    'GET /api/telemetry/usage': usageBody([
+      modelRow(1, { runtimeId: 'prov-x', model: 'api-model', service: 'openai_api' }),
+      modelRow(2, { runtimeId: 'prov-y', model: 'plan-model', service: 'chatgpt_plan' }),
+      modelRow(3, { runtimeId: 'prov-z', model: 'misc-model', service: 'other' }),
+    ], null),
+  });
+  try {
+    await settle(() => host.textContent.includes('api-model'), 'model rows never rendered');
+    const subtexts = [...host.querySelectorAll('span')].map((s) => s.textContent);
+    assert.ok(subtexts.includes('prov-x · OpenAI API'), 'lone API row lost its service label');
+    assert.ok(subtexts.includes('prov-y · ChatGPT plan'), 'lone plan row lost its service label');
+    assert.ok(subtexts.includes('prov-z'), 'other-service row subtext changed');
+    assert.ok(!subtexts.includes('prov-z · Other'), 'other-service row gained a service suffix');
+
+    const modelSelect = [...host.querySelectorAll('select')].find((s) => s.getAttribute('aria-label') === 'Model');
+    assert.ok(modelSelect?._slim, 'model select never mounted');
+    await settle(() => (modelSelect._slim.data || []).some((o) => o.text === 'api-model · prov-x · OpenAI API'),
+      'model options never listed the service labels');
+    const optTexts = (modelSelect._slim.data || []).map((o) => o.text);
+    assert.ok(optTexts.includes('api-model · prov-x · OpenAI API'), `options: ${optTexts.join(' | ')}`);
+    assert.ok(optTexts.includes('plan-model · prov-y · ChatGPT plan'), `options: ${optTexts.join(' | ')}`);
+    assert.ok(optTexts.includes('misc-model · prov-z'), `options: ${optTexts.join(' | ')}`);
+    assert.ok(!optTexts.some((t) => t.startsWith('misc-model · prov-z ·')), 'other option gained a service suffix');
+  } finally {
     render(null, host);
   }
 });

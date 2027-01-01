@@ -4,7 +4,7 @@
 import './env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Icon, iconSVG, hasIcon } from '../components/icons.js';
@@ -12,8 +12,8 @@ import { Icon, iconSVG, hasIcon } from '../components/icons.js';
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FILES = [
   path.join(web, 'app.js'),
-  ...readdirSync(path.join(web, 'components')).filter((f) => f.endsWith('.js')).map((f) => path.join(web, 'components', f)),
-  ...readdirSync(path.join(web, 'lib')).filter((f) => f.endsWith('.js')).map((f) => path.join(web, 'lib', f)),
+  ...globSync(path.join(web, 'components/**/*.js')),
+  ...globSync(path.join(web, 'lib/**/*.js')),
 ];
 
 const lineOf = (src, idx) => src.slice(0, idx).split('\n').length;

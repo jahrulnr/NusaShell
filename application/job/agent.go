@@ -947,12 +947,14 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			return nil
 		}
 		applied, invalidated := applyTurnReturn(conv, pending, err)
-		// What this attempt measured, for the ledger row and the reply's stats:
-		// the usage its finished reports carried (the same reports
-		// applyTurnReturn just replayed onto the room) and the
-		// timings beside it.
+		// What this attempt measured, for the ledger row, the reply's stats,
+		// and the fact's served model: the usage its finished reports
+		// carried (the same reports applyTurnReturn just replayed onto the
+		// room), the timings beside it, and the last model the agent
+		// reported serving with.
 		var usage valueobject.Usage
 		var telemetry valueobject.AgentTurnTelemetry
+		var served string
 		for _, ev := range pending {
 			if ev.Kind() == enum.TurnEventFinished {
 				usage = usage.Add(ev.Usage())
@@ -960,7 +962,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				report.ModelMS += telemetry.ModelMS
 				report.StreamedTokens += telemetry.StreamedTokens
 				telemetry = report
+				if report.Model != "" {
+					served = report.Model
+				}
 			}
+		}
+		// The served model names the fact's dispatched binding — captured
+		// here on the job goroutine, reports drained, whether or not a call
+		// store is wired. A retried attempt's later nonempty report wins.
+		if fn := servedModelSinkFrom(ctx); fn != nil {
+			fn(served)
 		}
 		generated, estimated := telemetry.GeneratedTokens(usage.OutputTokens())
 		// Telemetry: one row per Prompt attempt, before any retry branch
@@ -969,7 +980,6 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		// rides WithoutCancel so a canceled turn still records.
 		if d.Calls != nil {
 			var rawUsage valueobject.RawTokenUsage
-			var served string
 			var costUSD float64
 			var costSeen bool
 			for _, ev := range pending {
@@ -977,9 +987,6 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 					report := ev.AgentTelemetry()
 					if report.RawUsage != (valueobject.RawTokenUsage{}) {
 						rawUsage = report.RawUsage
-					}
-					if report.Model != "" {
-						served = report.Model
 					}
 					if c := ev.CostUSD(); c != nil {
 						costUSD += *c
@@ -993,15 +1000,20 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				Runtime:        enum.RuntimeAgent,
 				RuntimeID:      agent.ID(),
 				Model:          attempted,
-				Purpose:        enum.CallPurposeTurn,
-				DurationMS:     time.Since(promptStart).Milliseconds(),
-				TTFTMS:         telemetry.TTFTMS,
-				ModelMS:        telemetry.ModelMS,
-				Input:          usage.InputTokens(),
-				CacheRead:      usage.CacheReadTokens(),
-				CacheWrite:     usage.CacheWriteTokens(),
-				Output:         usage.OutputTokens(),
-				RawUsage:       rawUsage,
+				// An agent call has no provider endpoint to classify.
+				Service: enum.ServiceUnknown,
+				Purpose: enum.CallPurposeTurn,
+				// Agent rows keep the catalog estimate: when the agent
+				// reports no cost, a public price list may fill it.
+				EstimateEligible: true,
+				DurationMS:       time.Since(promptStart).Milliseconds(),
+				TTFTMS:           telemetry.TTFTMS,
+				ModelMS:          telemetry.ModelMS,
+				Input:            usage.InputTokens(),
+				CacheRead:        usage.CacheReadTokens(),
+				CacheWrite:       usage.CacheWriteTokens(),
+				Output:           usage.OutputTokens(),
+				RawUsage:         rawUsage,
 			}
 			// The model the agent reports it served the turn with names
 			// the row; the picked name stands in when it reported none.

@@ -4,7 +4,8 @@
 import { state, emit, toast, dismissToast, askConfirm, setPref, same } from './store.js';
 import { api, errorText, ApiError, placeFileURL } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
-import { newTurn, applyFrame, snapshotSegments, isPrompt, roomSubjects, shortHandle, STEER_INPUT, COMPACTING, provenance, userLayout } from './turn.js';
+import { newTurn, applyFrame, snapshotSegments, isPrompt, STEER_INPUT, COMPACTING, provenance, userLayout } from './turn.js';
+import { roomSubjects, shortHandle } from './tool-view/room.js';
 import { createRecovery, liveMark, needsLiveConfirmation, recordTurn, sameMark } from './recovery.js';
 import { mergeHead } from './paged.js';
 import { forgetQueued, resetQueued, setQueued, queuedFor, queuedNote } from './queued.js';
@@ -18,7 +19,7 @@ import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderbo
 import { classifyStudioReferences, intakeFor, mediaKindOf, studioKind, studioMediumRefusal, studioReferenceNoticeLines } from './studio-intake.js';
 import { classifyStudioParams, clearStudioCaps, peekStudioCaps, studioModelServes, studioParamNoticeText } from './studio-capabilities.js';
 import { placeParams } from './place.js';
-import { recordRecentModel } from './model-prefs.js';
+import { recordRecentBinding } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
 import { computerInstallFrame } from './computer.js';
 import { rememberOptionCatalog, fusionHasAgent, SIDES, sideRole, parentField, parentOf, sidePicked } from './fusions.js';
@@ -47,6 +48,44 @@ const requests = new Map();
 // activity frame or a reconnect is the only news that comes, because a job can
 // die with its worker and a server can stop before sending `waiting: 0`.
 const queuedRooms = new Set();
+
+// queuedInputs holds the durable input ids this tab queued and has not yet
+// seen finish — client-minted for a POST /inputs, server-returned for a
+// turn.queued acceptance. The drained turn's terminal activity names the
+// same id with the dispatched binding, which is how a send queued here
+// records its recent after the owner left the room. In memory only: a
+// reload starts empty, and an untracked input — another tab's, a channel's,
+// an agent's — never matches.
+const QUEUED_INPUTS_CAP = 256;
+const queuedInputs = new Set();
+
+const trackQueuedInput = (inputId) => {
+  if (!inputId) return;
+  queuedInputs.delete(inputId);
+  queuedInputs.add(inputId);
+  if (queuedInputs.size > QUEUED_INPUTS_CAP) queuedInputs.delete(queuedInputs.values().next().value);
+};
+const untrackQueuedInput = (inputId) => { queuedInputs.delete(inputId); };
+
+// recentTurns bounds the turns that already paid their recent: the
+// terminal frame and the room-activity mirror can both carry the
+// dispatched binding, and only the first observation records it — a
+// replayed or reordered pair must not move an older completed turn ahead
+// of a newer one.
+const RECENT_TURNS_CAP = 128;
+const recentTurns = new Set();
+
+// claimRecentTurn answers whether this turn's recent is still unclaimed
+// and takes the claim when it is. An empty turn id always claims — the
+// record path predates ids and a missing one must not lose the recent.
+const claimRecentTurn = (turnId) => {
+  if (recentTurns.has(turnId)) return false;
+  if (turnId) {
+    recentTurns.add(turnId);
+    if (recentTurns.size > RECENT_TURNS_CAP) recentTurns.delete(recentTurns.values().next().value);
+  }
+  return true;
+};
 
 // readQueuedRoom reads the room's history because its queue moved. It reads
 // only a room this tab holds and only the room on screen: another room loads
@@ -184,7 +223,7 @@ const PEER_SLOTS = ['sidekick', 'critic', 'lead'];
 // knownRoom is what this tab knows of one room id: its label and title from a
 // loaded room (the open room, the recent list, a project's list, a fusion
 // peer's record), read in place, and its handle among every id it has met
-// (turn.js shortHandle).
+// (tool-view/room.js shortHandle).
 export function knownRoom(id) {
   const loaded = [state.rooms[id]?.info, state.convs.items.find((c) => c.id === id)];
   for (const list of Object.values(state.projectThreads)) loaded.push(list.find((c) => c.id === id));
@@ -3050,11 +3089,15 @@ function queueAccepted(r, message) {
   const inputId = newRequestId();
   const payload = turnPayload(r, messagePayload(message));
   payload.inputId = inputId;
+  // Tracked before the POST leaves: a fast drain can answer the terminal
+  // activity before this request's response lands.
+  trackQueuedInput(inputId);
   r.queuePosting = (r.queuePosting || 0) + 1;
   api.queueInput(r.id, payload).then(() => {
-    recordRecentModel(payload.modelId);
     loadInputs(r);
   }, (err) => {
+    // A refused post accepted nothing — the id is dead, not queued.
+    untrackQueuedInput(inputId);
     restoreDraft(r, message.text, message.references, message.files);
     if (err instanceof ApiError && err.status === 429 && err.code === 'queue_full') toast("This room's queue is full.", 'error');
     else toast(errorText(err), 'error');
@@ -3108,7 +3151,7 @@ function sendNow(r, message) {
     payload: turnPayload(r, extra),
   }, text, { reconcile: resolved.reconcile, projectId: extra.projectId });
   if (!requestId) return false;
-  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], kind: 'send', modelId: s.modelId };
+  r.pendingOpen = { requestId, text, references: message.references || [], files: message.files || [], kind: 'send' };
   r.failed = null;
   emit();
   return true;
@@ -3824,10 +3867,12 @@ function onFrame(f) {
 // have opened a shell for it first; the shell closes the same way. The
 // input runs later through the drain as its own server-initiated turn.
 function onQueuedTerminal(r, f) {
-  requests.delete(f.requestId);
-  // Deferred to the durable queue is still an accepted send — the model
-  // counts as a recent even though no turn opened for it.
-  recordRecentModel(r.pendingOpen?.modelId);
+  const ours = requests.delete(f.requestId);
+  // A turn.queued acceptance names the durable input the drain will run.
+  // Track it only when the deferred send was this tab's own command —
+  // the requestId is opaque to every other tab — so its terminal
+  // activity can record the recent after we leave the room.
+  if (ours && f.payload?.inputId) trackQueuedInput(f.payload.inputId);
   r.pendingOpen = null;
   if (r.live && !r.live.terminal) r.live = null;
   r.settling = false;
@@ -3892,9 +3937,6 @@ function onOpened(f) {
   r.live.userFiles = req.kind === 'send' ? r.pendingOpen?.files || null : req.kind === 'edit' ? r.pendingOpen?.attachments || null : null;
   r.live.userAnnotations = req.kind === 'edit' ? r.pendingOpen?.annotations || null : null;
   r.live.editOf = req.kind === 'edit' ? r.pendingOpen?.messageId : null;
-  // An accepted send is the only moment a model becomes a recent: a refused
-  // or failed one restores the draft and records nothing.
-  if (req.kind === 'send') recordRecentModel(r.pendingOpen?.modelId);
   r.pendingOpen = null;
   r.failureDismissed = null;
   if (req.kind === 'resume') {
@@ -4036,6 +4078,17 @@ function leadCouldMiss(r) {
 }
 
 function onActivity(f) {
+  const p = f.payload || {};
+  // A send this tab queued can finish after the owner left its room:
+  // the terminal activity names the durable input and the dispatched
+  // binding, which is the recent the unwatched turn earned. Consume it
+  // before the room lookup — the room may be unknown or unopened here,
+  // and navigation must not matter. An input this tab never queued, a
+  // queue acceptance, and an opened edge record nothing.
+  if ((p.state === 'completed' || p.state === 'failed') && p.inputId && queuedInputs.has(p.inputId)) {
+    untrackQueuedInput(p.inputId);
+    if (p.binding && claimRecentTurn(f.turnId)) recordRecentBinding(p.binding);
+  }
   refreshConversationsSoon();
   // A fusion peer's turn moving changes the other room's tray row. The peer
   // is often a room this tab never opened, so each side finds it by the id
@@ -4057,7 +4110,6 @@ function onActivity(f) {
   // ones this tab ignores below: a detail read in flight captured the old
   // version, so its idle answer can no longer retire the live copy.
   r.activityVersion = (r.activityVersion || 0) + 1;
-  const p = f.payload || {};
   if (p.state === 'opened') r.failureDismissed = null;
   // Whatever the state change, the room's stored answers may have moved
   // — a turn opening or ending writes the record and usually history.
@@ -4092,10 +4144,16 @@ function onActivity(f) {
 
 async function onTerminal(r, f) {
   requests.delete(f.requestId);
+  const p = f.payload || {};
+  // The terminal's binding is the server-validated route that ran — the
+  // only moment a model becomes a recent. Queue accepts, turn.opened,
+  // and terminals without a binding (refused or pre-dispatch) record
+  // nothing; a replayed terminal or its activity mirror rewrites the
+  // same turn's claim, never a second record.
+  if (p.binding && claimRecentTurn(f.turnId)) recordRecentBinding(p.binding);
   // A live session's options differ from the agent's probe, so the list the
   // controls show is read again once the turn that used it ends.
   loadAgentOptions(r, { force: true });
-  const p = f.payload || {};
   const live = r.live;
   // This outcome is a new occurrence, whatever was dismissed before it.
   r.failureDismissed = null;

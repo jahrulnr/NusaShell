@@ -7,7 +7,7 @@ import { doc, installDOM } from './dom.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
-import { readdirSync, readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -83,9 +83,9 @@ test('PageHeader puts its action under the title on a phone and beside it on a w
 test('no component still defines the private SectionTitle the shared Section replaced', () => {
   const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'components');
   const offenders = [];
-  for (const name of readdirSync(dir).filter((n) => n.endsWith('.js'))) {
-    const src = readFileSync(join(dir, name), 'utf8');
-    if (/function\s+SectionTitle\b/.test(src)) offenders.push(name);
+  for (const file of globSync(join(dir, '**/*.js'))) {
+    const src = readFileSync(file, 'utf8');
+    if (/function\s+SectionTitle\b/.test(src)) offenders.push(file);
   }
   assert.deepEqual(offenders, []);
 });

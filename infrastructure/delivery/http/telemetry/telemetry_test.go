@@ -354,6 +354,102 @@ func TestEstimatedCostJSON(t *testing.T) {
 	}
 }
 
+// Service rides every model identity on the wire: the same provider id
+// and model recorded under two services stays two model groups, two
+// series rows, and two filterable call sets — and the optional service
+// param narrows each endpoint to the one captured value.
+func TestServiceJSONAndFilter(t *testing.T) {
+	now := time.Now()
+	newCall := func(service enum.ProviderService, input int) valueobject.ModelCall {
+		return valueobject.ModelCall{
+			At: now.Add(-time.Hour), ConversationID: "room-a",
+			Runtime: enum.RuntimeHarness, RuntimeID: "prov-1", Model: "gpt-test",
+			Service: service, Purpose: enum.CallPurposeTurn, Input: input, Output: 5,
+		}
+	}
+	r := routerWithCalls(t, []valueobject.ModelCall{
+		newCall(enum.ServiceChatGPTPlan, 20),
+		newCall(enum.ServiceOpenAIAPI, 10),
+		newCall("", 30), // zero service: the write normalizes to unknown
+	})
+
+	code, body := do(t, r, "/api/telemetry/usage?range=7d")
+	if code != 200 {
+		t.Fatalf("usage = %d %v", code, body)
+	}
+	models, _ := body["models"].([]any)
+	if len(models) != 3 {
+		t.Fatalf("models = %v, want the three service-split groups", models)
+	}
+	services := map[string]float64{}
+	for _, m := range models {
+		row := m.(map[string]any)
+		services[row["service"].(string)] = row["input"].(float64)
+	}
+	if services["chatgpt_plan"] != 20 || services["openai_api"] != 10 || services["unknown"] != 30 {
+		t.Fatalf("model services = %v", services)
+	}
+	series, _ := body["series"].([]any)
+	seriesServices := map[string]bool{}
+	for _, s := range series {
+		row := s.(map[string]any)
+		if row["model"] == "gpt-test" {
+			seriesServices[row["service"].(string)] = true
+		}
+	}
+	for _, want := range []string{"chatgpt_plan", "openai_api", "unknown"} {
+		if !seriesServices[want] {
+			t.Fatalf("series services = %v, missing %s", seriesServices, want)
+		}
+	}
+
+	// The filter narrows usage totals, the breakdown, and the calls list.
+	code, body = do(t, r, "/api/telemetry/usage?range=7d&runtimeId=prov-1&service=chatgpt_plan")
+	if code != 200 {
+		t.Fatalf("filtered usage = %d %v", code, body)
+	}
+	totals, _ := body["totals"].(map[string]any)
+	if totals["requests"] != float64(1) || totals["input"] != float64(20) {
+		t.Fatalf("plan-filtered totals = %v", totals)
+	}
+	models, _ = body["models"].([]any)
+	if len(models) != 1 || models[0].(map[string]any)["service"] != "chatgpt_plan" {
+		t.Fatalf("plan-filtered models = %v", models)
+	}
+
+	code, body = do(t, r, "/api/telemetry/calls?range=7d&service=openai_api")
+	if code != 200 {
+		t.Fatalf("filtered calls = %d %v", code, body)
+	}
+	calls, _ := body["calls"].([]any)
+	if len(calls) != 1 {
+		t.Fatalf("service-filtered calls = %v, want 1", calls)
+	}
+	row := calls[0].(map[string]any)
+	if row["service"] != "openai_api" || row["input"] != float64(10) {
+		t.Fatalf("filtered call row = %v", row)
+	}
+
+	// Every call record names its captured service — unknown included.
+	code, body = do(t, r, "/api/telemetry/calls?range=7d&limit=50")
+	if code != 200 {
+		t.Fatalf("calls = %d %v", code, body)
+	}
+	calls, _ = body["calls"].([]any)
+	if len(calls) != 3 {
+		t.Fatalf("calls = %v, want 3", calls)
+	}
+	seen := map[string]bool{}
+	for _, c := range calls {
+		seen[c.(map[string]any)["service"].(string)] = true
+	}
+	for _, want := range []string{"chatgpt_plan", "openai_api", "unknown"} {
+		if !seen[want] {
+			t.Fatalf("call services = %v, missing %s", seen, want)
+		}
+	}
+}
+
 func jsonNumber(f float64) string {
 	return strconv.FormatInt(int64(f), 10)
 }
@@ -372,6 +468,9 @@ func TestBadParamsAre400(t *testing.T) {
 		"/api/telemetry/calls?limit=-2",
 		"/api/telemetry/calls?limit=1.5",
 		"/api/telemetry/calls?runtime=HARNESS",
+		"/api/telemetry/usage?service=bogus",
+		"/api/telemetry/usage?service=OpenAI%20API",
+		"/api/telemetry/calls?service=plan",
 		"/api/telemetry/usage/models?range=1y",
 		"/api/telemetry/usage/models?offset=-1",
 		"/api/telemetry/usage/models?offset=abc",

@@ -82,6 +82,46 @@ func TestProviderConnectionProjection(t *testing.T) {
 	}
 }
 
+// T-P4 — serviceLabel and service are the server's endpoint
+// classification on the wire: always present, "" / other for an ordinary
+// provider, the known service for the two OpenAI surfaces — the closed
+// enum a stored preference keys on.
+func TestProviderServiceLabelProjection(t *testing.T) {
+	f := newSeamedFixture(t)
+	f.seedEndpoint(t, "plain", "https://x")
+	f.seedEndpoint(t, "cg", "https://chatgpt.com/backend-api/codex")
+	f.seedEndpoint(t, "oai", "https://api.openai.com/v1")
+
+	for id, want := range map[string][2]string{
+		"plain": {"", "other"},
+		"cg":    {"ChatGPT plan", "chatgpt_plan"},
+		"oai":   {"OpenAI API", "openai_api"},
+	} {
+		rec := do(f.r, "GET", "/api/providers/"+id)
+		if rec.Code != 200 {
+			t.Fatalf("%s: want 200, got %d: %s", id, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		label, present := body["serviceLabel"]
+		if !present {
+			t.Fatalf("%s: serviceLabel absent from the provider document", id)
+		}
+		if label != want[0] {
+			t.Fatalf("%s serviceLabel = %v, want %q", id, label, want[0])
+		}
+		service, present := body["service"]
+		if !present {
+			t.Fatalf("%s: service absent from the provider document", id)
+		}
+		if service != want[1] {
+			t.Fatalf("%s service = %v, want %q", id, service, want[1])
+		}
+	}
+}
+
 // T-P3 — the write result embeds the same projection, so a PUT answer
 // carries connection too.
 func TestProviderWriteCarriesConnection(t *testing.T) {

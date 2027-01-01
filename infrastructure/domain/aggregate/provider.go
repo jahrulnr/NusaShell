@@ -184,3 +184,34 @@ func (g Provider) APIFamily() enum.APIFamily {
 	}
 	return enum.APIOpenAI
 }
+
+// ServiceKind classifies the endpoint's billing service — the identity a
+// model call captures at dispatch so telemetry can keep "OpenAI" the API
+// and "OpenAI" the ChatGPT plan apart after the endpoint is edited. The
+// match is the exact endpoint host, never the provider or model name;
+// every other endpoint is other. An agent call has no provider endpoint
+// and stays unknown — the caller writes that, not this method.
+func (p *Provider) ServiceKind() enum.ProviderService {
+	switch {
+	case enum.ChatGPT.MatchesEndpoint(p.endpoint):
+		return enum.ServiceChatGPTPlan
+	case enum.OpenAI.MatchesEndpoint(p.endpoint):
+		return enum.ServiceOpenAIAPI
+	}
+	return enum.ServiceOther
+}
+
+// ServiceLabel names the known service an endpoint belongs to, so a
+// surface can tell same-named providers apart — "OpenAI" the API and
+// "OpenAI" the ChatGPT plan share a name but not an endpoint. It is read
+// off the exact endpoint host, never off the provider or model name, and
+// stays empty for every other endpoint.
+func (p *Provider) ServiceLabel() string {
+	switch p.ServiceKind() {
+	case enum.ServiceChatGPTPlan:
+		return "ChatGPT plan"
+	case enum.ServiceOpenAIAPI:
+		return "OpenAI API"
+	}
+	return ""
+}

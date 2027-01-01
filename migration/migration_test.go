@@ -2690,3 +2690,75 @@ func TestMigration0087SkillLoopTakeout(t *testing.T) {
 		t.Fatalf("user_version = %d, want %d", version, want)
 	}
 }
+
+// Migration 0089 adds model_calls.estimate_eligible and model_calls.service:
+// rows written before the columns are unknown — ineligible (0) and service
+// 'unknown' — and the NOT NULL DEFAULTs keep every later insert honest.
+func TestMigration0089ModelCallEstimateEligibility(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := store.Open(ctx, path, fsUpTo(t, 88))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose) VALUES(100,'harness','prov','m1','turn')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(ctx, path, migration.Files); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var eligible int
+	var service string
+	if err := db.QueryRowContext(ctx, `SELECT estimate_eligible, service FROM model_calls`).Scan(&eligible, &service); err != nil {
+		t.Fatal(err)
+	}
+	if eligible != 0 {
+		t.Fatalf("pre-0089 row estimate_eligible = %d, want 0 (unknown, not eligible)", eligible)
+	}
+	if service != "unknown" {
+		t.Fatalf("pre-0089 row service = %q, want 'unknown'", service)
+	}
+	// An insert that leaves the columns out reads the defaults.
+	if _, err := db.ExecContext(ctx, `INSERT INTO model_calls(at_ms,runtime,runtime_id,model,purpose) VALUES(200,'agent','claude','opus','turn')`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT estimate_eligible, service FROM model_calls ORDER BY at_ms`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []int
+	var gotService []string
+	for rows.Next() {
+		var v int
+		var svc string
+		if err := rows.Scan(&v, &svc); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, v)
+		gotService = append(gotService, svc)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != 0 || got[1] != 0 {
+		t.Fatalf("estimate_eligible values = %v, want [0 0]", got)
+	}
+	if len(gotService) != 2 || gotService[0] != "unknown" || gotService[1] != "unknown" {
+		t.Fatalf("service values = %v, want [unknown unknown]", gotService)
+	}
+	for _, col := range []string{"estimate_eligible", "service"} {
+		var notnull int
+		if err := db.QueryRowContext(ctx, `SELECT "notnull" FROM pragma_table_info('model_calls') WHERE name=?`, col).Scan(&notnull); err != nil {
+			t.Fatal(err)
+		}
+		if notnull != 1 {
+			t.Fatalf("%s notnull = %d, want 1", col, notnull)
+		}
+	}
+}

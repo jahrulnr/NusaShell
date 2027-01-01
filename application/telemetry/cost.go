@@ -5,23 +5,16 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
-
-// ProviderList reads the configured providers. drepo.Provider satisfies it.
-type ProviderList interface {
-	List(ctx context.Context) ([]aggregate.Provider, error)
-}
 
 // RunCostEstimates keeps the public price catalog fresh and prices calls
 // whose provider or agent reported no cost. It fetches the list at start,
 // runs one estimate pass, then waits 24 hours; a failed fetch keeps the
 // previous catalog, logs, and waits 1 hour instead. It returns at once
-// when any of Costs, Providers, or Prices is nil, and when ctx ends.
+// when either Costs or Prices is nil, and when ctx ends.
 func (a *App) RunCostEstimates(ctx context.Context) {
-	if a.costs == nil || a.providers == nil || a.prices == nil {
+	if a.costs == nil || a.prices == nil {
 		return
 	}
 	var wait time.Duration
@@ -54,10 +47,14 @@ func (a *App) RunCostEstimates(ctx context.Context) {
 	}
 }
 
-// estimateCosts prices every unpriced call the catalog can price. It does
-// nothing before the first catalog arrives, waits for a pass already
-// running so its caller reads priced rows, and logs failures without failing the caller — the ledger read that
-// triggered it answers regardless.
+// estimateCosts prices every unpriced call the catalog can price. Which
+// rows may be priced was decided when each call was recorded — the
+// repository's shared condition reads the row's saved eligibility, so a
+// provider edited after the call was captured never rewrites what it
+// could have been priced by. It does nothing before the first catalog
+// arrives, waits for a pass already running so its caller reads priced
+// rows, and logs failures without failing the caller — the ledger read
+// that triggered it answers regardless.
 func (a *App) estimateCosts(ctx context.Context) {
 	if a.costs == nil {
 		return
@@ -75,32 +72,7 @@ func (a *App) estimateCosts(ctx context.Context) {
 		slog.Warn("cost estimate", "err", err)
 		return
 	}
-	// Harness rows price only through a configured provider that is not
-	// OpenRouter itself and not on this machine; agent rows have no such
-	// check. The provider list is read once, and only when a harness row
-	// needs it.
-	var providers map[string]aggregate.Provider
-	providersLoaded := false
 	for _, m := range models {
-		if m.Runtime == enum.RuntimeHarness {
-			if !providersLoaded {
-				providersLoaded = true
-				providers = map[string]aggregate.Provider{}
-				if a.providers != nil {
-					if list, lerr := a.providers.List(ctx); lerr != nil {
-						slog.Warn("cost estimate", "err", lerr)
-					} else {
-						for _, p := range list {
-							providers[p.ID()] = p
-						}
-					}
-				}
-			}
-			p, found := providers[m.RuntimeID]
-			if !found || enum.OpenRouter.MatchesEndpoint(p.Endpoint()) || p.OnThisMachine() {
-				continue
-			}
-		}
 		card, ok := catalog.Estimate(m.Model)
 		if !ok {
 			continue

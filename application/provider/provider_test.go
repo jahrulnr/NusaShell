@@ -255,6 +255,38 @@ func TestList(t *testing.T) {
 	}
 }
 
+// The service label is the aggregate's endpoint classification carried
+// into the read projection: the two OpenAI surfaces label distinctly,
+// every other endpoint projects the empty string.
+func TestServiceLabelProjection(t *testing.T) {
+	app, _, _ := newApp(t)
+	for id, endpoint := range map[string]string{
+		"cg":   "https://chatgpt.com/backend-api/codex",
+		"oai":  "https://api.openai.com/v1",
+		"or":   "https://openrouter.ai/api/v1",
+		"fake": "https://chatgpt.com.evil.test/v1",
+	} {
+		in := ProviderInput{ID: id, Name: "n", Style: enum.StyleCompletion, Endpoint: endpoint}
+		if _, err := app.Upsert(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{
+		"cg":   "ChatGPT plan",
+		"oai":  "OpenAI API",
+		"or":   "",
+		"fake": "",
+	} {
+		info, err := app.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.ServiceLabel != want {
+			t.Fatalf("%s ServiceLabel = %q, want %q", id, info.ServiceLabel, want)
+		}
+	}
+}
+
 // A literal sitting in the record (hand-edited file) is key material —
 // it must not cross the projection. KeyRef collapses to "" while KeySet
 // still reports the credential exists.

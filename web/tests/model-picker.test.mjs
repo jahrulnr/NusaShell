@@ -45,7 +45,10 @@ beforeEach(() => {
   chat.navigate('#/');
 });
 
-const provider = (id, name, models) => ({ id, name, models });
+// A provider fixture carries the billing service the DTO would send —
+// 'other' by default, like any non-OpenAI endpoint; the OpenAI pair tests
+// override it with the matching serviceLabel.
+const provider = (id, name, models, extra = {}) => ({ id, name, models, service: 'other', ...extra });
 const model = (id, name, extra = {}) => ({ id, name, ...extra });
 const providers = (...items) => ({ items, status: 'ready', error: null });
 
@@ -98,6 +101,12 @@ const scrollListToEnd = async (dialog) => {
 
 // setPrefState writes prefs the way setPref does, minus the localStorage.
 const setPrefState = (prefs) => { state.prefs = { ...state.prefs, ...prefs }; emit(); };
+// bindKey is the stored preference identity the picker resolves — the
+// JSON [runtime, runtimeId, model, service] quadruple model-prefs writes.
+// Provider rows default to the fixture's 'other' service; agent rows are
+// always 'unknown'.
+const bindKey = (runtime, rid, model, service) =>
+  JSON.stringify([runtime, rid, model, service ?? (runtime === 'agent' ? 'unknown' : 'other')]);
 
 // The scope chips are the rounded-full aria-pressed buttons — pin buttons
 // carry aria-pressed too, but not the chip shape. Fusion rows carry
@@ -127,7 +136,10 @@ const pickerHeads = (root) => {
 
 test('M1 empty search: Current, Recent, Pinned heads in order, only when non-empty; unknown ids do not render', async () => {
   state.providers = providers(provider('or', 'OpenRouter', [model('alpha', 'Alpha'), model('beta', 'Beta'), model('gamma', 'Gamma')]));
-  state.prefs = { 'models.recent': ['ghost-id', 'beta'], 'models.pinned': ['gamma'] };
+  state.prefs = {
+    'models.recent.bindings': [bindKey('harness', 'or', 'ghost-id'), bindKey('harness', 'or', 'beta')],
+    'models.pinned.bindings': [bindKey('harness', 'or', 'gamma')],
+  };
   emit();
   const { host, dialog } = await mountPicker(room({ providerId: 'or', modelId: 'alpha' }, { providerId: 'or', modelId: 'alpha' }));
   try {
@@ -143,7 +155,7 @@ test('M1 empty search: Current, Recent, Pinned heads in order, only when non-emp
     assert.equal(text.includes('ghost-id'), false, 'a recent id outside the catalog rendered');
     assert.ok(rows(dialog).some((r) => r.textContent.includes('Beta')), 'the catalog recent rendered');
 
-    setPrefState({ 'models.pinned': ['ghost-pin'] });
+    setPrefState({ 'models.pinned.bindings': [bindKey('harness', 'or', 'ghost-pin')] });
     await sleep(30);
     const live = doc.querySelector('[role="dialog"]');
     assert.equal(section(live, 'pinned'), null, 'an all-unknown Pinned section still rendered');
@@ -285,14 +297,14 @@ test('M8 the pin button toggles the pin, adds the model to Pinned, and never pic
     assert.ok(pin, 'the pin button is missing');
     pin.click();
     await sleep(30);
-    assert.deepEqual(state.prefs['models.pinned'], ['alpha'], 'one pin click did not pin once');
+    assert.deepEqual(state.prefs['models.pinned.bindings'], [bindKey('harness', 'or', 'alpha')], 'one pin click did not pin once');
     const live = doc.querySelector('[role="dialog"]');
     assert.ok(section(live, 'pinned'), 'the Pinned section did not appear');
     assert.ok(byAria(live, 'Unpin Alpha'), 'the pin did not flip to Unpin');
     assert.equal(chat.selection(r).modelId, '', 'the pin click picked the row');
     byAria(live, 'Unpin Alpha').click();
     await sleep(30);
-    assert.deepEqual(state.prefs['models.pinned'], [], 'the second click did not unpin');
+    assert.deepEqual(state.prefs['models.pinned.bindings'], [], 'the second click did not unpin');
     assert.equal(doc.querySelector('[role="dialog"]').textContent.includes('Pinned'), false, 'Pinned stayed after unpinning');
   } finally {
     closePicker({ host });
@@ -792,7 +804,7 @@ test('S1 chips order All, Recent, Fusions, then providers; visibility follows th
     provider('gw', 'Gateway', [model('gamma', 'Gamma')]),
   );
   state.fusions = { items: FUSIONS, status: 'ready', error: null };
-  state.prefs = { 'models.recent': ['beta'] };
+  state.prefs = { 'models.recent.bindings': [bindKey('harness', 'or', 'beta')] };
   emit();
   const { host, dialog } = await mountPicker();
   try {
@@ -802,7 +814,7 @@ test('S1 chips order All, Recent, Fusions, then providers; visibility follows th
     assert.deepEqual(chips(live), ['All', 'Recent', 'Fusions', 'OpenRouter', 'Gateway'], 'typing changed the chips');
     await typeQuery(live, '');
 
-    setPrefState({ 'models.recent': [] });
+    setPrefState({ 'models.recent.bindings': [] });
     await sleep(30);
     let d = doc.querySelector('[role="dialog"]');
     assert.deepEqual(chips(d), ['All', 'Fusions', 'OpenRouter', 'Gateway'], 'an empty recents list kept the Recent chip');
@@ -823,7 +835,10 @@ test('S2 a provider scope lists only its group — no Current, Recent, Pinned, o
     provider('gw', 'Gateway', [model('gamma', 'Gamma')]),
   );
   state.fusions = { items: FUSIONS, status: 'ready', error: null };
-  state.prefs = { 'models.recent': ['beta'], 'models.pinned': ['alpha'] };
+  state.prefs = {
+    'models.recent.bindings': [bindKey('harness', 'or', 'beta')],
+    'models.pinned.bindings': [bindKey('harness', 'or', 'alpha')],
+  };
   emit();
   const { host, dialog } = await mountPicker(room({ providerId: 'or', modelId: 'alpha' }, { providerId: 'or', modelId: 'alpha' }));
   try {
@@ -847,7 +862,10 @@ test('S3 the Recent scope lists recents newest-first, current included, provider
     model('alpha', 'Alpha'), model('beta', 'Beta'), model('gamma', 'Gamma'),
   ]));
   state.fusions = { items: FUSIONS, status: 'ready', error: null };
-  state.prefs = { 'models.recent': ['gamma', 'beta', 'alpha'], 'models.pinned': ['beta'] };
+  state.prefs = {
+    'models.recent.bindings': [bindKey('harness', 'or', 'gamma'), bindKey('harness', 'or', 'beta'), bindKey('harness', 'or', 'alpha')],
+    'models.pinned.bindings': [bindKey('harness', 'or', 'beta')],
+  };
   emit();
   const { host, dialog } = await mountPicker(room({ providerId: 'or', modelId: 'alpha' }, { providerId: 'or', modelId: 'alpha' }));
   try {
@@ -917,7 +935,10 @@ test('S5 All keeps its order — Current, Recent, Pinned, the Fusions group, the
       { providerId: 'or', modelId: 'alpha' }, { providerId: 'gw', modelId: 'delta' })),
     status: 'ready', error: null,
   };
-  state.prefs = { 'models.recent': ['beta'], 'models.pinned': ['gamma'] };
+  state.prefs = {
+    'models.recent.bindings': [bindKey('harness', 'or', 'beta')],
+    'models.pinned.bindings': [bindKey('harness', 'or', 'gamma')],
+  };
   emit();
   const { host, dialog } = await mountPicker(room({ fusionId: 'fus_3' }, { fusionId: 'fus_3' }));
   try {
@@ -1143,6 +1164,366 @@ test('the chat picker offers a text-speech model the server marked listed', asyn
     assert.ok(texts.some((t) => t.includes('Dual Chat Speech')), 'a listed text-speech model is not offered for chat');
     assert.ok(!texts.some((t) => t.includes('Hidden Dual')), 'an unlisted text-speech model rendered anyway');
     assert.ok(texts.some((t) => t.includes('Plain Text')), 'a listed text model was lost');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+// Two providers can share a name — "OpenAI" the API and "OpenAI" the
+// ChatGPT plan — and the server's serviceLabel is what tells them apart.
+// The composed "name · label" rides the provider's display name everywhere
+// the picker names it: scope chips, group heads, and the provider span on
+// flat rows (query, Recent). A provider already named by its label shows
+// it once; one without a label is unchanged.
+test('same-named providers render their service labels on chips, heads, and rows', async () => {
+  state.providers = providers(
+    provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], { service: 'openai_api', serviceLabel: 'OpenAI API' }),
+    provider('cg', 'OpenAI', [model('gpt-5', 'GPT-5'), model('gpt-5-codex', 'GPT-5 Codex')], { service: 'chatgpt_plan', serviceLabel: 'ChatGPT plan' }),
+    provider('dup', 'ChatGPT plan', [model('dup-1', 'Dup Model')], { service: 'chatgpt_plan', serviceLabel: 'ChatGPT plan' }),
+    provider('or', 'OpenRouter', [model('llama', 'Llama')]),
+  );
+  state.prefs = { 'models.recent.bindings': [bindKey('harness', 'cg', 'gpt-5-codex', 'chatgpt_plan')] };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    assert.deepEqual(chips(dialog), ['All', 'Recent', 'OpenAI · OpenAI API', 'OpenAI · ChatGPT plan', 'ChatGPT plan', 'OpenRouter'],
+      'the scope chips lost the service labels');
+
+    const heads = [...dialog.querySelectorAll('[data-picker-kind="provider"]')].map((el) => el.textContent);
+    assert.ok(heads.some((t) => t.includes('OpenAI · OpenAI API')), 'the API group head lost its label');
+    assert.ok(heads.some((t) => t.includes('OpenAI · ChatGPT plan')), 'the plan group head lost its label');
+    assert.ok(heads.some((t) => t.includes('ChatGPT plan')), 'the same-named provider head is missing');
+    assert.equal(heads.some((t) => t.includes('ChatGPT plan · ChatGPT plan')), false, 'a name equal to its label rendered twice');
+
+    // The Recent row resolves through the catalog and names its provider
+    // with the label.
+    chip(dialog, 'Recent').click();
+    await sleep(30);
+    const recent = doc.querySelector('[role="dialog"]');
+    const recentRows = rows(recent);
+    assert.equal(recentRows.length, 1, `the Recent scope mounted ${recentRows.length} rows`);
+    assert.ok(recentRows[0].textContent.includes('OpenAI · ChatGPT plan'), 'the Recent row lost its provider label');
+
+    // Back on All, a query lists each same-named provider's row with its
+    // own label — identical model ids stay distinct rows.
+    chip(recent, 'All').click();
+    await sleep(30);
+    const all = doc.querySelector('[role="dialog"]');
+    await typeQuery(all, 'gpt-5');
+    const hits = rows(doc.querySelector('[role="dialog"]'));
+    assert.equal(hits.filter((r) => r.textContent.includes('GPT-5')).length, 3, `the query mounted ${hits.length} rows`);
+    assert.ok(hits[0].textContent.includes('OpenAI · OpenAI API'), `first GPT-5 row is ${hits[0].textContent}`);
+    assert.ok(hits[1].textContent.includes('OpenAI · ChatGPT plan'), `second GPT-5 row is ${hits[1].textContent}`);
+    assert.ok(hits[2].textContent.includes('OpenAI · ChatGPT plan'), `the codex row is ${hits[2].textContent}`);
+  } finally {
+    closePicker({ host });
+  }
+});
+
+// --- Recent/pinned binding identity: the same model id on two providers
+// or an agent is three independent entries, resolved by the stored
+// [runtime, runtimeId, model] key — never by bare id. ---
+
+test('B1 recents resolve each route to its own row; a pick binds the right source', async () => {
+  state.providers = providers(
+    provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], { service: 'openai_api', serviceLabel: 'OpenAI API' }),
+    provider('cg', 'OpenAI', [model('gpt-5', 'GPT-5')], { service: 'chatgpt_plan', serviceLabel: 'ChatGPT plan' }),
+  );
+  state.agents = { items: [{ id: 'cursor', name: 'Cursor' }], status: 'ready', error: null };
+  state.agentModels = { cursor: { status: 'ready', report: 'known', error: null, list: [model('gpt-5', 'GPT-5')] } };
+  state.prefs = {
+    'models.recent.bindings': [
+      bindKey('harness', 'cg', 'gpt-5', 'chatgpt_plan'), bindKey('agent', 'cursor', 'gpt-5'), bindKey('harness', 'oai', 'gpt-5', 'openai_api'),
+    ],
+  };
+  emit();
+  const r = room({ providerId: '', modelId: '' }, { providerId: '', modelId: '' });
+  const { host, dialog } = await mountPicker(r);
+  try {
+    chip(dialog, 'Recent').click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    const mounted = rows(live);
+    assert.equal(mounted.length, 3, `the Recent scope mounted ${mounted.length} rows, not three routes`);
+    // Stored order is newest-first: ChatGPT plan, then the agent, then the API.
+    assert.ok(mounted[0].textContent.includes('OpenAI · ChatGPT plan'), `row 0 is ${mounted[0].textContent}`);
+    assert.ok(mounted[1].textContent.includes('Cursor'), `row 1 is ${mounted[1].textContent}`);
+    assert.ok(mounted[2].textContent.includes('OpenAI · OpenAI API'), `row 2 is ${mounted[2].textContent}`);
+
+    // Each row picks its own binding — never the first catalog row by id.
+    mounted[0].click();
+    await sleep(20);
+    assert.equal(chat.selection(r).providerId, 'cg');
+    assert.equal(chat.selection(r).runtime, 'harness');
+    mounted[1].click();
+    await sleep(20);
+    assert.equal(chat.selection(r).agentId, 'cursor');
+    assert.equal(chat.selection(r).runtime, 'agent');
+    mounted[2].click();
+    await sleep(20);
+    assert.equal(chat.selection(r).providerId, 'oai');
+    assert.equal(chat.selection(r).runtime, 'harness');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('B2 pinning one route pins only its row; the stored key is the whole binding', async () => {
+  state.providers = providers(
+    provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], { service: 'openai_api', serviceLabel: 'OpenAI API' }),
+    provider('cg', 'OpenAI', [model('gpt-5', 'GPT-5')], { service: 'chatgpt_plan', serviceLabel: 'ChatGPT plan' }),
+  );
+  const { host, dialog } = await mountPicker(room({ providerId: 'oai', modelId: 'gpt-5' }, { providerId: 'oai', modelId: 'gpt-5' }));
+  try {
+    // Three rows carry the GPT-5 pin button — Current, and each provider's
+    // group row — but the id is identical, so the binding is the only
+    // thing that can tell them apart. Pin the ChatGPT plan row: it is the
+    // second provider group, so its pin is the last 'Pin GPT-5' button.
+    const pins = () => [...dialog.querySelectorAll('button[aria-label^="Pin GPT-5"], button[aria-label^="Unpin GPT-5"]')];
+    assert.equal(pins().length, 3, `expected Current + two provider rows, got ${pins().length}`);
+    pins().at(-1).click();
+    await sleep(30);
+    assert.deepEqual(state.prefs['models.pinned.bindings'], [bindKey('harness', 'cg', 'gpt-5', 'chatgpt_plan')],
+      'the pin stored something other than the row binding');
+
+    const live = doc.querySelector('[role="dialog"]');
+    const relabeled = [...live.querySelectorAll('button[aria-label^="Unpin GPT-5"], button[aria-label^="Pin GPT-5"]')];
+    // The pinned route's row carries the marker wherever it renders — its
+    // provider group and the new Pinned section — while both OpenAI API
+    // rows (Current and its group) stay unpinned.
+    assert.equal(relabeled.filter((b) => b.getAttribute('aria-label').startsWith('Unpin')).length, 2,
+      'a same-id row on the other provider flipped to pinned');
+    assert.equal(relabeled.filter((b) => b.getAttribute('aria-label').startsWith('Pin ')).length, 2,
+      'the OpenAI API rows lost their unpinned state');
+    // The Pinned section lists exactly the pinned route's row — the only
+    // row naming the ChatGPT plan provider (group rows carry no provider
+    // span, and Current is the API row).
+    assert.ok(section(live, 'pinned'), 'the Pinned section did not appear');
+    const pinRows = [...live.querySelectorAll('[data-model-row]')]
+      .filter((el) => el.textContent.includes('OpenAI · ChatGPT plan'));
+    assert.equal(pinRows.length, 1, `expected one ChatGPT-plan row, got ${pinRows.length}`);
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('B3 a stored variant member id resolves to its own provider\'s variant group', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [
+    model('cu/mod-high', 'Mod', { canonical: 'mod', variant: { route: 'cu', effort: 'high' } }),
+    model('cu/mod-low', 'Mod', { canonical: 'mod', variant: { route: 'cu', effort: 'low' } }),
+    model('other-1', 'Other'),
+  ]));
+  // The dispatched member id — not the group row id — is what a terminal
+  // binding carries; it must land on the group row, not fabricate one.
+  state.prefs = { 'models.recent.bindings': [bindKey('harness', 'or', 'cu/mod-low')] };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    chip(dialog, 'Recent').click();
+    await sleep(30);
+    const live = doc.querySelector('[role="dialog"]');
+    const mounted = rows(live);
+    assert.equal(mounted.length, 1, `the Recent scope mounted ${mounted.length} rows`);
+    assert.ok(mounted[0].textContent.includes('Mod'), 'the member id did not resolve to its variant group');
+    assert.ok(mounted[0].textContent.includes('OpenRouter'));
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('B4 unpinning a variant-member key clears the row, not just one spelling', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [
+    model('cu/mod-high', 'Mod', { canonical: 'mod', variant: { route: 'cu', effort: 'high' } }),
+    model('cu/mod-low', 'Mod', { canonical: 'mod', variant: { route: 'cu', effort: 'low' } }),
+  ]));
+  // A stored pin under a member id — not the group row's own id — still
+  // resolves to the row; unpinning must remove it rather than append the
+  // row id as a second key for the same row.
+  state.prefs = { 'models.pinned.bindings': [bindKey('harness', 'or', 'cu/mod-low')] };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    const unpin = byAria(dialog, 'Unpin Mod');
+    assert.ok(unpin, 'the member-keyed pin did not mark the group row');
+    unpin.click();
+    await sleep(30);
+    assert.deepEqual(state.prefs['models.pinned.bindings'], [],
+      'unpinning left a stored key behind');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+// A provider edited from ChatGPT plan to OpenAI API keeps its id and
+// model — only the endpoint's service changed. The stored key names the
+// service the route ran under, so the old entry stops resolving instead
+// of silently pointing at the other billing route, and resolves again
+// when the endpoint flips back.
+test('B5 an endpoint edit cannot move a stored route onto the other service', async () => {
+  const plan = { service: 'chatgpt_plan', serviceLabel: 'ChatGPT plan' };
+  const api = { service: 'openai_api', serviceLabel: 'OpenAI API' };
+  const stored = bindKey('harness', 'oai', 'gpt-5', 'chatgpt_plan');
+  state.providers = providers(provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], plan));
+  state.prefs = { 'models.recent.bindings': [stored] };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    chip(dialog, 'Recent').click();
+    await sleep(30);
+    assert.equal(rows(doc.querySelector('[role="dialog"]')).length, 1, 'the Plan recent did not resolve');
+
+    // The endpoint now serves the OpenAI API: the stored Plan key names
+    // no row, the Recent chip and row go, and the stored key is untouched.
+    state.providers = providers(provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], api));
+    emit();
+    await sleep(50);
+    const live = doc.querySelector('[role="dialog"]');
+    assert.equal(chip(live, 'Recent'), undefined, 'a stale Plan recent still offered under the API endpoint');
+    assert.equal(section(live, 'recent'), null, 'the Recent section still rendered');
+    assert.deepEqual(state.prefs['models.recent.bindings'], [stored], 'the endpoint edit rewrote the stored key');
+
+    // Flipping back restores the Plan entry — nothing merged or lost.
+    state.providers = providers(provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], plan));
+    emit();
+    await sleep(50);
+    const back = doc.querySelector('[role="dialog"]');
+    chip(back, 'Recent').click();
+    await sleep(30);
+    const mounted = rows(doc.querySelector('[role="dialog"]'));
+    assert.equal(mounted.length, 1, 'the Plan recent did not come back');
+    assert.ok(mounted[0].textContent.includes('ChatGPT plan'), `row is ${mounted[0].textContent}`);
+  } finally {
+    closePicker({ host });
+  }
+});
+
+// A pin binds one service only: pinned under the plan, the pin marker
+// and Pinned section vanish when the endpoint serves the API — and a pin
+// written under the API is its own key that waits dormant until the plan
+// returns. Unpinning clears only the service the row currently is.
+test('B6 a pin binds one service only; the other service pins independently', async () => {
+  const plan = { service: 'chatgpt_plan', serviceLabel: 'ChatGPT plan' };
+  const api = { service: 'openai_api', serviceLabel: 'OpenAI API' };
+  state.providers = providers(provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], plan));
+  const { host, dialog } = await mountPicker(room({ providerId: 'oai', modelId: 'gpt-5' }, { providerId: 'oai', modelId: 'gpt-5' }));
+  try {
+    const planKey = bindKey('harness', 'oai', 'gpt-5', 'chatgpt_plan');
+    const apiKey = bindKey('harness', 'oai', 'gpt-5', 'openai_api');
+    const pinBtn = (root) => [...root.querySelectorAll('button[aria-label="Pin GPT-5"]')][0];
+
+    pinBtn(dialog).click();
+    await sleep(30);
+    assert.deepEqual(state.prefs['models.pinned.bindings'], [planKey], 'the pin did not store the plan-service key');
+
+    // The endpoint now serves the API: the plan pin resolves to nothing.
+    state.providers = providers(provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], api));
+    emit();
+    await sleep(50);
+    const live = doc.querySelector('[role="dialog"]');
+    assert.equal(section(live, 'pinned'), null, 'the Plan pin still rendered under the API endpoint');
+    assert.ok(!byAria(live, 'Unpin GPT-5'), 'a row still showed the plan pin marker');
+
+    // Pinning under the API writes its own key alongside the dormant plan one.
+    pinBtn(live).click();
+    await sleep(30);
+    assert.deepEqual(state.prefs['models.pinned.bindings'], [planKey, apiKey],
+      'the API pin did not append its own service key');
+
+    // Back on the plan: the plan pin resolves again — the row is the
+    // room's Current, so it carries the marker there rather than a Pinned
+    // section of its own. Unpinning the row clears only the plan-service
+    // key — the API pin waits its turn.
+    state.providers = providers(provider('oai', 'OpenAI', [model('gpt-5', 'GPT-5')], plan));
+    emit();
+    await sleep(50);
+    const back = doc.querySelector('[role="dialog"]');
+    assert.ok(byAria(back, 'Unpin GPT-5'), 'the Plan pin did not come back');
+    byAria(back, 'Unpin GPT-5').click();
+    await sleep(30);
+    assert.deepEqual(state.prefs['models.pinned.bindings'], [apiKey],
+      'unpinning the plan row also cleared the dormant API pin');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+// L1-L2: the released bare-id lists. A bare id the catalog answers with one
+// route is carried into that route's key; one that two routes answer — a
+// provider and an agent, or both OpenAI services — is dropped, never
+// guessed. The pass waits for the catalog to be complete: an agent whose
+// model read has not settled could still claim an id that looks unique.
+test('L1 a released bare-id recent and pin move to their one route, and the legacy keys go', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('llama', 'Llama'), model('gpt-5', 'GPT-5')]));
+  state.agents = { items: [{ id: 'cursor', name: 'Cursor' }], status: 'ready', error: null };
+  state.agentModels = { cursor: { status: 'ready', report: 'known', error: null, list: [model('gpt-5', 'GPT-5')] } };
+  state.prefs = { 'models.recent': ['gpt-5', 'ghost', 'llama'], 'models.pinned': ['llama'] };
+  emit();
+  const { host } = await mountPicker();
+  try {
+    await sleep(40);
+    // llama answers one route; gpt-5 answers two (provider and agent) and
+    // ghost answers none, so neither is carried. Both legacy keys are spent.
+    assert.deepEqual(state.prefs['models.recent.bindings'], [bindKey('harness', 'or', 'llama', 'other')]);
+    assert.deepEqual(state.prefs['models.pinned.bindings'], [bindKey('harness', 'or', 'llama', 'other')]);
+    assert.equal('models.recent' in state.prefs, false, 'the legacy recents key survived the migration');
+    assert.equal('models.pinned' in state.prefs, false, 'the legacy pins key survived the migration');
+
+    const live = doc.querySelector('[role="dialog"]');
+    chip(live, 'Recent').click();
+    await sleep(30);
+    const mounted = rows(doc.querySelector('[role="dialog"]'));
+    assert.equal(mounted.length, 1, 'the migrated recent did not render');
+    assert.ok(mounted[0].textContent.includes('Llama'), `row is ${mounted[0].textContent}`);
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('L2 the migration waits for every agent model read before it names a route', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('gpt-5', 'GPT-5'), model('llama', 'Llama')]));
+  state.agents = { items: [{ id: 'cursor', name: 'Cursor' }], status: 'ready', error: null };
+  // The agent's model read has not answered: gpt-5 could still be its own.
+  state.agentModels = { cursor: { status: 'loading', report: '', error: null, list: [] } };
+  state.prefs = { 'models.recent': ['gpt-5', 'llama'] };
+  emit();
+  const { host } = await mountPicker();
+  try {
+    await sleep(40);
+    assert.deepEqual(state.prefs['models.recent'], ['gpt-5', 'llama'], 'the migration ran on a half-read catalog');
+    assert.equal('models.recent.bindings' in state.prefs, false, 'a route was stored from a half-read catalog');
+
+    // The agent reports gpt-5: the id now names two routes and is dropped,
+    // while llama — one route all along — is carried.
+    state.agentModels = { cursor: { status: 'ready', report: 'known', error: null, list: [model('gpt-5', 'GPT-5')] } };
+    emit();
+    await sleep(60);
+    assert.deepEqual(state.prefs['models.recent.bindings'], [bindKey('harness', 'or', 'llama', 'other')]);
+    assert.equal('models.recent' in state.prefs, false, 'the legacy recents key survived the settled migration');
+  } finally {
+    closePicker({ host });
+  }
+});
+
+test('provider group heads carry no API badge; agent heads keep ACP', async () => {
+  state.providers = providers(provider('or', 'OpenRouter', [model('llama', 'Llama')]));
+  state.agents = { items: [{ id: 'cursor', name: 'Cursor' }], status: 'ready', error: null };
+  state.agentModels = { cursor: { status: 'ready', report: 'known', error: null, list: [model('gpt-5', 'GPT-5')] } };
+  emit();
+  const { host, dialog } = await mountPicker();
+  try {
+    const badges = (el) => [...el.querySelectorAll('span')]
+      .map((s) => s.textContent.trim())
+      .filter((t) => t === 'API' || t === 'ACP' || t === 'Lead + sidekick');
+    const provHeads = [...dialog.querySelectorAll('[data-picker-kind="provider"]')];
+    const agentHeads = [...dialog.querySelectorAll('[data-picker-kind="agent"]')];
+    assert.ok(provHeads.length >= 1, 'no provider group head rendered');
+    assert.ok(agentHeads.length >= 1, 'no agent group head rendered');
+    for (const h of provHeads) {
+      assert.deepEqual(badges(h), [], `a provider head kept its badge: ${h.textContent}`);
+    }
+    for (const h of agentHeads) {
+      assert.deepEqual(badges(h), ['ACP'], `an agent head lost its badge: ${h.textContent}`);
+    }
   } finally {
     closePicker({ host });
   }

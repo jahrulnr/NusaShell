@@ -41,6 +41,11 @@ const (
 // how it ended, and it may still be running on the target.
 var ErrConnectionLost = errors.New("the SSH connection was lost; the command may still be running on the remote machine")
 
+// ErrStopUnconfirmed ends a command whose stop could not be confirmed:
+// the signals failed and the transport stayed up, so the remote process
+// may still be running.
+var ErrStopUnconfirmed = errors.New("the remote process could not be confirmed stopped")
+
 // Keys reads this machine's SSH key material.
 type Keys interface {
 	Signers(identityFile string) ([]ssh.Signer, error)

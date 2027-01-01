@@ -970,8 +970,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		telemetry: apptelemetry.New(apptelemetry.Options{
 			Calls: calls, Convs: convs, Logs: logger, Ring: serverLogRing,
 			StorageDir: dir, Version: version,
-			Costs:     calls,
-			Providers: providers,
+			Costs: calls,
 			// The price list is OpenRouter's public catalog read without a
 			// key — the same ListModels every provider refresh uses, on a
 			// throwaway provider that names the endpoint.

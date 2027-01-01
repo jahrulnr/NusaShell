@@ -18,6 +18,11 @@ type RuntimeBinding struct {
 	providerID string
 	modelID    string
 	studio     enum.ModelType
+	// service is the billing service the dispatched route's endpoint
+	// belonged to when the turn ran — set only by TurnFact's dispatched
+	// binding, which captures it at dispatch so a later endpoint edit
+	// cannot rewrite it. Empty reads as unknown.
+	service enum.ProviderService
 }
 
 // NewAgentBinding builds an agent target. The agent id is required. The
@@ -74,3 +79,14 @@ func (b RuntimeBinding) ProviderID() string { return b.providerID }
 func (b RuntimeBinding) ModelID() string { return b.modelID }
 
 func (b RuntimeBinding) Studio() enum.ModelType { return b.studio }
+
+// Service is the billing service the route's provider endpoint belonged
+// to at dispatch — openai_api, chatgpt_plan, or other for a provider or
+// studio route, unknown for an agent route (no endpoint to classify) and
+// for a binding that never recorded one.
+func (b RuntimeBinding) Service() enum.ProviderService {
+	if b.service == "" {
+		return enum.ServiceUnknown
+	}
+	return b.service
+}

@@ -185,7 +185,7 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 			return err
 		}
 	}
-	j.fact.dispatched(providerID, modelID, fallback != nil)
+	j.fact.dispatched(providerID, modelID, fallback != nil, prov.ServiceKind())
 	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, j.mailbox(), j.Opts.Origin); err != nil {
 		return err
 	}
@@ -212,7 +212,7 @@ func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregat
 			return err
 		}
 	}
-	j.fact.dispatched(providerID, modelID, fallback != nil)
+	j.fact.dispatched(providerID, modelID, fallback != nil, prov.ServiceKind())
 	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, j.mailbox(), j.Opts.Origin); err != nil {
 		return err
 	}
@@ -308,7 +308,7 @@ func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conv
 			return err
 		}
 	}
-	j.fact.dispatched("", "", false)
+	j.fact.dispatched("", "", false, enum.ServiceUnknown)
 	err := d.runAgentTurn(ctx, convID, conv, driver, *conv.Last(), onEvent, j.mailbox(), j.Opts.Origin, "")
 	d.retireAgentSession(convID, prevAgent, prevSession, conv)
 	if err != nil {
@@ -345,7 +345,7 @@ func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.
 			again = append(again, m)
 		}
 	}
-	j.fact.dispatched("", "", false)
+	j.fact.dispatched("", "", false, enum.ServiceUnknown)
 	ctx = withHookResend(releasePause(ctx), again)
 	if err := d.runAgentTurn(ctx, j.ConvID(), conv, driver, last, onEvent, j.mailbox(), j.Opts.Origin, ""); err != nil {
 		return err

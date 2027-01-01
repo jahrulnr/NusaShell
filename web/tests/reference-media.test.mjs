@@ -3,7 +3,9 @@
 // preview that carries the same action; a pending upload or a remote address
 // gets neither. Only an inline player keeps a menu beside it. The action
 // path asks the studio intake the same question a drop does.
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { installDOM, doc, Ev, Element } from './dom.mjs';
 installDOM();
 // The shim has no HTMLElement global; popover.test.mjs's alias applies here.
@@ -229,8 +231,12 @@ test('a studio reference tile with a path is a source; a pending upload tile is 
 });
 
 test('the transcript and studio surfaces carry no ad-hoc drag wiring', () => {
-  for (const f of ['media.js', 'studio-references.js', 'toolcard.js', 'studio.js', 'transcript.js']) {
-    const src = readFileSync(new URL('../components/' + f, import.meta.url), 'utf8');
+  const components = fileURLToPath(new URL('../components/', import.meta.url));
+  const files = ['media.js', 'studio-references.js', 'toolcard.js', 'studio.js', 'transcript.js']
+    .map((f) => join(components, f))
+    .concat(globSync(join(components, 'toolcard/**/*.js')));
+  for (const f of files) {
+    const src = readFileSync(f, 'utf8');
     assert.ok(!/draggable|onDragStart|\bsetDrag\b/.test(src), f + ' has ad-hoc drag wiring');
   }
 });

@@ -69,6 +69,26 @@ type TurnFact struct {
 	HandoffTurnID    string `json:"-"`
 	HandoffReportSeq *int   `json:"-"`
 	HandoffReportID  string `json:"-"`
+	// ServedModelID is the model the agent reported serving the turn
+	// with, captured from its finished reports at dispatch — separate
+	// from the intended ModelID the room asked for, which stays untouched.
+	// Internal hand-off data like Channel, never a wire frame; the
+	// dispatched binding reads it through DispatchedBinding.
+	ServedModelID string `json:"-"`
+	// DispatchedService is the billing service the dispatched route's
+	// provider endpoint belonged to when the turn ran — captured from the
+	// resolved provider at dispatch, so an endpoint edited before the
+	// terminal cannot reclassify the route that answered. Fallback names
+	// the covering provider's service; agent routes carry unknown. Internal
+	// hand-off data like ServedModelID, never a wire frame.
+	DispatchedService enum.ProviderService `json:"-"`
+	// InputID is the durable acceptance this send ran — the queue's own
+	// id — set only once the turn reaches dispatch, so a pre-dispatch
+	// failure and a deferred acceptance carry none. Internal hand-off
+	// data like ServedModelID, never a wire frame; the room-activity
+	// terminal names it so the tab that queued the send can match the
+	// turn back to its own input.
+	InputID string `json:"-"`
 }
 
 // ChannelTurnFact is the origin and exact assistant reply of a channel
@@ -99,4 +119,61 @@ func (f ChannelTurnFact) Silent() bool {
 // room, so a finished-turn listener decides without touching storage.
 func (f TurnFact) OwnerFacing() bool {
 	return f.Role == "" || f.Role.OwnerFacing()
+}
+
+// DispatchedBinding is the route the turn actually ran, for surfaces that
+// record which binding answered. It reports false unless the turn reached
+// dispatch — resolved or fallback, facts intact — and names a nonempty
+// model: a refused or pre-dispatch turn has no dispatched route to record.
+// A fallback answers with the fallback route that covered, never the
+// intended binding it replaced. A studio room's media model rides the
+// harness kind: picker and telemetry already read it as a provider route.
+// An agent binding carries the model the agent reported serving with; the
+// intended pick stands in when it reported none, and an agent that named
+// neither has no dispatched model and reports false.
+func (f TurnFact) DispatchedBinding() (RuntimeBinding, bool) {
+	if f.FactsLost {
+		return RuntimeBinding{}, false
+	}
+	switch f.Resolution {
+	case enum.TurnFactFallback:
+		if f.ModelID == "" {
+			return RuntimeBinding{}, false
+		}
+		b, err := NewHarnessBinding(f.FallbackProviderID, f.FallbackModelID)
+		if err != nil {
+			return RuntimeBinding{}, false
+		}
+		b.service = f.DispatchedService
+		return b, true
+	case enum.TurnFactResolved:
+		switch f.Runtime {
+		case enum.RuntimeHarness, enum.RuntimeStudio:
+			if f.ModelID == "" {
+				return RuntimeBinding{}, false
+			}
+			b, err := NewHarnessBinding(f.ProviderID, f.ModelID)
+			if err != nil {
+				return RuntimeBinding{}, false
+			}
+			b.service = f.DispatchedService
+			return b, true
+		case enum.RuntimeAgent:
+			model := f.ServedModelID
+			if model == "" {
+				model = f.ModelID
+			}
+			if model == "" {
+				return RuntimeBinding{}, false
+			}
+			b, err := NewAgentBinding(f.AgentID, model)
+			if err != nil {
+				return RuntimeBinding{}, false
+			}
+			// An agent route has no provider endpoint to classify.
+			b.service = enum.ServiceUnknown
+			return b, true
+		}
+	}
+	return RuntimeBinding{}, false
 }

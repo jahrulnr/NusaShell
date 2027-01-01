@@ -405,11 +405,12 @@ func (a *App) music(ctx context.Context, prov *aggregate.Provider, model entity.
 // adapter call, on success and on failure alike. purpose is the media
 // kind; token counters stay zero because media bills per item, not per
 // token. Cost is the catalog's declared per-request rate times the items
-// generated; providers report no cost on media responses, a card without
-// a request rate records nil (unknown, not free), and a failed call
-// always records nil. Diagnostics never break a generation: a nil store
-// or receiver is a no-op, a Record error is swallowed, and the insert
-// rides WithoutCancel so a canceled turn still records.
+// generated, and only where the provider's plan allows a rate-card cost —
+// a ChatGPT-plan call records nil like a card without a request rate
+// (unknown, not free). Providers report no cost on media responses, and
+// a failed call always records nil. Diagnostics never break a generation:
+// a nil store or receiver is a no-op, a Record error is swallowed, and
+// the insert rides WithoutCancel so a canceled turn still records.
 func (a *App) recordCall(ctx context.Context, prov *aggregate.Provider, model entity.Model, purpose enum.CallPurpose, items int, started time.Time, callErr error) {
 	if a.calls == nil {
 		return
@@ -420,12 +421,13 @@ func (a *App) recordCall(ctx context.Context, prov *aggregate.Provider, model en
 		Runtime:        enum.RuntimeHarness,
 		RuntimeID:      prov.ID(),
 		Model:          model.ID(),
+		Service:        prov.ServiceKind(),
 		Purpose:        purpose,
 		StatusCode:     http.StatusOK,
 		DurationMS:     time.Since(started).Milliseconds(),
 	}
 	if callErr == nil {
-		if rate := model.Pricing().RequestRate(); rate != nil && items > 0 {
+		if rate := model.Pricing().RequestRate(); prov.AllowsModelRateCost() && rate != nil && items > 0 {
 			cost := *rate * float64(items)
 			call.CostUSD = &cost
 		}

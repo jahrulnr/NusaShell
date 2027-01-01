@@ -939,6 +939,58 @@ func TestMediaCallCostIsRequestRateTimesItems(t *testing.T) {
 	}
 }
 
+// The same card and item count costs on an API endpoint and records nil
+// on a ChatGPT-plan one — a plan call carries no rate-card cost.
+func TestMediaCallCostFollowsProviderPlan(t *testing.T) {
+	mkprov := func(id, endpoint string) *aggregate.Provider {
+		p, err := aggregate.NewProvider(id, "", endpoint, enum.StyleResponses)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, _ := entity.NewModel("img5")
+		img.SetModelType(enum.ModelTypeImage)
+		card, err := valueobject.NewPricing(0, 0, 0, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img.SetPricing(card.WithRequestRate(0.04))
+		p.SetModels([]entity.Model{img})
+		return &p
+	}
+	rec := &recCalls{}
+	for _, tc := range []struct {
+		id       string
+		endpoint string
+		want     float64
+		hasCost  bool
+		wantSvc  enum.ProviderService
+	}{
+		{"oai", "https://api.openai.com/v1", 0.08, true, enum.ServiceOpenAIAPI},
+		{"cg", "https://chatgpt.com/backend-api/codex", 0, false, enum.ServiceChatGPTPlan},
+	} {
+		prov := mkprov(tc.id, tc.endpoint)
+		app := New(providers{prov: prov}, func() (Roles, error) {
+			return Roles{Image: Assignment{ProviderID: tc.id, ModelID: "img5"}}, nil
+		}, Adapters{Image: &multiImages{n: 2}}, testCredentials{}, rec, nil)
+		if _, err := app.GenerateImage(context.Background(), dservice.ImageRequest{Prompt: "p"}); err != nil {
+			t.Fatalf("%s: %v", tc.id, err)
+		}
+	}
+	if len(rec.rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(rec.rows))
+	}
+	api, plan := rec.rows[0], rec.rows[1]
+	if api.CostUSD == nil || *api.CostUSD != 0.08 {
+		t.Fatalf("api.openai.com row = %+v, want cost 0.08", api)
+	}
+	if plan.CostUSD != nil || plan.Failed || plan.Model != "img5" || plan.RuntimeID != "cg" {
+		t.Fatalf("chatgpt.com row = %+v, want nil cost on the same card", plan)
+	}
+	if api.Service != enum.ServiceOpenAIAPI || plan.Service != enum.ServiceChatGPTPlan {
+		t.Fatalf("services = %q/%q, want openai_api/chatgpt_plan", api.Service, plan.Service)
+	}
+}
+
 // A failed generation still records its row — nil cost, the same
 // purpose, the failure's status and kind.
 func TestMediaCallFailureRecordsNilCostSamePurpose(t *testing.T) {

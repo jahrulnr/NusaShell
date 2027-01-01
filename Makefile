@@ -113,7 +113,7 @@ test-install:
 # Syntax-checks the WebUI sources (vendored files excluded), then runs the
 # controller and projection tests under Node's built-in runner.
 test-web:
-	@for f in web/app.js web/document.js web/theme.js web/lib/*.js web/components/*.js; do node --check "$$f" || exit 1; done
+	@for f in web/app.js web/document.js web/theme.js web/lib/*.js web/lib/tool-view/*.js web/components/*.js web/components/toolcard/*.js; do node --check "$$f" || exit 1; done
 	NODE_OPTIONS="--max-old-space-size=$(WEB_TEST_HEAP_MB)$${NODE_OPTIONS:+ $${NODE_OPTIONS}}" \
 		node --import ./web/tests/register.mjs --test --test-timeout=$(WEB_TEST_TIMEOUT_MS) --test-concurrency=$(WEB_TEST_CONCURRENCY) web/tests/*.test.mjs
 

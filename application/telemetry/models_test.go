@@ -285,6 +285,43 @@ func TestUsageSeriesNoFoldUnderCap(t *testing.T) {
 	}
 }
 
+func TestCapUsageSeriesKeepsServiceSplitGroups(t *testing.T) {
+	// Two groups share runtime/runtimeId/model and differ only by
+	// service: each series row must follow its own group's cap decision —
+	// a ChatGPT-plan row never folds into the OpenAI-API group or the
+	// other way round, and an unknown-service row outside the kept set
+	// still folds into "other".
+	at := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	kept := []valueobject.UsageGroup{
+		{Runtime: enum.RuntimeHarness, RuntimeID: "prov", Model: "m", Service: enum.ServiceOpenAIAPI, Requests: 1, Input: 10, Output: 10},
+		{Runtime: enum.RuntimeHarness, RuntimeID: "prov", Model: "m", Service: enum.ServiceChatGPTPlan, Requests: 1, Input: 20, Output: 20},
+	}
+	series := []valueobject.UsageBucket{
+		{Start: at, Runtime: enum.RuntimeHarness, RuntimeID: "prov", Model: "m", Service: enum.ServiceOpenAIAPI, Requests: 1, Input: 10, Output: 10},
+		{Start: at, Runtime: enum.RuntimeHarness, RuntimeID: "prov", Model: "m", Service: enum.ServiceChatGPTPlan, Requests: 1, Input: 20, Output: 20},
+		{Start: at, Runtime: enum.RuntimeHarness, RuntimeID: "prov", Model: "m", Service: enum.ServiceUnknown, Requests: 1, Input: 5, Output: 5},
+	}
+	out := capUsageSeries(series, kept)
+	if len(out) != 3 {
+		t.Fatalf("capped series = %+v, want 2 kept + 1 fold", out)
+	}
+	keptServices := map[string]int64{}
+	var folded *valueobject.UsageBucket
+	for i := range out {
+		if out[i].Model == "other" {
+			folded = &out[i]
+			continue
+		}
+		keptServices[out[i].Service.String()] += out[i].Input
+	}
+	if keptServices["openai_api"] != 10 || keptServices["chatgpt_plan"] != 20 {
+		t.Fatalf("kept inputs = %v, want openai_api 10 / chatgpt_plan 20", keptServices)
+	}
+	if folded == nil || folded.Input != 5 || folded.Requests != 1 {
+		t.Fatalf("fold row = %+v, want the unknown-service call", folded)
+	}
+}
+
 func TestModelWordsAndMatch(t *testing.T) {
 	// T9: blank queries yield no words and match everything; matching is
 	// case-insensitive on both sides.
