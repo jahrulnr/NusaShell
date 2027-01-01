@@ -410,6 +410,9 @@ type fakeQueue struct {
 	// was posted, not that it is sitting in a queue.
 	onIdle   func(convID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions)
 	canStart func(convID string) bool
+	// drains also starts what waited, once its room stops working. Without it
+	// a message that meets a busy room waits until the test ends.
+	drains bool
 	// seenInputs is the durable-input dedupe QueueInput honors; enqueued
 	// still records every accepted text for assertions.
 	seenInputs map[string]bool
@@ -442,7 +445,20 @@ func (q *fakeQueue) enqueueLocked(convID, text string, attachments []valueobject
 		return 0, nil
 	}
 	q.depth++
+	if q.drains {
+		go q.startWhenIdle(convID, text, attachments, opts)
+	}
 	return q.depth, nil
+}
+
+func (q *fakeQueue) startWhenIdle(convID, text string, attachments []valueobject.Attachment, opts appjob.SendOptions) {
+	for !q.canStart(convID) {
+		time.Sleep(time.Millisecond)
+	}
+	q.mu.Lock()
+	q.depth--
+	q.mu.Unlock()
+	q.onIdle(convID, text, attachments, opts)
 }
 
 func (q *fakeQueue) QueueInput(_ context.Context, convID, _, _, text string, attachments []valueobject.Attachment, opts appjob.SendOptions, inputID string) (int, bool, error) {

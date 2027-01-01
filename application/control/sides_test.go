@@ -197,10 +197,12 @@ func TestSideHandoffOpensAndContinues(t *testing.T) {
 
 // Parallel first handoffs of one role still open one room; a sidekick and
 // a critic at once open two — the lock is per (lead, role), never shared.
+// The second brief may meet the first one's turn still running, so the queue
+// must start it afterwards as a room's worker does.
 func TestSideParallelFirstHandoffs(t *testing.T) {
 	for _, role := range enum.SideRoles() {
 		t.Run(role.String(), func(t *testing.T) {
-			app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+			app, rooms, turns, _, _ := setupSidesFusionQueue(t, &fakeQueue{drains: true}, &fakeSteers{})
 			errs := make([]error, 2)
 			var wg sync.WaitGroup
 			for i := range 2 {
@@ -225,13 +227,15 @@ func TestSideParallelFirstHandoffs(t *testing.T) {
 			if landed == 0 {
 				t.Fatal("both parallel handoffs were refused")
 			}
-			drainRuns(t, turns, landed)
+			if runs := drainRuns(t, turns, landed); len(runs) != landed {
+				t.Fatalf("%d briefs landed, %d ran", landed, len(runs))
+			}
 			sideRoomOf(t, rooms, role)
 		})
 	}
 
 	t.Run("both roles at once", func(t *testing.T) {
-		app, rooms, turns, _, _ := setupSidesFusion(t, &fakeSteers{})
+		app, rooms, turns, _, _ := setupSidesFusionQueue(t, &fakeQueue{drains: true}, &fakeSteers{})
 		errs := make([]error, len(enum.SideRoles()))
 		var wg sync.WaitGroup
 		for i, role := range enum.SideRoles() {
