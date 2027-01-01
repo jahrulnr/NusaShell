@@ -787,6 +787,26 @@ roots, so the
 contact rule engine treats it like the other ambient-privilege built-ins and
 fails closed.
 
+An ACP agent reads its MCP servers when its session opens, and ACP has no
+message that changes the list of a running session: `mcpServers` travels on
+`session/new`, `session/load`, and `session/resume` alone. Every owner session
+therefore also gets the built-in `owner_mcp` server
+(`delivery/mcp/ownermcp.go`), whose two tools never change. `search` takes in
+the stored servers, waits up to ten seconds for one that is still connecting,
+and answers each server's state with the matching tools and their schemas;
+`call` runs one by ref on the model runtime's own connection. So a server that
+was added, turned on, or turned off during a turn counts in that turn, also for
+an agent that cannot restore sessions or speak the server's transport. The
+owner's hooks judge a call as `mcp__<server>__<tool>` of the server it reaches,
+never as `owner_mcp`. Computer use is not reachable this way, and contact
+sessions do not get the server: theirs open fresh on every turn.
+
+With the thread's next message the agent also gets the changed list itself,
+through a resume or a load. When a server left or changed, the session is closed
+first, because some agents only add what a resume names. An agent that can do
+neither keeps its session when a server was only added, since reopening would
+cost it the conversation, and reaches the new server through `owner_mcp`.
+
 Composition embeds and atomically installs `skill-creator`,
 `nusashell`, `coding-workflow`, `playrole`, `mcp-creator`, `computer-use`,
 `hatch-pet`, `morning-brief`, `quick-capture`, `weekly-review`, `ui-design`,

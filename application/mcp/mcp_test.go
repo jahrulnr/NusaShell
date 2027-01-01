@@ -3,7 +3,9 @@ package appmcp
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repomcpserver "github.com/jahrulnr/nusashell/infrastructure/repository/mcpserver"
 	reposecret "github.com/jahrulnr/nusashell/infrastructure/repository/secret"
@@ -21,6 +24,8 @@ import (
 type fakeRuntime struct {
 	mu     sync.Mutex
 	loaded [][]string
+	status map[string]Status // nil answers the one server most tests add
+	tools  []dservice.Tool
 }
 
 func (f *fakeRuntime) Load(_ context.Context, list []aggregate.MCPServer) {
@@ -33,7 +38,18 @@ func (f *fakeRuntime) Load(_ context.Context, list []aggregate.MCPServer) {
 	f.loaded = append(f.loaded, names)
 }
 
+func (f *fakeRuntime) Tools() []dservice.Tool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.tools)
+}
+
 func (f *fakeRuntime) Status() map[string]Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.status != nil {
+		return maps.Clone(f.status)
+	}
 	return map[string]Status{"gh": {Connected: true, Tools: 3}}
 }
 
@@ -66,7 +82,7 @@ func TestServers(t *testing.T) {
 	ctx := context.Background()
 	on := true
 
-	for _, name := range []string{"conversation", "browser", "memory", "chat", "board", "skill", "media", "fusion", "computer"} {
+	for _, name := range []string{"conversation", "browser", "memory", "chat", "board", "skill", "media", "fusion", "computer", "owner_mcp"} {
 		if _, err := app.Create(ctx, Input{Name: name, Command: "x"}); apperror.As(err).StatusCode() != 400 {
 			t.Fatalf("built-in name %q = %v", name, err)
 		}

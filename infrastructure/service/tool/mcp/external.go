@@ -228,7 +228,7 @@ func (r *Registry) offer() {
 				r.log.Warn("MCP tool skipped", "server", e.cfg.Name, "tool", t.Name, "error", err)
 				continue
 			}
-			sch = sch.WithExternalMCPServer(e.cfg.Name, e.cfg.Transport)
+			sch = sch.WithExternalMCPServer(e.cfg.Name, e.cfg.Transport).WithMCPTool(t.Name)
 			tools[name] = &externalTool{reg: r, server: e.cfg.Name, name: t.Name, schema: sch}
 			count++
 		}

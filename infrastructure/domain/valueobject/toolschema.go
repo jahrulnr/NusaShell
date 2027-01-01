@@ -25,6 +25,8 @@ type ToolSchema struct {
 	// mcpTransport is how an external MCP server is reached; "" marks a
 	// built-in server, whose transport the local relay owns.
 	mcpTransport enum.MCPTransport
+	// mcpTool is the tool's own name on that server.
+	mcpTool string
 }
 
 // defaultParameters is the schema a declaration with no parameters
@@ -87,6 +89,17 @@ func (s ToolSchema) WithExternalMCPServer(name string, kind enum.MCPTransport) T
 	s.mcpTransport = kind
 	return s
 }
+
+// WithMCPTool records the name the MCP server itself gave the tool. The
+// schema's own name is the prefixed one a model calls, which can be cut or
+// suffixed, so the server's name is never parsed back out of it.
+func (s ToolSchema) WithMCPTool(name string) ToolSchema {
+	s.mcpTool = name
+	return s
+}
+
+// MCPTool is the tool's name on its MCP server, "" when none was recorded.
+func (s ToolSchema) MCPTool() string { return s.mcpTool }
 
 // MCPTransport is how the external MCP server this schema belongs to is
 // reached; "" for built-in servers, which carry no transport of their own.

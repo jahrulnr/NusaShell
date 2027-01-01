@@ -235,6 +235,10 @@ type MCPServer struct {
 	// Relay marks one of NusaShell's own servers: its calls come back to this
 	// process, which judges each one itself.
 	Relay bool
+	// Live marks a server whose tools the session also reaches through the
+	// owner_mcp relay as soon as the server connects. Adding one is no reason
+	// to give up a session its agent cannot restore.
+	Live bool
 }
 
 // MCPEnvForThread is a server's environment for one conversation: the

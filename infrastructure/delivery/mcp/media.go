@@ -98,7 +98,7 @@ func Media(tools []dservice.Tool, room func(ctx context.Context, convID string) 
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil
 			}
-			return mediaResult(res), nil
+			return toolResult(res), nil
 		},
 	}
 }
@@ -110,11 +110,11 @@ type mediaEntry struct {
 	mcp  mcp.Tool
 }
 
-// mediaResult renders one tool result for the wire: the tool's text, then a
+// toolResult renders one tool result for the wire: the tool's text, then a
 // path line per attachment, then an inline image block for each small
 // enough image. Progress the tool emitted is dropped — the MCP result is
 // the whole answer.
-func mediaResult(res dservice.ToolResult) mcp.Result {
+func toolResult(res dservice.ToolResult) mcp.Result {
 	var text strings.Builder
 	text.WriteString(res.Text)
 	out := mcp.Result{Content: []mcp.Content{}}

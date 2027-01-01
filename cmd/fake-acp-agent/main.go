@@ -301,7 +301,7 @@ func (s *server) handle(msg message) {
 		}
 		promptLog(map[string]any{"event": "initialize", "compaction": compaction})
 		caps := map[string]any{
-			"loadSession": true,
+			"loadSession": os.Getenv("FAKE_ACP_NO_RESTORE") != "1",
 			"promptCapabilities": map[string]any{
 				"image": true, "audio": false, "embeddedContext": true,
 			},
@@ -452,7 +452,9 @@ func (s *server) handle(msg message) {
 		}
 		_ = json.Unmarshal(msg.Params, &req)
 		s.mu.Lock()
-		s.mcp = map[string]mcpServer{}
+		if os.Getenv("FAKE_ACP_STICKY_MCP") != "1" || !s.openSessions[req.SessionID] {
+			s.mcp = map[string]mcpServer{}
+		}
 		for _, server := range req.MCPServers {
 			s.mcp[server.Name] = server
 		}

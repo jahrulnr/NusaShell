@@ -120,10 +120,14 @@ func (s *server) call(c *gin.Context) {
 	// answers it as before.
 	var after func(output string, failed bool) string
 	if cat.Has(body.Tool) {
+		server, tool, args := cat.Name, body.Tool, body.Arguments
+		if cat.Target != nil {
+			server, tool, args = cat.Target(ctx, body.Tool, body.Arguments)
+		}
 		if grant.Scope != nil {
 			denied := "error: tool not permitted"
 			if s.d.Guard != nil {
-				denied = s.d.Guard(ctx, grant.Scope, cat.Name, body.Tool, body.Arguments)
+				denied = s.d.Guard(ctx, grant.Scope, server, tool, args)
 			}
 			if denied != "" {
 				c.JSON(http.StatusOK, mcp.ErrorResult(denied))
@@ -132,7 +136,7 @@ func (s *server) call(c *gin.Context) {
 		}
 		if s.d.Hooks != nil {
 			var refusal string
-			refusal, after = s.d.Hooks(ctx, grant.Scope, grant.ConversationID, cat.Name, body.Tool, body.Arguments)
+			refusal, after = s.d.Hooks(ctx, grant.Scope, grant.ConversationID, server, tool, args)
 			if refusal != "" {
 				c.JSON(http.StatusOK, mcp.ErrorResult(refusal))
 				return

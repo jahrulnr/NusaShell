@@ -3,7 +3,8 @@
 // thread's browser), "memory" (remember the owner and their work across
 // threads), "chat", "board", "skill" (read the builtin, learned, and
 // plugin skill catalog), "media" (the media roles' generate, speak,
-// transcribe, and check tools), and conditionally "fusion". A Catalog is a
+// transcribe, and check tools), "owner_mcp" (agents only: the owner's own MCP
+// servers as they are now), and conditionally "fusion". A Catalog is a
 // server's tools plus a
 // call bound to the thread it serves. The same catalogs reach ACP agents through a relay
 // child process and the model runtime through an in-process connection.
@@ -31,6 +32,10 @@ type Catalog struct {
 	// is not model exposure. A call is never filtered here — the use
 	// case's own gate decides.
 	FilterTools func(ctx context.Context, self string, tools []mcp.Tool) ([]mcp.Tool, error)
+	// Target, when set, names the tool a forwarding call really runs, with
+	// that tool's arguments. The guard and the owner's hooks judge the
+	// target, never the forwarding tool.
+	Target func(ctx context.Context, tool string, args json.RawMessage) (server, target string, targetArgs json.RawMessage)
 	// Call runs a tool for the thread convID.
 	Call func(ctx context.Context, convID, tool string, args json.RawMessage) (mcp.Result, error)
 }

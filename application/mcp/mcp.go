@@ -1,6 +1,8 @@
 // Package appmcp manages the owner's MCP servers. Every agent session and
 // the model runtime get the enabled ones; a change reaches the model
-// runtime at once and agents at their next session.
+// runtime at once. An agent's own list is fixed while it works, so a running
+// session reaches the change through the owner_mcp relay (live.go) and gets it
+// in its own list with the next message.
 package appmcp
 
 import (
@@ -27,6 +29,8 @@ import (
 type Runtime interface {
 	Load(ctx context.Context, servers []aggregate.MCPServer)
 	Status() map[string]Status
+	// Tools lists the tools of every connected server.
+	Tools() []dservice.Tool
 }
 
 // Status is how the model runtime's connection to a server is doing.
@@ -239,6 +243,24 @@ func (a *App) Reload(ctx context.Context) {
 	}
 	a.reloadMu.Lock()
 	defer a.reloadMu.Unlock()
+	a.reloadLocked(ctx)
+}
+
+// sync reloads the model runtime when the stored servers are not the ones it
+// was last given. Deciding under the lock keeps two callers that saw the same
+// change from reloading twice, which would restart a server still connecting.
+func (a *App) sync(ctx context.Context) {
+	if a.runtime == nil {
+		return
+	}
+	a.reloadMu.Lock()
+	defer a.reloadMu.Unlock()
+	if sig := a.signature(ctx); sig != "" && sig != a.lastSignature() {
+		a.reloadLocked(ctx)
+	}
+}
+
+func (a *App) reloadLocked(ctx context.Context) {
 	// Read before the list: a change that lands in between is served now and
 	// loaded once more by the watch, never missed.
 	sig := a.signature(ctx)
@@ -308,7 +330,7 @@ func (a *App) ForAgents(ctx context.Context) []dservice.MCPServer {
 	out := make([]dservice.MCPServer, 0, len(list))
 	for _, s := range list {
 		out = append(out, dservice.MCPServer{Name: s.Name(), Transport: s.Transport(), Command: s.Command(), Args: s.Args(),
-			Env: s.Env(), URL: s.URL(), Headers: s.Headers(), ThreadEnv: s.ThreadEnv()})
+			Env: s.Env(), URL: s.URL(), Headers: s.Headers(), ThreadEnv: s.ThreadEnv(), Live: s.Name() != dservice.ComputerMCPServer})
 	}
 	return out
 }
@@ -374,9 +396,7 @@ func (a *App) Watch(ctx context.Context, every time.Duration) {
 			return
 		case <-t.C:
 		}
-		if sig := a.signature(ctx); sig != "" && sig != a.lastSignature() {
-			a.Reload(ctx)
-		}
+		a.sync(ctx)
 	}
 }
 

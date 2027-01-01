@@ -161,10 +161,9 @@ nusashell mcp add --name <name> --transport stdio \
 up within ~30 s; a room sees the tools — provider rooms through
 `GET /api/tools?conversationId=<id>` under the server's prefixed
 advertised name, ACP sessions through their harness's own tool discovery
-(the agent receives the configured MCP connection definitions when a
-session opens or resumes, so start or resume a fresh scratch session when
-the running one predates the registration) — and one real `tools/call`
-answers. `add` stores the definition — it never launches the server — so
+(a session that was already open when you registered the server, yours
+included, reaches it without a restart through the built-in `owner_mcp`
+server: `search`, then `call`) — and one real `tools/call` answers. `add` stores the definition — it never launches the server — so
 the smoke handshake in step 5 is what proves the command actually works.
 
 ## Report

@@ -886,6 +886,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		return append(servers, extra...), nil
 	})
+	// Joined after the built-in names and the provider tools were taken from
+	// the catalogs: owner agent sessions alone get it, in UseMCPServers.
+	catalogs = append(catalogs, deliverymcp.OwnerMCP(mcpServers))
 	eng.computer.UseReload(mcpServers.Reload)
 	eng.plugins.UseServersChanged(mcpServers.Reload)
 	closeMCPTools := sync.OnceFunc(func() { eng.mcpTools.Close() })
@@ -922,7 +925,9 @@ func serve(args []string, svc system.Service) (serveErr error) {
 				}
 			}
 		} else if launch.Exec != "" {
-			out = launch.For(convID)
+			// owner_mcp is in every owner session from its start, so a server
+			// added while the agent works is in reach without a new session.
+			out = append(launch.For(convID), launch.Server(convID, deliverymcp.OwnerMCPServer))
 			// The fusion server is attached while the thread leads a fusion
 			// and detached once it does not: a changed server list reopens
 			// the agent's session with the new set. fusionID is the turn's
@@ -942,6 +947,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			}
 		}
 		for _, s := range mcpServers.ForAgents(ctx) {
+			// Without this binary's path no relay starts, so nothing is live.
+			s.Live = s.Live && launch.Exec != ""
 			if !restricted || rules.AllowsMCPServer(s.Name, false, s.Transport) {
 				out = append(out, s)
 			}
@@ -1658,6 +1665,8 @@ func (m mcpRuntime) Load(ctx context.Context, list []aggregate.MCPServer) {
 	}
 	m.reg.Load(ctx, ext)
 }
+
+func (m mcpRuntime) Tools() []dservice.Tool { return m.reg.Tools() }
 
 func (m mcpRuntime) Status() map[string]appmcp.Status {
 	out := map[string]appmcp.Status{}

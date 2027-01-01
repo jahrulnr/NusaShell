@@ -1,6 +1,6 @@
-// MCP servers the owner adds; NusaShell's own show in the Tool catalog. Agents
-// get the enabled servers in their next session; the model runtime connects at
-// once, and its connection state shows here.
+// MCP servers the owner adds; NusaShell's own show in the Tool catalog. The
+// model runtime connects at once, and its connection state shows here; an agent
+// that is already working reaches the change through NusaShell.
 import { html, useEffect, useState } from '/vendor/preact/htm-preact.mjs';
 import { toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
@@ -44,7 +44,7 @@ export function McpServers() {
   const add = html`<${Button} kind="primary" onClick=${() => setEditing({})}><${Icon} name="plus" size=${14} /> Add server</${Button}>`;
   const none = live.status === 'ready' && !items.length;
   return html`<div>
-    <${TabIntro} desc="Tool servers you add, for every agent session and model thread. Agents pick up changes in their next session." action=${!none && add} />
+    <${TabIntro} desc="Tool servers you add, for every agent session and model thread. A change also reaches agents that are already working." action=${!none && add} />
     ${live.status === 'loading' && html`<div class="skeleton h-20 rounded-xl"></div>`}
     ${live.status === 'error' && html`<${ErrorBlock} class="mb-3" title=${items.length ? 'Could not refresh MCP servers' : 'Could not load MCP servers'} message=${live.error} onRetry=${live.reload} />`}
     ${none && html`<${EmptyState} icon="plug" title="No MCP servers yet" desc="Connect a tool server, such as one for GitHub or a database, and threads can use its tools." action=${add} />`}

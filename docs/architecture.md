@@ -26,7 +26,7 @@ Vocabulary used everywhere in code and docs:
 | Chat | One conversation on a channel (a DM or a group), linked to one room | a WhatsApp group |
 | Label | A room's short `@handle` that a chat uses to pick it (`/room @label`) | `@otter` |
 | Routing | Where a room's replies go: the asking chat, every linked chat, and whether approvals are asked in chat | |
-| MCP server | A tool server a room reaches over the Model Context Protocol; built in: `conversation`, `browser`, `memory`, `chat`, `board`, `skill`, `media`, and conditionally `fusion` | `browser` |
+| MCP server | A tool server a room reaches over the Model Context Protocol; built in: `conversation`, `browser`, `memory`, `chat`, `board`, `skill`, `media`, for agents `owner_mcp`, and conditionally `fusion` | `browser` |
 | Browser session | A room's own tab in the server's headless browser, driven by the `browser` tools and watched live | |
 
 This document describes the layers, the rules that keep them honest, and

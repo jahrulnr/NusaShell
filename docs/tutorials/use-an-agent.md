@@ -22,6 +22,12 @@ An agent reports its available models and session options through ACP. Model acc
 
 When the agent asks permission to perform an action, its request appears in the conversation. Review the action and approve or reject it there. The agent's configured approval policy is managed in **Settings → Providers → ACP agents**.
 
+## Add an MCP server while an agent works
+
+A server that you add or turn on in **Settings → Tools**, or that the agent installs with `nusashell mcp add`, can be used right away. Do not restart the agent: it finds the new tools through NusaShell's own `owner_mcp` server, in the same turn. From your next message on, most agents also list the tools as their own. A server you turn off is gone from `owner_mcp` at once; an agent that already has it in its own list keeps it until your next message.
+
+Some agents offer "always allow" for a tool. For `owner_mcp` `call` that covers every server reached this way, so allow it once if you want to be asked each time.
+
 ## Update an agent
 
 Open the agent in **Settings → Providers → ACP agents**. The **Updates** section checks for a new version. When there is one, **Update** installs it: NusaShell waits until the agent has finished its work, and your next message starts the new version. The download can take several minutes; you can close the window while it runs. Nothing is installed until you press **Update**.

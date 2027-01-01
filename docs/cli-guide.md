@@ -1064,13 +1064,15 @@ nusashell mcp run <conversation|browser>   # started by NusaShell for its agents
 
 Names are 1–32 lowercase letters, digits, `-`/`_`, and may not take a
 reserved built-in name (`conversation`, `browser`, `memory`, `chat`,
-`board`, `skill`, `media`, `fusion`, `computer`). `computer` is the built-in
+`board`, `skill`, `media`, `fusion`, `computer`, `owner_mcp`). `computer` is the built-in
 computer-use server — present only while Optimus is installed and
 `computer.enabled` is on — so the name stays reserved even when the
 server is absent; see [Computer use](tutorials/computer-use.md). A provider room reaches a server's tools
 through the harness's `mcp_search` and `mcp_call` tools — discovery by
 keyword or `select:<ref>`, execution by ref — never by the tool's own
-name; agent sessions get the server's tools directly over ACP. Building a
+name; agent sessions get the server's tools directly over ACP. An agent that is
+already working when a server is added or turned on reaches it in the same turn
+through the built-in `owner_mcp` server: no restart of the agent is needed. Building a
 server from scratch — runtime
 probe, language choice, consent before installs, handshake proof — is the
 builtin `mcp-creator` skill's job; see

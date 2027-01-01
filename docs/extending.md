@@ -351,7 +351,8 @@ service's launch dir is the storage dir, not a workspace).
 Register an MCP server instead of writing a tool: `nusashell mcp add`
 stores the definition (`migration/0005_mcp_servers.sql`, aggregate
 `infrastructure/domain/aggregate/mcpserver.go`) and the running server
-launches it over stdio, HTTP, or SSE within ~30 s. Secrets go through
+launches it over stdio, HTTP, or SSE within ~30 s, or as soon as an agent looks
+for it through the built-in `owner_mcp` server. Secrets go through
 `--env`/`--header`, which vault the values; the command itself is never
 launched at `add` time.
 

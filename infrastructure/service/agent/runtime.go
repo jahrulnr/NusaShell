@@ -228,9 +228,9 @@ type session struct {
 	// folders is the working directory followed by extra directories the
 	// session was opened with; a change reopens the session.
 	folders []string
-	// tools keys the MCP servers the session was opened with; a change
-	// reopens the session.
-	tools string
+	// tools keys the MCP servers the session was opened with, one key per
+	// server; a change reopens the session, see toolsFit.
+	tools []string
 	// alwaysAsk marks a session whose permission mode is pinned to ask.
 	// scoped marks a contact-scoped session: it never resumes the owner's,
 	// and the turn's fs and terminal requests pass the contact's access rules.
@@ -768,7 +768,8 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	}
 	folders := append([]string{cwd}, clientExtra...)
 	mcp := make([]acp.MCPServerConfig, 0, len(servers))
-	names := make([]string, 0, len(servers))
+	tools := make([]string, 0, len(servers))
+	live := map[string]bool{}
 	vars := func(m map[string]string) []acp.EnvVar {
 		out := make([]acp.EnvVar, 0, len(m))
 		for k, v := range m {
@@ -792,9 +793,10 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 		// The key changes with any part of the launch, so an edited
 		// server reopens the session.
 		key, _ := json.Marshal(cfg)
-		names = append(names, string(key))
+		tools = append(tools, string(key))
+		live[string(key)] = m.Live
 	}
-	tools := strings.Join(names, "\n")
+	restores := client.SupportsResume() || client.SupportsLoad()
 
 	// Agents that take a system prompt get NusaShell's guidance appended
 	// to their own once per session, with the folders the room works in;
@@ -816,9 +818,10 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 		instructions = instructionOverride
 	}
 	replaced := false
+	var stale *session
 	r.mu.Lock()
 	if old := r.sessions[conv.ID()]; old != nil {
-		if !isolated && !old.scoped && old.proc == p && old.acpID == conv.AgentSession() && slices.Equal(old.folders, folders) && old.tools == tools && old.instructions == instructions {
+		if !isolated && !old.scoped && old.proc == p && old.acpID == conv.AgentSession() && slices.Equal(old.folders, folders) && old.toolsFit(tools, live, restores) && old.instructions == instructions {
 			r.mu.Unlock()
 			return old, opened{}, nil
 		}
@@ -828,12 +831,31 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 		// detach the old one from both live maps below. A room that forgot
 		// its session (a history rewrite) opens a new one.
 		replaced = true
+		if restores && !isolated && !old.scoped && old.proc == p && old.acpID == conv.AgentSession() &&
+			slices.ContainsFunc(old.tools, func(key string) bool { return !slices.Contains(tools, key) }) {
+			stale = old
+		}
 		delete(r.sessions, conv.ID())
 		old.proc.mu.Lock()
 		delete(old.proc.sessions, old.acpID)
 		old.proc.mu.Unlock()
 	}
 	r.mu.Unlock()
+	if stale != nil {
+		// A server left the list or changed. Some agents only add what a
+		// resume names to the session they still hold, so the one the owner
+		// turned off would stay with them: end the attachment first, and the
+		// restore below starts from the new list. What the agent reports
+		// while closing belongs to the old attachment.
+		closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if err := client.CloseSession(closeCtx, stale.acpID); err != nil {
+			r.log.Info("agent session not closed before its servers changed", "agent", p.agentID, "conversation", conv.ID(), "error", err)
+		}
+		cancel()
+		p.mu.Lock()
+		delete(p.early, stale.acpID)
+		p.mu.Unlock()
+	}
 
 	var system *acp.SystemPrompt
 	takesSystemPrompt := client.Capabilities().SupportsSystemPrompt()
@@ -949,6 +971,31 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 	}
 	r.writeCatalog(s)
 	return s, opened{fresh: !restored, recovered: stored != "" && !restored}, nil
+}
+
+// toolsFit reports whether the session can go on with the servers the turn
+// asks for. An agent that restores sessions reopens on any change and gets the
+// new list. One that cannot would lose the conversation for it, so there an
+// added server the session reaches live is not worth reopening for; one that
+// left or changed still is, because the session holds it open.
+func (s *session) toolsFit(want []string, live map[string]bool, restores bool) bool {
+	if slices.Equal(s.tools, want) {
+		return true
+	}
+	if restores {
+		return false
+	}
+	for _, key := range s.tools {
+		if !slices.Contains(want, key) {
+			return false
+		}
+	}
+	for _, key := range want {
+		if !live[key] && !slices.Contains(s.tools, key) {
+			return false
+		}
+	}
+	return true
 }
 
 // workspaceNote tells the agent which folders the thread works in when it
