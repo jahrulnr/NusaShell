@@ -306,6 +306,11 @@ event. The icon is `appicon/nusashell.png` in development and
 `tray-icon.png` from `extraResources` when packaged; creation failure is
 logged and the app continues without a tray.
 
+Closing the main window hides it and leaves the app in the tray, on every
+system. Show app, a double-click, or starting NusaShell again brings the
+window back, and Quit ends the app. Only when neither a tray nor the pet is
+there does closing the window quit.
+
 Restart relaunches the whole shell: `restartDesktop` runs the same quit
 teardown — releasing the bridge lease, closing the bridge and native
 browser, and stopping the backend — before `app.relaunch()` and
@@ -340,8 +345,7 @@ turns it on in Settings → Desktop pet or in the tray.
 - **The popup** is the web app itself in a second window, 376×640 until
   resized, on the shell's session and without the preload. A click on the
   pet toggles it, and opens the thread the bubble is about; a double-click
-  opens the main window. While the pet is on, closing the main window hides
-  it; Quit is in the tray.
+  opens the main window. The pet stays when the main window is closed.
 - **Pets** are folders with a `pet.json` and one WebP sheet of 192×208
   cells, ChatGPT desktop's format: version 2 (1536×2288) or 3 (1536×3536).
   `src/pets/robot/` is built in. Settings copies others from

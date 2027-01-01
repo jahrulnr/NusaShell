@@ -102,8 +102,7 @@ if (!hasSingleInstanceLock) {
     app.quit();
   });
 
-  // macOS only: a click on the Dock icon brings back the window the pet
-  // stands in for.
+  // macOS only: a click on the Dock icon brings back the closed window.
   app.on('activate', () => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) showMainWindow();
   });
@@ -419,9 +418,11 @@ function createMainWindow(url) {
   const wake = () => { if (!window.webContents.isDestroyed()) window.webContents.send('nusashell:window-wake'); };
   window.on('show', wake);
   window.on('restore', wake);
-  // While the pet is out, closing the window leaves the app with the pet.
+  // Closing the window leaves the app in the tray, on every system. Without
+  // a tray or a pet nothing could bring the window back, so the close then
+  // ends the app.
   window.on('close', (event) => {
-    if (applicationQuitting || !companion?.enabled) return;
+    if (applicationQuitting || !(tray || companion?.enabled)) return;
     event.preventDefault();
     window.hide();
   });

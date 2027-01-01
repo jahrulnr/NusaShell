@@ -33,7 +33,7 @@ const startupErrors = [];
 const switches = [];
 let createdWindow = null;
 let windowCreated = () => {};
-const created = new Promise((resolve) => { windowCreated = resolve; });
+let electron = null;
 
 class FakeBrowserWindow extends EventEmitter {
   constructor(options) {
@@ -57,7 +57,7 @@ class FakeBrowserWindow extends EventEmitter {
   getBounds() { return { x: 0, y: 0, width: 1440, height: 960 }; }
 }
 
-function fakeElectron() {
+function fakeElectron({ trayFails = false } = {}) {
   const app = Object.assign(new EventEmitter(), {
     requestSingleInstanceLock: () => true,
     whenReady: () => Promise.resolve(),
@@ -72,6 +72,10 @@ function fakeElectron() {
     commandLine: { getSwitchValue: () => '', appendSwitch: (name, value) => switches.push([name, value]) },
   });
   class FakeTray extends EventEmitter {
+    constructor() {
+      super();
+      if (trayFails) throw new Error('no status notifier');
+    }
     setToolTip() {}
     setContextMenu() {}
     popUpContextMenu() {}
@@ -123,20 +127,40 @@ const siblingFakes = {
   },
 };
 
-test('the main window shows when its page commits, not only on ready-to-show', async (t) => {
+// startShell loads a fresh main.cjs over the fakes and answers its window
+// once the startup sequence, the tray included, has run.
+async function startShell(t, options) {
   const originalLoad = Module._load;
+  const require = createRequire(import.meta.url);
+  const main = require.resolve('../src/main.cjs');
+  electron = fakeElectron(options);
   Module._load = function load(request, parent, isMain) {
-    if (request === 'electron') return fakeElectron();
+    if (request === 'electron') return electron;
     if (Object.hasOwn(siblingFakes, request)) return siblingFakes[request];
     return originalLoad.call(this, request, parent, isMain);
   };
-  t.after(() => { Module._load = originalLoad; });
-
-  const require = createRequire(import.meta.url);
-  require('../src/main.cjs');
-
+  t.after(() => {
+    Module._load = originalLoad;
+    delete require.cache[main];
+  });
+  const created = new Promise((resolve) => { windowCreated = resolve; });
+  delete require.cache[main];
+  require(main);
   const window = await created;
   await new Promise((resolve) => setImmediate(resolve));
+  return window;
+}
+
+// closeWindow sends the close a title-bar X sends and answers whether the
+// shell kept the window.
+function closeWindow(window) {
+  let kept = false;
+  window.emit('close', { preventDefault() { kept = true; } });
+  return kept;
+}
+
+test('the main window shows when its page commits, not only on ready-to-show', async (t) => {
+  const window = await startShell(t);
   assert.deepEqual(startupErrors, [], 'the shell started cleanly');
   assert.equal(window.loadedURL, 'http://127.0.0.1:18620/');
   assert.deepEqual(switches, [['ignore-connections-limit', '127.0.0.1,localhost']], 'loopback keeps no per-host connection limit');
@@ -146,4 +170,29 @@ test('the main window shows when its page commits, not only on ready-to-show', a
   window.webContents.emit('did-navigate', {}, 'http://127.0.0.1:18620/');
   assert.equal(window.isVisible(), true, 'the window is visible once the page commits; no ready-to-show was emitted');
   assert.equal(createdWindow, window);
+});
+
+test('closing the window leaves the app in the tray with the pet off', async (t) => {
+  const window = await startShell(t);
+  window.webContents.emit('did-navigate', {}, 'http://127.0.0.1:18620/');
+
+  assert.equal(closeWindow(window), true, 'the close is taken over');
+  assert.equal(window.isVisible(), false, 'the window hides instead');
+
+  electron.app.emit('second-instance');
+  assert.equal(window.isVisible(), true, 'starting the app again brings the same window back');
+});
+
+test('Quit still closes the window', async (t) => {
+  const window = await startShell(t);
+  electron.app.emit('before-quit', { preventDefault() {} });
+  assert.equal(closeWindow(window), false);
+});
+
+test('closing the window ends the app when there is no tray to come back from', async (t) => {
+  const consoleError = console.error;
+  console.error = () => {};
+  t.after(() => { console.error = consoleError; });
+  const window = await startShell(t, { trayFails: true });
+  assert.equal(closeWindow(window), false);
 });

@@ -14,7 +14,7 @@ Open **Settings → Desktop pet** and switch on **Show the pet**, or tick
 **Show pet** in the tray menu. The pet appears at the bottom right of the
 screen.
 
-While the pet is out, closing the NusaShell window leaves the pet running.
+Closing the NusaShell window leaves the pet running.
 To close the app completely, choose **Quit** in the tray menu.
 
 ## Use it
