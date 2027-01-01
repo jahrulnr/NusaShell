@@ -216,10 +216,10 @@ type providerDTO struct {
 	// `other`, or `unknown` for a broken record. Read-only; a stored
 	// preference keys on it so an endpoint edit cannot silently move a
 	// pin or recent onto the other service.
-	Service string `json:"service"`
-	Credential   credentialDTO `json:"credential"`
-	Broken       bool          `json:"broken"`
-	Stream       bool          `json:"stream"`
+	Service    string        `json:"service"`
+	Credential credentialDTO `json:"credential"`
+	Broken     bool          `json:"broken"`
+	Stream     bool          `json:"stream"`
 	// Aggregator is the self-hosted aggregator software: "" (none),
 	// omniroute, or 9router.
 	Aggregator string `json:"aggregator"`

@@ -620,14 +620,14 @@ func (c *Conn) Output(ctx context.Context, script string, stdin io.Reader) ([]by
 		case <-ctx.Done():
 			_ = s.Close()
 			select {
-			case err = <-done:
+			case <-done:
 			case <-time.After(cancelGrace):
 				// A host that never answers the close gets its
 				// transport closed — the only way the session's
 				// pending request is freed.
 				c.close()
 				select {
-				case err = <-done:
+				case <-done:
 				case <-time.After(cancelGrace):
 				}
 			}
@@ -658,11 +658,11 @@ func (c *Conn) Output(ctx context.Context, script string, stdin io.Reader) ([]by
 		_ = s.Signal(ssh.SIGKILL)
 		_ = s.Close()
 		select {
-		case err = <-done:
+		case <-done:
 		case <-time.After(cancelGrace):
 			c.close()
 			select {
-			case err = <-done:
+			case <-done:
 			case <-time.After(cancelGrace):
 			}
 		}

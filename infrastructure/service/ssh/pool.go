@@ -619,7 +619,7 @@ printf '%s\0%s\0%s\0' "$HOME" "${p##*`+"\x1e"+`}" "$(uname -sm)"`, nil)
 // for the system line, and whether sshd's DefaultShell replaced cmd.exe —
 // probed raw because Output already depends on the answer.
 func (c *Conn) learnWindows(ctx context.Context) error {
-	c.psShell = c.defaultShellIsPowerShell(ctx)
+	c.psShell = c.defaultShellIsPowerShell()
 	files, err := c.SFTP()
 	if err != nil {
 		return err
@@ -641,7 +641,7 @@ func (c *Conn) learnWindows(ctx context.Context) error {
 // registry value replaced cmd.exe. The probe runs unwrapped — Output
 // already depends on the answer — on a plain session: cmd expands
 // %COMSPEC%, PowerShell prints it literally.
-func (c *Conn) defaultShellIsPowerShell(ctx context.Context) bool {
+func (c *Conn) defaultShellIsPowerShell() bool {
 	s, err := c.client.NewSession()
 	if err != nil {
 		return false

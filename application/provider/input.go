@@ -131,12 +131,12 @@ type ProviderInfo struct {
 	// service a call dispatched through this provider captures — so a
 	// stored preference can tell a ChatGPT-plan route from an OpenAI-API
 	// one after the endpoint is edited. unknown for a broken record.
-	Service enum.ProviderService
-	Style        enum.Style
-	Endpoint     string
-	KeyRef       string // "env:NAME" | "secret:<key>" | ""
-	KeySet       bool   // a credential is stored in any form — ref or literal
-	Broken       bool   // record can't decode, or its key ref won't resolve
+	Service  enum.ProviderService
+	Style    enum.Style
+	Endpoint string
+	KeyRef   string // "env:NAME" | "secret:<key>" | ""
+	KeySet   bool   // a credential is stored in any form — ref or literal
+	Broken   bool   // record can't decode, or its key ref won't resolve
 	// Unreadable marks only the undecodable-record half of Broken — the
 	// management edits refuse on it, while a record whose key ref merely
 	// fails to resolve in the caller's own environment stays editable.
