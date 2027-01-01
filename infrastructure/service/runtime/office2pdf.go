@@ -1,10 +1,10 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,18 +15,17 @@ import (
 
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const office2PDFVersion = "0.12.1"
 
 // Pinned release assets and their published SHA-256 values:
 // https://github.com/developer0hye/office2pdf/releases/tag/v0.12.1
-// x86-64 Linux always takes the static build, because the other one needs a newer
-// glibc than most distributions have. Windows on ARM runs the x86-64 build
-// through its emulation. There is no build for ARM Linux with musl.
+// Windows on ARM runs the x86-64 build through its emulation. There is no
+// build for ARM Linux with musl. x86-64 Linux is not listed by C library:
+// it always takes the static build, which needs none.
 var office2PDFAssets = map[string]struct{ file, sha256 string }{
-	"x86_64-unknown-linux-gnu":  {"x86_64-unknown-linux-musl.tar.gz", "70a8869e840ff7bf75af03f8ce663a1eeae14588e5e82eae78f3ad9633cf8d8f"},
-	"x86_64-unknown-linux-musl": {"x86_64-unknown-linux-musl.tar.gz", "70a8869e840ff7bf75af03f8ce663a1eeae14588e5e82eae78f3ad9633cf8d8f"},
 	"aarch64-unknown-linux-gnu": {"aarch64-unknown-linux-gnu.tar.gz", "19e0c52967147f571c943e046f78a94eb2fb28632f11babcbdacb4e8e7ac303e"},
 	"x86_64-apple-darwin":       {"x86_64-apple-darwin.tar.gz", "3f6aa297b4768bda1c0d627bd124bd4855ab43fed68dde55f39ec7db4db3e11e"},
 	"aarch64-apple-darwin":      {"aarch64-apple-darwin.tar.gz", "fc5eead0f7ab0566491f3bffe1a788f42d1e5bf1a923ffddaf6ff0d7e2f113c5"},
@@ -34,10 +33,19 @@ var office2PDFAssets = map[string]struct{ file, sha256 string }{
 	"aarch64-pc-windows-msvc":   {"x86_64-pc-windows-msvc.zip", "244651536d53b14778ff6886517413456faafd658faead9cc968f43fc6cb08b1"},
 }
 
+var office2PDFStatic = struct{ file, sha256 string }{"x86_64-unknown-linux-musl.tar.gz", "70a8869e840ff7bf75af03f8ce663a1eeae14588e5e82eae78f3ad9633cf8d8f"}
+
 func office2PDFArtifact(ctx context.Context) (artifact, error) {
-	asset, ok := office2PDFAssets[hostTarget(ctx)]
-	if !ok {
-		return artifact{}, fmt.Errorf("office2pdf has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
+	asset := office2PDFStatic
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		target, err := hostTarget(ctx)
+		if err != nil {
+			return artifact{}, err
+		}
+		var ok bool
+		if asset, ok = office2PDFAssets[target]; !ok {
+			return artifact{}, fmt.Errorf("office2pdf has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
+		}
 	}
 	return artifact{url: "https://github.com/developer0hye/office2pdf/releases/download/v" + office2PDFVersion + "/office2pdf-v" + office2PDFVersion + "-" + asset.file, sha256: asset.sha256, version: office2PDFVersion}, nil
 }
@@ -54,14 +62,35 @@ func NewOffice2PDF(store drepo.ProgramRuntime) dservice.ManagedRuntime {
 	return &Office2PDF{store: store, client: &http.Client{Timeout: 10 * time.Minute}, artifact: office2PDFArtifact}
 }
 
-func (o *Office2PDF) Ensure(ctx context.Context, diagnostics io.Writer) (string, error) {
+// Ensure answers a converter that starts. The stored one is asked for its
+// version every time: each launch is a process of its own that is about to run
+// the program anyway, and the answer takes milliseconds beside a conversion.
+// One that no longer starts is downloaded again, and never answered.
+func (o *Office2PDF) Ensure(ctx context.Context, diagnostics io.Writer) (_ string, retErr error) {
 	asset, err := o.artifact(ctx)
 	if err != nil {
 		return "", err
 	}
 	ready, err := o.store.CachedProgram("office2pdf", asset.version)
-	if err != nil || ready != "" {
-		return ready, err
+	if err != nil {
+		return "", err
+	}
+	if ready != "" {
+		broken := office2PDFStarts(ctx, ready, asset.version)
+		if broken == nil {
+			return ready, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if diagnostics != nil {
+			fmt.Fprintln(diagnostics, "nusashell: the stored office2pdf does not run on this machine:", broken)
+		}
+		defer func() {
+			if retErr != nil && ctx.Err() == nil {
+				retErr = fmt.Errorf("the stored program does not run on this machine (%w) and replacing it failed: %w", broken, retErr)
+			}
+		}()
 	}
 	if diagnostics != nil {
 		fmt.Fprintln(diagnostics, "nusashell: downloading office2pdf from", asset.url)
@@ -92,14 +121,39 @@ func (o *Office2PDF) Ensure(ctx context.Context, diagnostics io.Writer) (string,
 		return "", fmt.Errorf("extraction: %w", err)
 	}
 	defer install.Close()
-	check, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(check, install.Executable(), "--version").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), asset.version) {
-		return "", fmt.Errorf("the downloaded program does not run on this machine: %v: %s", err, bytes.TrimSpace(out))
+	if err := office2PDFStarts(ctx, install.Executable(), asset.version); err != nil {
+		return "", fmt.Errorf("the downloaded program does not run on this machine: %w", err)
 	}
 	if err := install.Commit(); err != nil {
 		return "", err
 	}
-	return o.store.CachedProgram("office2pdf", asset.version)
+	// Commit keeps the program in place when Windows would not replace it, so
+	// what is stored now is asked, not what was staged.
+	stored, err := o.store.CachedProgram("office2pdf", asset.version)
+	if err != nil {
+		return "", err
+	}
+	if err := office2PDFStarts(ctx, stored, asset.version); err != nil {
+		return "", fmt.Errorf("the stored program does not run on this machine: %w", err)
+	}
+	return stored, nil
+}
+
+// office2PDFStarts reports why the program at path does not answer with its
+// version, nil when it does.
+func office2PDFStarts(ctx context.Context, path, version string) error {
+	check, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(check, path, "--version").CombinedOutput()
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case check.Err() != nil:
+		return errors.New("it did not answer within 30 seconds")
+	case err != nil:
+		return errors.New(system.StartFailure(path, err, string(out)))
+	case !strings.Contains(string(out), version):
+		return fmt.Errorf("it is not version %s: %s", version, system.OneLine(string(out)))
+	}
+	return nil
 }

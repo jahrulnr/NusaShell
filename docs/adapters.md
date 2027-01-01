@@ -826,6 +826,10 @@ another process is using. Provisioning diagnostics go to stderr; program
 arguments, stdin, stdout, stderr, and exit codes are forwarded.
 
 Automatic downloads cover amd64/arm64 Linux (glibc or musl), macOS, and Windows.
+On Linux the build follows the system's C library: what `ldd --version` names, or
+the one dynamic loader that is installed when `ldd` is missing or says something
+else. When neither tells, nothing is downloaded and the error asks for a Python on
+PATH, because a build for the wrong C library does not start.
 Other platforms can reuse a qualifying host interpreter. Runtime downloads are
 lazy: shell, Node, and native binaries remain usable without Python or network
 access. A valid cached Python works offline. The feature does not install Node,
@@ -856,10 +860,13 @@ looks needs no LibreOffice. It is the pinned
 [office2pdf 0.12.1](https://github.com/developer0hye/office2pdf/releases/tag/v0.12.1)
 release (Apache-2.0), checked against its published digest and run once before it is
 stored as `<storage.dir>/runtimes/office2pdf-<version>`, about 90 MB. The same
-prefetch prepares it, and its failure does not hold back the Python. It leaves
+prefetch prepares it, and its failure does not hold back the Python. Every launch
+asks the stored program for its version first (a few milliseconds); one that no
+longer runs is downloaded again, and when that fails the error gives both reasons
+and the next launch tries again. It leaves
 uncalculated Excel formulas blank and draws no Excel charts, so the skill prefers an
-installed LibreOffice for workbooks. ARM Linux needs glibc 2.35 or newer, and musl
-on ARM has no build.
+installed LibreOffice for workbooks. x86-64 Linux takes the static build whatever
+its C library; ARM Linux needs glibc 2.35 or newer, and musl on ARM has no build.
 
 The launchers' own paths never change, because a thread's history keeps naming
 them. They carry their runtime root, so an ACP agent's shell can run them without

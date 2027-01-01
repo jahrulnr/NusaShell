@@ -20,20 +20,73 @@ import (
 	reporuntime "github.com/jahrulnr/nusashell/infrastructure/repository/runtime"
 )
 
-func TestOffice2PDFPublishesOnlyAVerifiedProgramThatRuns(t *testing.T) {
-	pack := func(member, body string) []byte {
-		var buffer bytes.Buffer
-		gz := gzip.NewWriter(&buffer)
-		files := tar.NewWriter(gz)
-		if err := files.WriteHeader(&tar.Header{Name: "release/" + member, Mode: 0755, Size: int64(len(body))}); err != nil {
-			t.Fatal(err)
-		}
-		_, _ = files.Write([]byte(body))
-		_ = files.Close()
-		_ = gz.Close()
-		return buffer.Bytes()
+// packProgram is a release archive holding one file.
+func packProgram(t *testing.T, member, body string) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	gz := gzip.NewWriter(&buffer)
+	files := tar.NewWriter(gz)
+	if err := files.WriteHeader(&tar.Header{Name: "release/" + member, Mode: 0755, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
 	}
-	good := pack("office2pdf", "#!/bin/sh\necho office2pdf 2.0\n")
+	_, _ = files.Write([]byte(body))
+	_ = files.Close()
+	_ = gz.Close()
+	return buffer.Bytes()
+}
+
+// A stored converter that stopped starting is replaced, and while it cannot
+// be, the error names both causes and nothing broken is answered.
+func TestOffice2PDFReplacesAStoredProgramThatDoesNotRun(t *testing.T) {
+	good := packProgram(t, "office2pdf", "#!/bin/sh\necho office2pdf 2.0\n")
+	online := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !online {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(good)
+	}))
+	defer server.Close()
+	for name, damage := range map[string]struct {
+		body string
+		mode os.FileMode
+		want string
+	}{
+		"truncated":       {"", 0o755, "exec format error"},
+		"another version": {"#!/bin/sh\necho office2pdf 1.0\n", 0o755, "it is not version 2.0: office2pdf 1.0"},
+		"garbage":         {"\x7fELF broken", 0o755, "exec format error"},
+		"not executable":  {"#!/bin/sh\necho office2pdf 2.0\n", 0o644, "permission denied"},
+		"missing library": {"#!/bin/sh\necho 'office2pdf: error while loading shared libraries: libm.so.6: cannot open' >&2\nexit 127\n", 0o755, "missing system libraries: libm.so.6"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			online = false
+			root := t.TempDir()
+			path := filepath.Join(root, "office2pdf-2.0")
+			if err := os.WriteFile(path, []byte(damage.body), damage.mode); err != nil {
+				t.Fatal(err)
+			}
+			o := NewOffice2PDF(reporuntime.NewLocal(root)).(*Office2PDF)
+			o.artifact = func(context.Context) (artifact, error) {
+				return artifact{url: server.URL, sha256: fmt.Sprintf("%x", sha256.Sum256(good)), version: "2.0"}, nil
+			}
+			got, err := o.Ensure(t.Context(), io.Discard)
+			if err == nil || got != "" || !strings.Contains(err.Error(), damage.want) || !strings.Contains(err.Error(), "HTTP 503") {
+				t.Fatalf("offline = %q, %v; want %q and the download's failure", got, err, damage.want)
+			}
+			online = true
+			if got, err := o.Ensure(t.Context(), io.Discard); err != nil || got != path {
+				t.Fatalf("repair = %q, %v", got, err)
+			}
+			if entries, _ := os.ReadDir(root); len(entries) != 1 {
+				t.Fatalf("store = %v", entries)
+			}
+		})
+	}
+}
+
+func TestOffice2PDFPublishesOnlyAVerifiedProgramThatRuns(t *testing.T) {
+	good := packProgram(t, "office2pdf", "#!/bin/sh\necho office2pdf 2.0\n")
 	for name, test := range map[string]struct {
 		body   []byte
 		status int
@@ -43,8 +96,8 @@ func TestOffice2PDFPublishesOnlyAVerifiedProgramThatRuns(t *testing.T) {
 		"ready":        {body: good},
 		"http":         {body: good, status: 404, want: "HTTP 404"},
 		"checksum":     {body: good, digest: "other", want: "checksum mismatch"},
-		"member":       {body: pack("README.md", "x"), want: "holds no office2pdf"},
-		"does not run": {body: pack("office2pdf", "#!/bin/sh\nexit 1\n"), want: "does not run on this machine"},
+		"member":       {body: packProgram(t, "README.md", "x"), want: "holds no office2pdf"},
+		"does not run": {body: packProgram(t, "office2pdf", "#!/bin/sh\nexit 1\n"), want: "does not run on this machine"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			requests := 0

@@ -3,9 +3,15 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const standaloneVersion = "3.13.17"
@@ -24,16 +30,12 @@ var standaloneDigests = map[string]string{
 	"aarch64-pc-windows-msvc":    "9287d32654828930872c8225f53618dac9b06dd3af5d4c3e9ab1c576e0741c96",
 }
 
-// hostTarget names this machine the way release assets do.
-func hostTarget(ctx context.Context) string {
-	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-	switch runtime.GOOS {
+// releaseTarget names a platform the way release assets do. libc matters on
+// Linux only: Windows and macOS have one C library each.
+func releaseTarget(goos, goarch, libc string) string {
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[goarch]
+	switch goos {
 	case "linux":
-		libc := "gnu"
-		out, _ := exec.CommandContext(ctx, "ldd", "--version").CombinedOutput()
-		if strings.Contains(strings.ToLower(string(out)), "musl") {
-			libc = "musl"
-		}
 		return arch + "-unknown-linux-" + libc
 	case "darwin":
 		return arch + "-apple-darwin"
@@ -43,8 +45,75 @@ func hostTarget(ctx context.Context) string {
 	return ""
 }
 
+// hostTarget is this machine's releaseTarget.
+func hostTarget(ctx context.Context) (string, error) {
+	libc := ""
+	if runtime.GOOS == "linux" {
+		var err error
+		if libc, err = linuxLibc(ctx); err != nil {
+			return "", err
+		}
+	}
+	return releaseTarget(runtime.GOOS, runtime.GOARCH, libc), nil
+}
+
+// The dynamic loaders each C library installs at a fixed path, for the
+// architectures the pinned assets cover. A test replaces them.
+var (
+	glibcLoaders = []string{"/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"}
+	muslLoaders  = []string{"/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1"}
+)
+
+// linuxLibc answers "gnu" or "musl", or an error when neither can be told: a
+// build for the wrong one does not start, so it is never guessed.
+//
+// ldd belongs to the C library and names it. Only its text counts, because
+// musl's exits non-zero. Where ldd is missing or says something else, the
+// loader that is installed answers, unless both or neither are.
+func linuxLibc(ctx context.Context) (string, error) {
+	check, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(check, "ldd", "--version").CombinedOutput()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	text := strings.ToLower(string(out))
+	switch {
+	case strings.Contains(text, "musl"):
+		return "musl", nil
+	// Distributions replace the version string, as Gentoo does; the authors
+	// line is glibc's own.
+	case strings.Contains(text, "glibc"), strings.Contains(text, "gnu libc"), strings.Contains(text, "ulrich drepper"):
+		return "gnu", nil
+	}
+	installed := func(loaders []string) bool {
+		return slices.ContainsFunc(loaders, func(path string) bool {
+			_, err := os.Stat(path)
+			return err == nil
+		})
+	}
+	gnu, musl := installed(glibcLoaders), installed(muslLoaders)
+	switch {
+	case gnu && !musl:
+		return "gnu", nil
+	case musl && !gnu:
+		return "musl", nil
+	}
+	why := "ldd answered " + strconv.Quote(system.OneLine(string(out)))
+	if err != nil && len(out) == 0 {
+		why = system.OneLine(err.Error())
+	}
+	return "", fmt.Errorf("cannot tell whether this Linux system uses glibc or musl (%s)", why)
+}
+
 func standaloneArtifact(ctx context.Context) (artifact, error) {
-	target := hostTarget(ctx)
+	target, err := hostTarget(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return artifact{}, err
+		}
+		return artifact{}, fmt.Errorf("no Python was downloaded: %w; install Python >=3.11 on PATH", err)
+	}
 	digest, ok := standaloneDigests[target]
 	if !ok {
 		return artifact{}, fmt.Errorf("automatic Python download is unavailable for %s/%s; install Python >=3.11 on PATH", runtime.GOOS, runtime.GOARCH)
