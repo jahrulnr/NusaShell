@@ -177,6 +177,15 @@ export const CANCEL = 'Cancel';
 export const SIGN_IN_STILL_OUT = 'Still signed out. Try again.';
 export const SIGN_IN_FAILED_NOTE = 'Sign-in did not finish.';
 
+export const listedModels = (p) => (p?.models || []).filter((m) => m?.listed !== false);
+
+// needsSetup is true once both lists have loaded empty.
+// The record of the local models alone counts only once it holds a chat
+// model: a computer with just a search helper still has nobody to talk to.
+const canChat = (p) => !p.managed || listedModels(p).some((m) => !m.modelType || m.modelType === 'text');
+export const needsSetup = (s) => s.providers.status === 'ready' && !s.providers.items.some(canChat)
+  && s.agents.status === 'ready' && !s.agents.items.length;
+
 // setupWizardVisible decides whether the first-run wizard owns the home
 // pane: a held step, an empty install, or a parked key sign-in result the
 // callback left for it.

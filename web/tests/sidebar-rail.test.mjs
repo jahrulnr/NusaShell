@@ -218,9 +218,9 @@ test('folded, Conversations expands the list and moves focus to the Threads head
     assert.equal(p.toggles, 1, 'Conversations did not expand the sidebar');
     assert.equal(p.folded, false);
     assert.ok(!hasClass(byAttr(p.host, 'id', 'thread-list'), 'hidden'), 'the thread list is still folded');
-    const heading = byAttr(p.host, 'tabindex', '-1');
-    assert.equal(heading?.tagName, 'H2');
-    assert.equal(heading?.textContent, 'Threads');
+    const heading = p.host.querySelector('[data-threads-row]');
+    assert.equal(heading?.tagName, 'BUTTON');
+    assert.match(heading?.textContent, /Threads/);
     assert.ok(doc.activeElement === heading, 'focus did not move to the Threads heading');
     assert.equal(byAttr(p.host, 'aria-label', 'Conversations'), undefined, 'an expanded sidebar still offers Conversations');
   } finally { p.end(); }

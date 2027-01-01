@@ -1054,7 +1054,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// One probe serves NusaBoss's watchers and automations' pre-run checks.
 	watchProbe := watch.New()
 	boss = appboss.New(appboss.Deps{
-		Rooms: eng.convs, Inbox: eng.conversations, Runner: hub, Chats: channelRepo,
+		Rooms: eng.convs, Inbox: eng.conversations, Runner: hub, Bindings: eng.conversations, Chats: channelRepo,
 		Sender: bossSender{chats: chats}, Alerts: alerts, DataDir: eng.storageDir,
 		State: repoboss.New(filepath.Join(eng.storageDir, "boss", "state.json")),
 		// The owner's watchers: checks run without a model, reported as
@@ -1083,6 +1083,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	runWatchers := runAlerts{alerts}
 	if startBoss(ctx, hub, boss) {
 		runWatchers = append(runWatchers, boss)
+		// A model picked for NusaBoss reaches its heartbeat at once.
+		eng.conversations.OnChanged(boss.RoomChanged)
 	}
 	// A clean shutdown clears NusaBoss's run marker; a process that dies
 	// before it leaves the marker, which the next start reports.

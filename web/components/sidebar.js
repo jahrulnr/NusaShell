@@ -1,14 +1,15 @@
-// Sidebar: the rooms a chat answers (Channels), then projects (pinned
-// projects lead — server order), each folds open onto its threads (pinned
-// threads first, then newest), then loose threads grouped by recency with the
-// same pin-before-recency rule. Search filters every list by name, and a
-// channel row also by the chat that answers it.
+// Sidebar: the loose threads (Threads) grouped by recency, pinned first, then
+// the rooms a chat answers (Channels), Automations, and projects (pinned
+// projects lead — server order), each folding open onto its threads with the
+// same pin-before-recency rule. Threads shows its newest few until the owner
+// asks for more, so the sections below it stay in reach. Search filters every
+// list by name, and a channel row also by the chat that answers it.
 //
 // Channels is a smart index, not a folder: one row per room however many chats
 // answer it, drawn by the same ThreadRow as everywhere else, and a linked room
 // that belongs to a project is also still in that project.
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-preact.mjs';
-import { useStore, setPref, state } from '../lib/store.js';
+import { useStore, setPref, state, emit, THREADS_HEAD } from '../lib/store.js';
 import { loadConversations, loadAutomationRooms, automationRoomsLastOperationMore, setAutomationRoomsWindowStart, loadProjects, loadProjectThreads, loadChannelRooms, PROJECT_THREADS, AUTOMATION_PAGE, newThreadIn, annotateRoom, removeRoomById, watching, rowWorkTitle, rowStatus, isBossRoom } from '../lib/chat.js';
 import { searchThreads, searchThreadsSoon } from '../lib/thread-search.js';
 import { channelName, channelBadge } from '../lib/turn.js';
@@ -55,18 +56,23 @@ export function groups(threads, now = Date.now()) {
   return out.filter(([, list]) => list.length);
 }
 
-// threadRows is the loose list as the sidebar draws it, one flat list of
-// group labels and threads. NusaBoss has its own fixed entry above the lists,
-// never a row in them. A linked room is the Channels section's: loose Threads
-// does not repeat it, while a project keeps the linked rooms assigned to it.
-function threadRows(items, projects) {
+// Threads opens on its newest THREADS_HEAD rows and adds THREADS_PAGE for each
+// Load more. One press reads at most THREADS_READS server pages: the server
+// pages every thread together, so a page can hold none that belongs here.
+const THREADS_PAGE = 30;
+const THREADS_READS = 5;
+
+// looseThreads are the loaded threads the Threads section lists, pinned first,
+// then newest. NusaBoss has its own fixed entry above the lists, never a row in
+// them. A linked room is the Channels section's: Threads does not repeat it,
+// while a project keeps the linked rooms assigned to it.
+function looseThreads(items, projects) {
   const known = new Set(projects.map((p) => p.id));
-  const loose = items.filter((x) => !isBossRoom(x) && !known.has(x.projectId) && !x.links?.length && x.automationRoom !== true);
-  return groups(loose.sort(byPinThenRecent)).flatMap(([label, list]) => [{ label }, ...list]);
+  return items.filter((x) => !isBossRoom(x) && !known.has(x.projectId) && !x.links?.length && x.automationRoom !== true).sort(byPinThenRecent);
 }
 const threadRowKey = (row) => row.id || 'group:' + row.label;
 // The heights the classes below give a row, until it is measured.
-const threadRowHeight = (row) => (!row.id ? 25 : rowStatus(row) ? 41 : 33);
+const threadRowHeight = (row) => (!row.id ? 25 : rowStatus(row) ? 41 : 29);
 
 // mergeProjectThreads is the project's thread list after pages are combined:
 // pinned first, then newest. Dedupes by id (later sources win).
@@ -138,8 +144,29 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
   const match = (t) => !needle || (t || '').toLowerCase().includes(needle);
 
   const projects = s.projects.items;
-  // The day is an input too: at midnight Today becomes Yesterday.
-  const looseRows = useMemo(() => threadRows(c.items, projects), [c.items, projects, new Date().toDateString()]);
+  const loose = useMemo(() => looseThreads(c.items, projects), [c.items, projects]);
+  // One flat list of day labels and threads. The day is an input too: at
+  // midnight Today becomes Yesterday.
+  const looseRows = useMemo(() => groups(loose.slice(0, s.threadsShown)).flatMap(([label, list]) => [{ label }, ...list]),
+    [loose, s.threadsShown, new Date().toDateString()]);
+  const threadsOpen = s.prefs.threadsOpen !== false;
+  const moreThreads = async () => {
+    const want = state.threadsShown + THREADS_PAGE;
+    state.threadsShown = want;
+    emit();
+    for (let i = 0; i < THREADS_READS && state.convs.hasMore; i++) {
+      if (looseThreads(state.convs.items, state.projects.items).length >= want) return;
+      const held = state.convs.items.length;
+      await loadConversations(true);
+      if (state.convs.items.length <= held) return;
+    }
+  };
+  // Threads is the first section, so its head is at the top of the list.
+  const fewerThreads = () => {
+    state.threadsShown = THREADS_HEAD;
+    emit();
+    if (listEl.current) listEl.current.scrollTop = 0;
+  };
   // Kept here, so the list a search replaced comes back at the same row.
   const threadHeights = useRef(new Map());
   // Channels: every room a chat answers, from the set the server answers whole
@@ -189,6 +216,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
     e.preventDefault();
     // A project that took a thread opens, so the thread is seen where it went.
     if (target && collapsed.has(target)) setPref('collapsedProjects', [...collapsed].filter((id) => id !== target));
+    if (!target && !threadsOpen) setPref('threadsOpen', true);
     const x = c.items.find((t) => t.id === moved.id) || Object.values(s.projectThreads).flat().find((t) => t.id === moved.id);
     if (x?.resident || (x && (x.projectId || '') === target)) return;
     await annotateRoom(moved.id, { projectId: target });
@@ -313,8 +341,32 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
 
     <div ref=${listEl} id=${desktop ? 'thread-list' : undefined} class=${cx('flex-1 min-h-0 overflow-y-auto px-2 pb-2', compact && 'hidden')}>
       ${needle ? searchResults : html`
-      ${(channelsVisible || automationVisible) && html`<div class="flex flex-col gap-px">
-      ${channelsVisible && html`<div class="pt-4">
+      <div class="flex flex-col gap-px pt-4">
+      <div data-drop-project="" onDragEnter=${(e) => aimThread(e, '')} onDragOver=${(e) => aimThread(e, '')}
+        onDragLeave=${leaveTarget} onDrop=${(e) => dropThread(e, '')}>
+        <${ThreadsRow} rowRef=${threadsHeading} open=${threadsOpen} rows=${loose} more=${c.hasMore} dropOver=${over === ''} onToggle=${() => setPref('threadsOpen', !threadsOpen)} />
+        ${c.status === 'error' && html`<${ErrorBlock} class="mx-1" title="Threads unavailable" message=${c.error} onRetry=${() => loadConversations()} />`}
+        ${threadsOpen && html`<div id="loose-threads" class="ml-3 pl-2 border-l border-line my-0.5">
+          ${c.status === 'loading' && html`<div class="flex flex-col gap-2 px-2 py-1">
+            ${[70, 85, 60, 78, 66].map((w) => html`<div key=${w} class="skeleton h-4" style=${{ width: w + '%' }}></div>`)}
+          </div>`}
+          ${c.status === 'ready' && !loose.length && !c.hasMore && html`<p class="px-2.5 py-1 text-xs text-faint">${c.items.some((x) => !isBossRoom(x)) ? 'No threads outside your projects.' : 'No threads yet. Start one from New thread.'}</p>`}
+          <${WindowedRows} rows=${looseRows} keyOf=${threadRowKey} estimateOf=${threadRowHeight} heights=${threadHeights.current} scroller=${listEl}
+            renderRow=${(row) => (row.id
+              ? html`<div class="pb-px">${thread(row, true)}</div>`
+              : html`<div class="px-2.5 pt-2 pb-0.5 text-2xs text-faint">${row.label}</div>`)} />
+          ${(loose.length > s.threadsShown || c.hasMore || s.threadsShown > THREADS_HEAD) && html`<div class="flex gap-1">
+            ${(loose.length > s.threadsShown || c.hasMore) && html`<button type="button" onClick=${moreThreads} disabled=${c.more}
+              class="flex-1 flex items-center justify-center gap-2 h-7 rounded-md text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
+              ${c.more && html`<${Spinner} size=${12} />`} Load more
+            </button>`}
+            ${s.threadsShown > THREADS_HEAD && loose.length > THREADS_HEAD && html`<button type="button" onClick=${fewerThreads}
+              class="flex-1 h-7 rounded-md text-xs text-muted hover:bg-hover hover:text-fg">Show less</button>`}
+          </div>`}
+        </div>`}
+      </div>
+
+      ${channelsVisible && html`<div>
         ${channelHits.length > 0 ? html`<${ChannelsRow} open=${channelsOpen} rows=${channelHits} onToggle=${() => setPref('channelsOpen', !channelsOpen)} />
           ${channelsOpen && html`<ul id="channel-rooms" class="ml-3 pl-2 border-l border-line flex flex-col gap-px my-0.5">
             ${channelHits.map((x) => html`<li key=${x.id}>${thread(x, true, x.links)}</li>`)}
@@ -325,7 +377,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
             </div>`}
       </div>`}
 
-      ${automationVisible && html`<div class=${channelsVisible ? 'pb-1' : 'pt-4 pb-1'}>
+      ${automationVisible && html`<div class="pb-1">
         <${AutomationsRow} open=${automationsOpen} count=${s.automationRooms.hasMore && s.automationRooms.total > automationRows.length ? `${automationRows.length}/${s.automationRooms.total}` : automationRows.length} onToggle=${() => setPref('automationRoomsOpen', !automationsOpen)} />
         ${s.automationRooms.status === 'error' && html`<div class="flex items-center gap-2 h-8 px-2.5 text-sm text-faint">
           <span>Automations unavailable</span>
@@ -348,7 +400,7 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
           </button>`}
         </div>`}
       </div>`}
-      </div>`}
+      </div>
 
       <div class="flex items-center justify-between pl-2 pr-1 pt-5 pb-1 text-xs text-faint">
         <span>Projects</span>
@@ -376,27 +428,6 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
           </li>`;
         })}
       </ul>
-
-      <div data-drop-project="" onDragEnter=${(e) => aimThread(e, '')} onDragOver=${(e) => aimThread(e, '')}
-        onDragLeave=${leaveTarget} onDrop=${(e) => dropThread(e, '')}>
-      <div class=${cx('flex items-center justify-between px-2 pt-5 pb-1 text-xs text-faint', over === '' && DROP_TARGET)}>
-        <h2 ref=${threadsHeading} tabindex="-1" class="m-0 text-xs font-normal">Threads</h2>
-        ${c.total > 0 && html`<span title="Loaded threads of total">${c.items.length}/${c.total}</span>`}
-      </div>
-      ${c.status === 'loading' && html`<div class="flex flex-col gap-2 px-2 pt-1">
-        ${[70, 85, 60, 78, 66].map((w) => html`<div key=${w} class="skeleton h-4" style=${{ width: w + '%' }}></div>`)}
-      </div>`}
-      ${c.status === 'error' && html`<${ErrorBlock} class="mx-1" title="Threads unavailable" message=${c.error} onRetry=${() => loadConversations()} />`}
-      ${c.status === 'ready' && !c.items.length && html`<p class="px-2.5 py-2 text-sm text-faint">No threads yet. Start one from New thread.</p>`}
-      <${WindowedRows} rows=${looseRows} keyOf=${threadRowKey} estimateOf=${threadRowHeight} heights=${threadHeights.current} scroller=${listEl}
-        renderRow=${(row) => (row.id
-          ? html`<div class="pb-px">${thread(row, false)}</div>`
-          : html`<div class="px-2.5 pt-2 pb-0.5 text-2xs text-faint">${row.label}</div>`)} />
-      </div>
-      ${c.hasMore && html`<button onClick=${() => loadConversations(true)} disabled=${c.more}
-        class="mt-1 w-full flex items-center justify-center gap-2 h-8 rounded-lg text-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-60">
-        ${c.more && html`<${Spinner} />`} Load more
-      </button>`}
       `}
     </div>
 
@@ -428,6 +459,21 @@ export function Sidebar({ compact = false, onToggleCompact } = {}) {
       <p class="text-muted">“${confirm?.title || 'Untitled thread'}” and its history are removed permanently.</p>
     </${Dialog}>
   </nav>`;
+}
+
+// ThreadsRow is the Threads section's header, like the two below it. The count
+// is the threads loaded so far, with a + while the server has more. The mark
+// says that one is working, also while it sits below the head or the section is
+// folded.
+function ThreadsRow({ rowRef, open, rows, more, onToggle, dropOver }) {
+  return html`<button ref=${rowRef} type="button" data-threads-row onClick=${onToggle} aria-expanded=${open} aria-controls="loose-threads"
+    class=${cx('w-full flex items-center gap-1.5 h-8 rounded-lg hover:bg-hover pl-1.5 pr-1 text-sm text-left focus-visible:ring-1 ring-accent', dropOver && DROP_TARGET)}>
+    <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${13} class="text-faint" />
+    <${Icon} name="listBullet" size=${14} class="text-muted" />
+    <span class="flex-1 truncate">Threads</span>
+    ${rows.some(watching) && html`<span class="orb live" title="Working"></span>`}
+    ${(rows.length > 0 || more) && html`<span class="text-2xs text-faint tabular-nums">${rows.length}${more ? '+' : ''}</span>`}
+  </button>`;
 }
 
 // ChannelsRow is the Channels section's header: the same metrics as a project
@@ -501,6 +547,7 @@ export function bossLine(boss, row, now = Date.now()) {
   const hb = boss?.heartbeat;
   if (!boss) return { tone: 'faint', text: 'Resident assistant' };
   if (!hb?.on) return { tone: 'faint', text: 'Heartbeat off' };
+  if (hb.needsModel) return { tone: 'warn', text: 'Heartbeat needs a model' };
   const next = hb.nextAt ? new Date(hb.nextAt) : null;
   if (next && next.getTime() > now) {
     return { tone: 'faint', text: 'Next check ' + next.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
@@ -527,7 +574,7 @@ function BossEntry({ row, boss, active, compact }) {
     </span>
     <span class=${cx('min-w-0 flex-1 leading-tight', compact && 'hidden')}>
       <span class="block text-sm font-medium text-fg">NusaBoss</span>
-      <span class=${cx('block truncate text-2xs', line.tone === 'bad' ? 'text-bad' : line.tone === 'muted' ? 'text-muted' : 'text-faint')}>${line.text}</span>
+      <span class=${cx('block truncate text-2xs', line.tone === 'bad' ? 'text-bad' : line.tone === 'warn' ? 'text-warn' : line.tone === 'muted' ? 'text-muted' : 'text-faint')}>${line.text}</span>
     </span>
     ${live && !compact && html`<span class="orb live" title="Working"></span>`}
   </a>`;

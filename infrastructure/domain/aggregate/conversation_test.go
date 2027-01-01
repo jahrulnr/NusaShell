@@ -3,6 +3,7 @@ package aggregate
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -780,6 +781,54 @@ func TestUnboundReadsTheWholeBinding(t *testing.T) {
 			t.Fatalf("a bound room reports unbound: agent=%q provider=%q model=%q studio=%q fusion=%q",
 				c.AgentID(), c.ProviderID(), c.ModelID(), c.Studio(), c.FusionID())
 		}
+	}
+}
+
+// A room that never picked a runtime can take another room's whole binding; one
+// that has its own keeps it, and the two are independent afterwards.
+func TestAdoptBindingTakesTheWholeBindingOnce(t *testing.T) {
+	provider, _ := NewConversation("")
+	provider.SetProviderID("prov")
+	provider.SetModelID("m1")
+	provider.SetEffort(enum.EffortHigh)
+	provider.SetUpstream("east")
+	agent, _ := NewConversation("")
+	if err := agent.BindAgent("claude"); err != nil {
+		t.Fatal(err)
+	}
+	agent.SetModelID("sonnet")
+	if err := agent.SetAgentOption("mode", "plan"); err != nil {
+		t.Fatal(err)
+	}
+	fusion, _ := NewConversation("")
+	fusion.SetProviderID("lead")
+	fusion.SetModelID("m2")
+	if err := fusion.SetFusion("fusion_x"); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range map[string]*Conversation{"provider": provider, "agent": agent, "fusion": fusion} {
+		c, _ := NewConversation("")
+		if err := c.SetWatchOf("c_boss"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AdoptBinding(*src); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if c.ProviderID() != src.ProviderID() || c.ModelID() != src.ModelID() || c.AgentID() != src.AgentID() || c.FusionID() != src.FusionID() ||
+			c.Effort() != src.Effort() || c.Upstream() != src.Upstream() || !slices.Equal(c.AgentOptions(), src.AgentOptions()) {
+			t.Fatalf("%s: the room took only part of the binding", name)
+		}
+		other, _ := NewConversation("")
+		other.SetProviderID("other")
+		other.SetModelID("m9")
+		if err := c.AdoptBinding(*other); !errors.Is(err, ErrRoomBound) {
+			t.Fatalf("%s: a bound room took another binding: %v", name, err)
+		}
+	}
+	empty, _ := NewConversation("")
+	c, _ := NewConversation("")
+	if err := c.AdoptBinding(*empty); err != nil || !c.Unbound() {
+		t.Fatalf("adopting nothing = %v, unbound %v", err, c.Unbound())
 	}
 }
 

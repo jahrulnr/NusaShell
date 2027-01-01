@@ -8,11 +8,12 @@ import { state } from '../lib/store.js';
 import * as chat from '../lib/chat.js';
 import {
   fmtCount, fmtUsd, fmtUsdExact, fmtCost, costBasis, unitText, tokensReported, fmtBytes, fmtMs, fmtUptime, fmtRate, totalsMetric, delta, speed,
-  seriesColors, seriesColor, resetSeriesColors, foldSeries, breakdownSeries, bucketTotals,
+  seriesColors, seriesColor, foldSeries, breakdownSeries, bucketTotals,
   bucketLabel, modelValue, parseModelValue, usageParams, callsParams, filters,
   niceAxis, dayTime, setFilters, setModelsQuery,
   modelKey, modelTripleKey, serviceAmbiguous, serviceLabel, serviceNamed, serviceOf, serviceVisible, SERVICE_LABELS, PURPOSE_LABELS,
 } from '../lib/telemetry.js';
+import { forgetColors } from '../lib/modelcolors.js';
 
 installDOM();
 
@@ -130,18 +131,14 @@ test('speed is output over the model time', () => {
   assert.equal(speed({ purpose: 'embedding', input: 400, output: 0, modelMs: 200 }), 2000, 'an embedding only reads');
 });
 
-test('series colours stick to the entity when a filter drops a series', () => {
-  resetSeriesColors();
-  const first = seriesColors(['p1/m1', 'p2/m2', 'p3/m3']);
-  assert.equal(first['p1/m1'], 'var(--series-1)');
-  assert.equal(first['p2/m2'], 'var(--series-2)');
-  assert.equal(first['p3/m3'], 'var(--series-3)');
-  // p1 filtered away: survivors keep their slots, no repainting.
-  const second = seriesColors(['p2/m2', 'p3/m3']);
-  assert.equal(second['p2/m2'], 'var(--series-2)');
-  assert.equal(second['p3/m3'], 'var(--series-3)');
-  // A newcomer takes the next slot, not a survivor's.
-  assert.equal(seriesColor('p4/m4'), 'var(--series-4)');
+test('a model keeps its colour when a filter drops others and a newcomer arrives', () => {
+  forgetColors();
+  const [k1, k2, k3, k4] = ['m1', 'm2', 'm3', 'm4'].map((model, i) => modelKey({ runtime: 'harness', runtimeId: `p${i}`, model }));
+  const first = seriesColors([k1, k2, k3]);
+  assert.equal(new Set(Object.values(first)).size, 3);
+  assert.deepEqual(seriesColors([k2, k3]), { [k2]: first[k2], [k3]: first[k3] });
+  assert.ok(!Object.values(first).includes(seriesColor(k4)));
+  assert.equal(seriesColor(k1), first[k1]);
   assert.equal(seriesColor('__other'), 'var(--series-other)');
 });
 
@@ -171,8 +168,8 @@ function usageFixture() {
   };
 }
 
-test('foldSeries aligns to buckets, folds the tail into Other, colours by models order', () => {
-  resetSeriesColors();
+test('foldSeries aligns to buckets and folds the tail into Other', () => {
+  forgetColors();
   const usage = usageFixture();
   const series = foldSeries(usage, 'tokens', 2);
   // Tokens: m1 330, opus 77, m2 55, m3 33 → top2 = m1, opus; Other = m2+m3.
@@ -183,13 +180,11 @@ test('foldSeries aligns to buckets, folds the tail into Other, colours by models
   assert.deepEqual(series[2].values, [88, 0]);
   assert.equal(series[2].label, 'Other');
   assert.equal(series[2].color, 'var(--series-other)');
-  // Colours registered in usage.models order (m2 first), not rank order.
-  assert.equal(series[0].color, 'var(--series-2)');
-  assert.equal(series[1].color, 'var(--series-3)');
+  assert.deepEqual(series.slice(0, 2).map((s) => s.color), series.slice(0, 2).map((s) => seriesColor(s.key)));
 });
 
 test('foldSeries cost treats null prices as zero', () => {
-  resetSeriesColors();
+  forgetColors();
   const usage = usageFixture();
   const series = foldSeries(usage, 'cost', 6);
   const total = series.reduce((acc, s) => acc + s.values.reduce((a, v) => a + v, 0), 0);
@@ -204,7 +199,7 @@ test('foldSeries cost treats null prices as zero', () => {
 // two usage groups on the wire; the chart must keep them as two series
 // with their own values and labels that tell them apart.
 test('foldSeries keeps harness and agent runtimes of one model apart', () => {
-  resetSeriesColors();
+  forgetColors();
   const srow = (at, runtime, t) => ({ at, runtime, runtimeId: 'prov', model: 'shared', ...T(t) });
   const usage = {
     range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1, B2],
@@ -235,15 +230,14 @@ test('foldSeries keeps harness and agent runtimes of one model apart', () => {
   assert.deepEqual(series[0].values, [28, 14]);
   assert.deepEqual(series[1].values, [14, 14]);
   assert.deepEqual(series[2].values, [14, 0]);
-  assert.equal(series[0].color, 'var(--series-1)');
-  assert.equal(series[1].color, 'var(--series-2)');
+  assert.notEqual(series[0].color, series[1].color, 'the two runtimes of one model share a colour');
 });
 
 // Same model name under different runtime ids keeps the "name · id"
 // label; a pair that also shares the id differs only by runtime, so the
 // runtime joins the label — while a third row with its own id does not.
 test('foldSeries labels same-name models by runtime id, adding runtime on id ties', () => {
-  resetSeriesColors();
+  forgetColors();
   const drow = (runtime, runtimeId, t) => ({ at: B1, runtime, runtimeId, model: 'dup', ...T(t) });
   const usage = {
     range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1],
@@ -315,7 +309,7 @@ test('serviceAmbiguous flags only triples carrying more than one service', () =>
 });
 
 test('foldSeries keeps one model\'s ChatGPT-plan and OpenAI-API rows apart and labels them', () => {
-  resetSeriesColors();
+  forgetColors();
   const srow = (service, t) => ({ at: B1, runtime: 'harness', runtimeId: 'prov', model: 'shared', service, ...T(t) });
   const usage = {
     range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1],
@@ -348,7 +342,7 @@ test('foldSeries keeps one model\'s ChatGPT-plan and OpenAI-API rows apart and l
 });
 
 test('foldSeries does not label service when it is not what tells rows apart', () => {
-  resetSeriesColors();
+  forgetColors();
   // Two non-named services on DIFFERENT models: the model name already
   // differs and neither service always labels, so no service suffix
   // appears.
@@ -369,7 +363,7 @@ test('foldSeries does not label service when it is not what tells rows apart', (
 });
 
 test('foldSeries labels the named billing services even as the only series', () => {
-  resetSeriesColors();
+  forgetColors();
   // The plan/API choice is why service identity exists: a lone
   // openai_api or chatgpt_plan series still names its billing route,
   // while other and unknown stay quiet without a same-triple peer.

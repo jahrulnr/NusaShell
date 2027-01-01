@@ -14,7 +14,7 @@ import {
 installDOM();
 const { Llama } = await import('../components/llama.js');
 const { LocalStep } = await import('../components/setup-local.js');
-const { needsSetup } = await import('../components/setup.js');
+const { needsSetup } = await import('../lib/setup.js');
 
 const until = async (ok, message, ms = 1500) => {
   const end = Date.now() + ms;

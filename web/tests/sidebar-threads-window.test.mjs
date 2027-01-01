@@ -14,8 +14,8 @@ const { applyRoomInfo } = await import('../lib/chat.js');
 const { Sidebar } = await import('../components/sidebar.js');
 
 const VIEW = 800;
-const ROW = 33;
-const MOST = 60; // a screenful at 33 px, the margins, and the window's step
+const ROW = 29;
+const MOST = 64; // a screenful at 29 px, the margins, and the window's step
 const at = (i) => new Date(Date.parse('2026-12-01T10:00:00Z') - i * 60_000).toISOString();
 const threads = (n) => Array.from({ length: n }, (_, i) => ({ id: `c_${i}`, title: `Thread ${i}`, label: `t${i}`, updatedAt: at(i), pinned: false, links: [] }));
 const rowsIn = (host) => [...host.querySelectorAll('[data-thread-row]')].map((el) => el.getAttribute('data-thread-row'));
@@ -44,6 +44,8 @@ beforeEach(async () => {
   state.convs = { items: threads(5000), total: 5000, hasMore: false, status: 'ready', error: null, more: false };
   state.projects = { items: [], status: 'ready', error: null };
   state.projectThreads = {};
+  // As after many presses of Load more.
+  state.threadsShown = 5000;
   state.route = { view: 'chat', id: 'c_3' };
   sectionTop = 200;
   host = doc.createElement('div');

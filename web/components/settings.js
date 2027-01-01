@@ -40,6 +40,7 @@ import { Models } from './models.js';
 import { DockerMachines } from './dockermachines.js';
 import { Llama } from './llama.js';
 import { Fusions } from './fusions.js';
+import { heartbeatModel } from './boss.js';
 import { searchSettings } from './settings-index.js';
 import { Personas } from './personas.js';
 import { BackupPage } from './backup.js';
@@ -1647,8 +1648,18 @@ function BossSettings() {
     </${Section}>
     <${Section} title="Heartbeat" desc="A scheduled check for what raises no alert of its own — stuck threads, automations that did not run, tightening resources. A check due while NusaBoss is working is skipped, not queued.">
       <${Card}>
-        <${Row} inline title="Check in on its own" desc=${hb.on && hb.nextAt ? 'Next check at ' + new Date(hb.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : 'Each check is one model turn in the NusaBoss thread.'}>
+        <${Row} inline title="Check in on its own" desc=${hb.on && hb.nextAt ? 'Next check at ' + new Date(hb.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : 'Each check is one model turn in the heartbeat’s own thread.'}>
           <${Toggle} checked=${getPath(doc.d, 'boss.heartbeat') !== 'off'} disabled=${off || busy === 'boss.heartbeat'} onChange=${(v) => setSwitch('boss.heartbeat', v)} label="Heartbeat" />
+        </${Row}>
+        <${Row} inline title="Model" desc=${hb.needsModel
+          ? 'None yet, so no check can run. Pick a model for NusaBoss and the heartbeat takes it too.'
+          : hb.binding?.default ? 'Your default for new threads. A model you pick for NusaBoss before the first check is taken instead.'
+          : 'The heartbeat has its own model. Change it in its thread; changing NusaBoss’s does not move it.'}>
+          <span class="flex min-w-0 items-center gap-3">
+            ${hb.binding && html`<span class="min-w-0 truncate text-sm" data-heartbeat-model>${heartbeatModel(s)}</span>`}
+            ${b?.conversationId && html`<a href=${'#/c/' + encodeURIComponent(hb.needsModel ? b.conversationId : b.watchRoomId || b.conversationId)}
+              class="text-sm text-accent hover:underline shrink-0">${hb.needsModel ? 'Pick a model' : 'Change'}</a>`}
+          </span>
         </${Row}>
         <${SettingField} field=${{ key: 'boss.heartbeat_interval', label: 'Every', desc: 'Time between checks. At least 5 minutes.', type: 'duration', unit: 'm', min: 5, step: 5 }}
           value=${getPath(doc.d, 'boss.heartbeat_interval')} onSaved=${afterSave} />
