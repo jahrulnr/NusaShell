@@ -429,6 +429,11 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Credentials: credentials,
 		Native:      toolweb.NativeSearch,
 		Gate: func() appwebsearch.WebGate {
+			// The tool catalog reads the settings before the gate exists;
+			// a nil *Gate in the interface would pass for a real one.
+			if localGate == nil {
+				return nil
+			}
 			return localGate
 		},
 		Defaults: appwebsearch.Defaults{
