@@ -2,6 +2,7 @@ package entity
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -70,6 +71,7 @@ type toolArgs struct {
 	Query       string `json:"query"`
 	URL         string `json:"url"`
 	Name        string `json:"name"`
+	SessionID   int    `json:"session_id"`
 }
 
 // get is one named field; "" when the key is not one the projection reads.
@@ -144,6 +146,10 @@ func (t ToolCall) Activity() string {
 		case "exec", "exec_session":
 			if d = activityLine("", args.Description, false); d == "" {
 				d = activityLine("Ran ", args.Command, true)
+			}
+		case "stop_session":
+			if args.SessionID > 0 {
+				d = fmt.Sprintf("Stopped session %d", args.SessionID)
 			}
 		case "read_file", "read_media":
 			d = activityLine("Read ", args.Path, false)

@@ -18,6 +18,19 @@ var ErrTerminalSessionGone = errors.New("terminal session gone")
 // Interrupt is accepted. Interactive input requires TerminalOpenRequest.TTY.
 var ErrTerminalStdinClosed = errors.New("terminal session stdin is closed")
 
+// ErrTerminalSessionsFull refuses a new session in a room that already runs
+// as many as it may. Nothing that runs is ended to make room for another.
+var ErrTerminalSessionsFull = errors.New("too many terminal sessions are running")
+
+// StopActor is who ended a session on purpose; empty means nobody did, and the
+// process ended by itself or by a signal from outside.
+type StopActor string
+
+const (
+	StoppedByUser  StopActor = "user"
+	StoppedByAgent StopActor = "agent"
+)
+
 // TerminalSessions owns the long-lived child processes tools open on behalf
 // of a conversation — one registry per process, conversation-keyed, shared
 // across rooms. Unlike CommandRunner's one-shot Run, sessions outlive the
@@ -26,6 +39,10 @@ var ErrTerminalStdinClosed = errors.New("terminal session stdin is closed")
 // a room dies and TerminateAll on shutdown — sessions must never die with an
 // arbitrary job ctx, or an interrupted turn would kill the background work
 // the model just launched.
+//
+// A session has no time limit. It ends when its process exits, when Stop ends
+// it, when its room dies, or with the server — never on a clock, and never to
+// make room for another.
 type TerminalSessions interface {
 	Open(ctx context.Context, convID string, req TerminalOpenRequest) (TerminalSession, error)
 	// Interact runs fn while holding the session's interaction lock —
@@ -45,8 +62,9 @@ type TerminalSessions interface {
 	// Stop ends one live session's process tree and waits for it to be
 	// reaped. A missing, already-exited, or other-room id reports
 	// ErrTerminalSessionGone; a kill that fails propagates its error and
-	// the session stays live. Terminate stays the best-effort reaper.
-	Stop(convID string, id int) error
+	// the session stays live. by is told to everyone who reads the exit.
+	// Terminate stays the best-effort reaper.
+	Stop(convID string, id int, by StopActor) error
 }
 
 // TerminalSession is one running child process. Write feeds stdin — TTY
@@ -137,4 +155,7 @@ type TerminalPoll struct {
 	// confirms via its cgroup oom counters that the kernel OOM killer
 	// ended the process.
 	KilledByMemoryLimit bool
+	// StoppedBy names who stopped the process, so a deliberate stop never
+	// reads as a crash.
+	StoppedBy StopActor
 }

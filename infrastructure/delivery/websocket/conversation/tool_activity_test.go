@@ -106,3 +106,61 @@ func TestToolCallDescriptionInFramesAndTheSnapshot(t *testing.T) {
 	}
 	close(release)
 }
+
+// A command that runs says that the owner can stop it: once as a frame, and in
+// the snapshot for as long as it runs. Its result ends that.
+func TestToolStartedOffersTheStopWhileTheCallRuns(t *testing.T) {
+	call, err := entity.NewToolCall("call-1", "exec", `{"command":"make"}`, enum.TooltypeOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish, done, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	h := newHub(t, stubSender{fn: func(_ context.Context, convID, _, _, _ string, onEvent event.TurnEventHandler) (appconversation.SendResult, error) {
+		onEvent(event.NewToolCallEvent(call))
+		onEvent(event.NewToolStartedEvent(call))
+		<-finish
+		onEvent(event.NewToolResultEvent(call, false))
+		close(done)
+		<-release
+		return appconversation.SendResult{ConversationID: convID, UserMessagePersisted: true}, nil
+	}})
+	defer close(release)
+	ws := dial(t, h)
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"req-1","payload":{"providerId":"gw1","modelId":"m1","content":"hi"}}`)
+	var opened frame
+	for {
+		f := readFrame(t, ws)
+		if f.Type == "turn.opened" {
+			opened = f
+		}
+		if f.Type == "turn.tool_started" {
+			if string(f.Payload) != `{"callId":"call-1"}` {
+				t.Fatalf("payload = %s", f.Payload)
+			}
+			break
+		}
+	}
+	stoppable := func() bool {
+		ws := dial(t, h)
+		sendCommand(t, ws, `{"type":"turn.watch","requestId":"req-w","conversationId":"`+opened.ConversationID+`","turnId":"`+opened.TurnID+`","afterSeq":10000}`)
+		var snapshot struct {
+			Parts []struct {
+				CallID    string `json:"callId"`
+				Stoppable bool   `json:"stoppable"`
+			} `json:"parts"`
+		}
+		f := readFrame(t, ws)
+		if err := json.Unmarshal(f.Payload, &snapshot); err != nil || len(snapshot.Parts) != 1 || snapshot.Parts[0].CallID != "call-1" {
+			t.Fatalf("snapshot = %s %s, %v", f.Type, f.Payload, err)
+		}
+		return snapshot.Parts[0].Stoppable
+	}
+	if !stoppable() {
+		t.Fatal("the snapshot of a running command offers no stop")
+	}
+	close(finish)
+	<-done
+	if stoppable() {
+		t.Fatal("the snapshot of a finished command still offers a stop")
+	}
+}

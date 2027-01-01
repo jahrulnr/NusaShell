@@ -1766,6 +1766,7 @@ are harness-side and never offered to the model. The current wiring (`cmd/nusash
 | `exec` | `agent` | run a shell command, merged stdout/stderr — **unsandboxed** |
 | `exec_session` | `agent` | open a persistent terminal session — returns output or a session id |
 | `write_stdin` | `agent` | write to / poll a session opened by `exec_session` |
+| `stop_session` | `agent` | end a session opened by `exec_session`, with everything it started |
 | `skills` | `general` | report the skills available to the bound workspace; the full catalog is hydrated at a conversation's start, after compaction, or on a workspace rebind and later changes arrive as `skills_changed` notices — call it when that catalog is missing from context |
 | `read_skill` | `agent` | read the full `SKILL.md` of a listed skill by name |
 | `web_search` | `agent` | search the web: the metasearch (Brave, Startpage, Wikipedia, GitHub, and Serper, Tavily, or Google opt-ins with a key) or the provider's own search; the `sources` argument can name an opt-in source — Serper news and Scholar, Google Developer Knowledge, Books, and Fact Check — registered by the configured keys; see `websearch.*` |
@@ -1785,9 +1786,11 @@ takes absolute host paths the same way. The thread keeps its own copy of
 the media it read, in `<storage.dir>/conversations/<id>/tool-output/` and
 named after the path (`/tmp/shot.png` becomes `--tmp--shot.png`), so
 changing or deleting the original does not change what the model was shown. `exec` is not confined at all — it runs in
-the launch environment with a default 120 s timeout (the model may ask
-for up to 600 s) and spills oversized output to
-`<storage.dir>/conversations/<id>/tool-output/`. Spill files remain available
+the launch environment for at most 4 minutes (the model may ask for less)
+and spills oversized output to
+`<storage.dir>/conversations/<id>/tool-output/`. While it runs, **Stop** on
+its row ends that one command with everything it started; the model keeps the
+output so far, is told that you stopped it, and goes on with the turn. Spill files remain available
 until the user deletes the conversation; deleting the conversation removes
 them together with its history. `exec` also accepts a `stdin` field —
 one-shot input piped to the command, useful for prompts that read
@@ -1803,8 +1806,16 @@ Interactive stdin requires `tty:true` — the default pipes backend gives
 the child a closed stdin, and a write attempt fails with guidance to
 respawn with `tty`. A running session stays in the owner’s composer tray
 across turns. Give it a short `description`; otherwise the row shows the
-command. **Stop** ends that session, not the room’s current turn. Deleting
-the room or shutting down the server reaps its sessions.
+command. **Stop** ends that session with everything it started, not the room’s
+current turn.
+
+A session has no time limit. It runs until it exits, you stop it, the model
+ends it with `stop_session`, its thread is deleted, or NusaShell stops. One
+exception: stopping the turn while `exec_session` is still waiting for its
+first output ends that session too. A thread holds up to 64 running sessions;
+one more is refused, and nothing running is ended to make room. After a
+restart or a crash, the next start ends what a session left running and tells
+the thread; the command is not run again.
 
 Set `wake: true` to receive a completion when the process exits, fails, or
 is stopped, without polling `write_stdin`. It wakes an idle room or waits

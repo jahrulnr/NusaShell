@@ -667,7 +667,7 @@ compressed archives; diagnostic bodies are always omitted so conversation
 content is not duplicated), the `services` map (all four `enum.Style`
 values sharing one `coretext.Options`), the tools (`read_file`,
 `write_file`, `apply_patch`, `read_media`, `exec`, `exec_session`,
-`write_stdin`, `skills`, `read_skill`, `web_search`, `web_fetch`,
+`write_stdin`, `stop_session`, `skills`, `read_skill`, `web_search`, `web_fetch`,
 `web_search_media`, `web_search_products`, `web_search_places`, plus the
 harness-side `workspace` record), `repoagent` and the
 ACP `serviceagent.Runtime`, then `appconversation.New(…, WithAgents(…))`

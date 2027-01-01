@@ -18,6 +18,10 @@ var (
 	// ErrInterruptedByUser is the owner's own stop: the Stop button, or a
 	// /cancel in any client.
 	ErrInterruptedByUser = errors.New("interrupted by user")
+	// ErrCallStoppedByUser is the owner's stop of one running command: the call
+	// ends and the turn goes on. It is an ErrInterruptedByUser, so it reads
+	// with the same words.
+	ErrCallStoppedByUser = fmt.Errorf("one call: %w", ErrInterruptedByUser)
 	// ErrInterruptedByAgent is one call canceled by the agent that asked for
 	// it — the agent's own steering cancel. No path sets it yet; it exists so
 	// a tool result never has to borrow the owner's words for it later.

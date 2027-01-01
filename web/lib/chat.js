@@ -1747,6 +1747,22 @@ export async function stopExecSession(r, item) {
   emit();
 }
 
+// stopCommand ends the running command a live tool row shows; the turn goes on
+// with what it had printed. The row settles on the server's own result frame,
+// never on the click. A command that ended meanwhile is no failure to report.
+export async function stopCommand(r, item) {
+  if (!r?.id || !item?.callId || item.stopping) return;
+  item.stopping = true;
+  emit();
+  try {
+    await api.stopCommand(r.id, item.callId);
+  } catch (err) {
+    item.stopping = false;
+    if (err.status !== 404) toast('Could not stop the command: ' + errorText(err), 'error');
+    emit();
+  }
+}
+
 // DEEP_ROOMS is how many rooms keep more than their newest page; the
 // least recently read beyond it is trimmed back to the newest page.
 const DEEP_ROOMS = 5;

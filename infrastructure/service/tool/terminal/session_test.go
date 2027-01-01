@@ -218,19 +218,19 @@ func TestInteractIdentityReplaced(t *testing.T) {
 	store.mu.Unlock()
 }
 
-// TestPruneSkipsHeldInteraction mirrors codex: eviction leaves a session
-// whose interaction semaphore is held — a write/poll in flight is never
-// SIGKILLed by the room cap.
+// The room cap leaves an exited session a call is reading right now.
 func TestPruneSkipsHeldInteraction(t *testing.T) {
 	store := NewSessionStore(nil)
 	room := map[int]*terminalSession{}
 	held := &terminalSession{id: 900, notify: make(chan struct{}, 1), interaction: make(chan struct{}, 1)}
-	held.lastUsed.Store(0) // oldest — first eviction candidate
+	held.exited.Store(true)
+	held.lastUsed.Store(0) // oldest — first to drop
 	held.interaction <- struct{}{}
 	defer func() { <-held.interaction }()
 	room[held.id] = held
 	for i := range maxSessionsPerRoom {
 		s := &terminalSession{id: 1000 + i, notify: make(chan struct{}, 1), interaction: make(chan struct{}, 1)}
+		s.exited.Store(true)
 		s.lastUsed.Store(int64(i + 1))
 		room[s.id] = s
 	}
@@ -362,25 +362,26 @@ func TestSessionBufferOmission(t *testing.T) {
 	}
 }
 
-func TestPrunePrefersExited(t *testing.T) {
+// Only an exited session makes room: one that runs is never dropped, however
+// long nobody has touched it.
+func TestPruneDropsOnlyExited(t *testing.T) {
 	store := NewSessionStore(nil)
 	room := map[int]*terminalSession{}
-	// 63 dead old sessions + one live new one must not evict the live.
 	for i := range maxSessionsPerRoom {
 		s := &terminalSession{id: 1000 + i, notify: make(chan struct{}, 1), interaction: make(chan struct{}, 1)}
 		s.exited.Store(true)
 		s.lastUsed.Store(int64(i))
 		room[s.id] = s
 	}
-	fresh := &terminalSession{id: 2000, notify: make(chan struct{}, 1), interaction: make(chan struct{}, 1)}
-	fresh.lastUsed.Store(int64(maxSessionsPerRoom + 1))
-	room[fresh.id] = fresh
+	running := &terminalSession{id: 2000, notify: make(chan struct{}, 1), interaction: make(chan struct{}, 1)}
+	running.lastUsed.Store(-1)
+	room[running.id] = running
 	evicted := store.pruneLocked(room)
 	if len(evicted) != 1 || evicted[0].id != 1000 {
 		t.Fatalf("evicted = %v, want the oldest dead session", evicted)
 	}
-	if _, ok := room[fresh.id]; !ok {
-		t.Fatal("fresh live session evicted")
+	if _, ok := room[running.id]; !ok {
+		t.Fatal("running session dropped")
 	}
 }
 

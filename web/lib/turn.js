@@ -162,6 +162,12 @@ export function applyFrame(t, f) {
       if (s) s.input += p.text || '';
       break;
     }
+    case 'turn.tool_started': {
+      // The call runs now and the owner can stop it by itself.
+      const s = t.segments.findLast((x) => x.kind === 'tool' && x.callId === p.callId);
+      if (s) s.stoppable = true;
+      break;
+    }
     case 'turn.tool_output': {
       const s = t.segments.findLast((x) => x.kind === 'tool' && x.callId === p.callId);
       if (s) {
@@ -300,7 +306,7 @@ export function snapshotSegments(t, parts) {
           status: p.status || 'requested', parent: toolParent(p), keys: toolKeys(p),
           title: typeof p.title === 'string' ? p.title : '', toolKind: typeof p.kind === 'string' ? p.kind : '',
           description: typeof p.description === 'string' ? p.description : '',
-          attachments: p.attachments || [],
+          attachments: p.attachments || [], stoppable: !!p.stoppable,
         });
         break;
       case 'steer':

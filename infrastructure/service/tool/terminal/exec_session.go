@@ -35,8 +35,8 @@ func NewExecSessionTool(store dservice.TerminalSessions) (dservice.Tool, error) 
 	}
 	schema, err := valueobject.NewToolSchema(
 		"exec_session",
-		"Run a shell command in a persistent terminal session. Waits yield_time_ms, then returns the output plus either the exit code or a session id for ongoing interaction through write_stdin. Use tty only for programs that require a real terminal or interactive stdin (isatty checks, password prompts, REPLs) — the default pipes backend suits everything else but has closed stdin, so write_stdin on it only accepts the Ctrl-C byte. Sessions survive turn interruption and appear in the owner’s composer tray while running. Use wake: true to receive the final result without polling.",
-		json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"description":{"type":"string","description":"Optional: a few words on what this run is for, shown in the owner’s tray and to a lead thread (e.g. \"Run the control package tests\"). Never executed."},"tty":{"type":"boolean","description":"Allocate a pseudo-terminal — required for isatty-checking programs and any interactive stdin through write_stdin; default false"},"yield_time_ms":{"type":"integer","description":"Milliseconds to wait for initial output before returning the session id — default 10000, clamped 250-30000"},"wake":{"type":"boolean","description":"Report this session's exit or owner stop as a completion. It wakes an idle room or is read on its next turn when busy. Off by default; the tray still shows running sessions."},"allow_broad_kill":{"type":"boolean","description":"Allow a session command that stops every matching process (pkill, killall, fuser -k, kill -9 of a pattern). Off by default: it can kill other threads' work, an agent's process, or this server"}},"required":["command"]}`),
+		"Run a shell command in a persistent terminal session. Waits yield_time_ms, then returns the output plus either the exit code or a session id for ongoing interaction through write_stdin. Use tty only for programs that require a real terminal or interactive stdin (isatty checks, password prompts, REPLs) — the default pipes backend suits everything else but has closed stdin, so write_stdin on it only accepts the Ctrl-C byte. A session has no time limit: it survives the end or interruption of the turn and runs until it exits, you end it with stop_session, the owner stops it from the composer tray, the thread is deleted, or NusaShell restarts. Use wake: true to receive the final result without polling.",
+		json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"description":{"type":"string","description":"Optional: a few words on what this run is for, shown in the owner’s tray and to a lead thread (e.g. \"Run the control package tests\"). Never executed."},"tty":{"type":"boolean","description":"Allocate a pseudo-terminal — required for isatty-checking programs and any interactive stdin through write_stdin; default false"},"yield_time_ms":{"type":"integer","description":"Milliseconds to wait for initial output before returning the session id — default 10000, clamped 250-30000"},"wake":{"type":"boolean","description":"Report this session's end as a completion, a NusaShell restart included. It wakes an idle room or is read on its next turn when busy. Off by default: then only an owner stop or a restart is reported, on the next turn and without waking the room."},"allow_broad_kill":{"type":"boolean","description":"Allow a session command that stops every matching process (pkill, killall, fuser -k, kill -9 of a pattern). Off by default: it can kill other threads' work, an agent's process, or this server"}},"required":["command"]}`),
 		true,
 		enum.ToolPermissionAgent,
 	)
@@ -91,6 +91,9 @@ func (tool *ExecSessionTool) Execute(ctx context.Context, call entity.ToolCall, 
 		Description: input.Description,
 		Wake:        input.Wake,
 	})
+	if errors.Is(err, dservice.ErrTerminalSessionsFull) {
+		return dservice.ToolResult{}, fmt.Errorf("exec_session: %w; end one with stop_session first — %s", err, runningSessions(tool.store.Live(convID)))
+	}
 	if err != nil {
 		return dservice.ToolResult{}, fmt.Errorf("exec_session: %w", err)
 	}
@@ -155,6 +158,8 @@ func formatPoll(id int, poll dservice.TerminalPoll, start time.Time, body string
 	switch {
 	case poll.Running:
 		header = fmt.Sprintf("Process running with session ID %d", id)
+	case poll.StoppedBy != "":
+		header = fmt.Sprintf("Process exited (stopped by %s)", poll.StoppedBy)
 	case poll.Signal != "":
 		header = fmt.Sprintf("Process exited (%s)", poll.Signal)
 		if poll.KilledByMemoryLimit {

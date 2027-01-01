@@ -105,6 +105,14 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 				break
 			}
 		}
+	case enum.TurnEventToolStarted:
+		callID := ev.ToolCall().ID()
+		if p := t.live.tools[callID]; p != nil {
+			p.Stoppable = true
+		}
+		if !h.emitLocked(t, "turn.tool_started", toolStartedPayload{CallID: callID}, false) {
+			h.markOverflowedLocked(t)
+		}
 	case enum.TurnEventToolOutput:
 		// Live stream content for the local owner — every nonempty
 		// chunk crosses in order at the outbound byte bound. It is
@@ -135,6 +143,7 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 			h.markOverflowedLocked(t)
 		}
 		if p := t.live.tools[ev.ToolCall().ID()]; p != nil {
+			p.Stoppable = false
 			if ev.ToolFailed() {
 				p.Status = "failed"
 			} else {

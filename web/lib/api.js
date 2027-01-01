@@ -432,6 +432,8 @@ export const api = {
   // id the row named.
   execSessions: (cid) => request('GET', `/api/conversations/${id(cid)}/exec-sessions`),
   stopExecSession: (cid, sid) => request('DELETE', `/api/conversations/${id(cid)}/exec-sessions/${id(sid)}`),
+  // stopCommand ends the one command a live turn is running; the turn goes on.
+  stopCommand: (cid, callId) => request('POST', `/api/conversations/${id(cid)}/commands/stop`, { body: { callId } }),
   stopSide: (cid, sid) => request('POST', `/api/conversations/${id(cid)}/sides/${id(sid)}/stop`, { body: {} }),
   agentOptions: (cid) => request('GET', `/api/conversations/${id(cid)}/agent-options`),
   // agentOptionsFor reads the agent's own session options before a thread

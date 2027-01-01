@@ -175,7 +175,7 @@ func TestExecToolSchema(t *testing.T) {
 	}
 	// The advertised cap is the seam ceiling in milliseconds — the schema
 	// must never promise more than the deadline enforcing it.
-	if !strings.Contains(string(s.Parameters()), "capped at 240000") {
+	if !strings.Contains(string(s.Parameters()), "maximum 240000") {
 		t.Fatalf("schema does not advertise the 240s cap: %s", s.Parameters())
 	}
 }
@@ -247,10 +247,13 @@ func (r slowExecOutput) Reserve(ctx context.Context, conversationID, callID stri
 	return r.ToolOutput.Reserve(ctx, conversationID, callID)
 }
 
-type killedAtDeadlineRunner struct{}
+// killedAtDeadlineRunner returns drain after the kill, as a command does whose
+// detached child still holds its output open.
+type killedAtDeadlineRunner struct{ drain time.Duration }
 
-func (killedAtDeadlineRunner) Run(ctx context.Context, _, _ string, _ io.Reader, _ io.Writer) (service.ProcessExit, error) {
+func (r killedAtDeadlineRunner) Run(ctx context.Context, _, _ string, _ io.Reader, _ io.Writer) (service.ProcessExit, error) {
 	<-ctx.Done()
+	time.Sleep(r.drain)
 	return service.ProcessExit{Signal: "signal: killed"}, nil
 }
 
@@ -277,11 +280,66 @@ func TestExecTimeoutIncludesOutputReservation(t *testing.T) {
 			ctx, cancel := context.WithTimeout(testContext(), 100*time.Millisecond)
 			defer cancel()
 			res, err := tool.Execute(ctx, call, nil)
-			if err != nil || !strings.Contains(res.Text, "(signal: killed,") {
+			// The caller's own, shorter clock is a timeout too, and the line
+			// says what the run really got.
+			if err != nil || !strings.Contains(res.Text, "(timed out after 50ms") {
 				t.Fatalf("caller deadline result = %q, err = %v", res.Text, err)
 			}
 		})
 	})
+}
+
+// Every call runs under the seam's own clock, which starts before the tool's
+// and ends a command that uses the whole 4 minutes. The result must say that
+// it timed out: a bare signal reads like a crash. A call that names no
+// timeout_ms gets the same 4 minutes.
+func TestExecAtTheCeilingSaysItTimedOut(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tool, err := NewExecTool(mustOutputRepo(t, root), killedAtDeadlineRunner{drain: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, input := range map[string]string{
+		"no timeout_ms": `{"command":"slow"}`,
+		"the maximum":   `{"command":"slow","timeout_ms":240000}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(testContext(), service.ToolCallDeadline)
+				defer cancel()
+				start := time.Now()
+				res, err := tool.Execute(ctx, mustCall(t, "ceiling", input, 0), nil)
+				if err != nil || !strings.Contains(res.Text, "(timed out after 240s — partial output above; rerun with exec_session") {
+					t.Fatalf("result = %q, err = %v", res.Text, err)
+				}
+				if got := time.Since(start); got != 4*time.Minute+5*time.Second {
+					t.Fatalf("ran for %v", got)
+				}
+			})
+		})
+	}
+}
+
+// The owner's stop of one command names them, keeps what it printed, and tells
+// the model that its turn goes on.
+func TestExecStoppedByTheOwnerKeepsTheTurn(t *testing.T) {
+	ctx, stop := context.WithCancelCause(testContext())
+	res, err := newTool(t).Execute(ctx, mustCall(t, "stop-1", `{"command":"echo partial; sleep 30"}`, 0), func(chunk string) {
+		if strings.Contains(chunk, "partial") {
+			stop(service.ErrCallStoppedByUser)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(res.Text, "\n")
+	if lines[0] != "partial" || !strings.Contains(res.Text, "The owner stopped this command, not your turn.") ||
+		!strings.HasPrefix(lines[len(lines)-1], "(interrupted by user after ") {
+		t.Fatalf("result = %q", res.Text)
+	}
 }
 
 // Every result carries how long the command took, in the status line that
@@ -585,8 +643,8 @@ func TestExecNegativeTimeoutIgnored(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("negative timeout_ms must not shorten the run oddly: %v", elapsed)
 	}
-	if !strings.Contains(res.Text, "killed") {
-		t.Fatalf("expected cancel kill, got %q", res.Text)
+	if !strings.Contains(res.Text, "(timed out after 2") {
+		t.Fatalf("expected the caller's deadline, got %q", res.Text)
 	}
 }
 

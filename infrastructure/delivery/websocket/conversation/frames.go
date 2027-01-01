@@ -356,6 +356,12 @@ type toolInputPayload struct {
 	Text   string `json:"text"`
 }
 
+// toolStartedPayload says one call began to run and the owner can stop it by
+// itself, with the turn going on.
+type toolStartedPayload struct {
+	CallID string `json:"callId"`
+}
+
 type toolOutputPayload struct {
 	CallID string `json:"callId"`
 	Text   string `json:"text"`

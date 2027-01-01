@@ -1601,6 +1601,16 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				if !dservice.Unbounded(call.Name()) {
 					deadlineCtx, deadlineStop = context.WithTimeout(execCtx, toolCallDeadline)
 				}
+				// A command the owner can stop by itself says so the moment it
+				// runs; the stop ends the call, never the turn.
+				if dservice.StoppableByOwner(call.Name()) && d.RunningCalls != nil {
+					callCtx, done := d.RunningCalls.start(deadlineCtx, convID, call.ID())
+					stop := deadlineStop
+					deadlineCtx, deadlineStop = callCtx, func() { done(); stop() }
+					if onEvent != nil {
+						onEvent(event.NewToolStartedEvent(call))
+					}
+				}
 				// The page watch learns a call began before it runs — a
 				// long call can print nothing, and its server still counts.
 				if w := agentPageWatchFrom(ctx); w != nil {

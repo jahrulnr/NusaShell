@@ -65,12 +65,12 @@ type terminalSession struct {
 	label     string
 	startedAt time.Time
 	child     child
-	// wake is the session's opt-in to reporting its exit; ownerStop marks
-	// an end the owner asked for, so the watcher reports "stopped" rather
-	// than a signal failure. Both are read under mu; stopMu serializes
-	// owner stops against the reaper.
+	// wake is the session's opt-in to reporting its exit; stoppedBy names
+	// who asked for its end, so a reader hears "stopped" rather than a
+	// signal failure. It is written under mu and settles under stopMu, which
+	// serializes stops against the reaper.
 	wake      bool
-	ownerStop bool
+	stoppedBy dservice.StopActor
 	// exitRead is set once a tool result has returned this session's exit to
 	// the model (AcknowledgeExit). onExitRead acknowledges the exit completion
 	// in the session's room; the store sets it at open, nil outside the store.
@@ -126,7 +126,7 @@ type child interface {
 	// Wait blocks until the process itself has ended. A descendant that
 	// keeps the output open never holds it back.
 	Wait() dservice.ProcessExit
-	// Kill ends the process tree for the owner and reports a signal
+	// Kill ends the process tree on a deliberate stop and reports a signal
 	// that could not be delivered; the session then stays live for a
 	// retry. It releases the streams once the end was signaled.
 	Kill() error
@@ -514,6 +514,22 @@ func (s *terminalSession) pollState(out string, total int) dservice.TerminalPoll
 	return dservice.TerminalPoll{Output: out, Running: true, TotalBytes: total}
 }
 
+// stopActor answers who ended an exited session on purpose. A process that
+// still finished cleanly keeps its own outcome: only a killed or failed end is
+// a stop. Taking stopMu waits out a stop whose signal landed but whose claim
+// is not written yet; stop never holds it while the exit is unknown to a
+// reader that already saw it.
+func (s *terminalSession) stopActor() dservice.StopActor {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signal == "" && s.exitCode == 0 {
+		return ""
+	}
+	return s.stoppedBy
+}
+
 func (s *terminalSession) finishedPoll(out string, total int) dservice.TerminalPoll {
 	return dservice.TerminalPoll{
 		Output:              out,
@@ -521,13 +537,14 @@ func (s *terminalSession) finishedPoll(out string, total int) dservice.TerminalP
 		Signal:              s.signal,
 		TotalBytes:          total,
 		KilledByMemoryLimit: s.oomKilled,
+		StoppedBy:           s.stopActor(),
 	}
 }
 
 // AcknowledgeExit records that a tool result returned this session's exit to
-// the model. A wake-opted session's exit is then read: its completion is
-// acknowledged, and watchExit reports nothing for it. Only an exited session
-// has an exit to acknowledge.
+// the model. Its completion, if it has one, is then acknowledged, and
+// watchExit reports nothing for it. Only an exited session has an exit to
+// acknowledge.
 func (s *terminalSession) AcknowledgeExit() {
 	if !s.exited.Load() {
 		return
@@ -548,8 +565,10 @@ func (s *terminalSession) markExitRead() {
 	s.mu.Lock()
 	first := !s.exitRead
 	s.exitRead = true
+	// Only these two kinds of exit ever become a completion.
+	reported := s.wake || s.stoppedBy == dservice.StoppedByUser
 	s.mu.Unlock()
-	if first && s.wake && s.onExitRead != nil {
+	if first && reported && s.onExitRead != nil {
 		s.onExitRead()
 	}
 }
@@ -578,16 +597,16 @@ func (s *terminalSession) Terminate() {
 	}
 }
 
-// stop is the owner's end of a live session: it signals the process
+// stop is the deliberate end of a live session: it signals the process
 // tree, claims the exit only once the signal landed, and waits for the
 // reap. A kill that fails claims nothing — the exit then reads as
 // whatever it naturally was — and leaves the session live for a retry.
 // Unlike Terminate it reports the failure instead of swallowing it.
-func (s *terminalSession) stop() error {
+func (s *terminalSession) stop(by dservice.StopActor) error {
 	s.stopMu.Lock()
 	defer s.stopMu.Unlock()
 	// A reaper that already owns the end — Terminate's CAS or a natural
-	// exit — leaves nothing for an owner stop to claim.
+	// exit — leaves nothing for a stop to claim.
 	if s.exited.Load() || s.terminated.Load() {
 		return dservice.ErrTerminalSessionGone
 	}
@@ -598,7 +617,7 @@ func (s *terminalSession) stop() error {
 	// and only on a delivered signal — never set-then-cleared, so a
 	// failed kill cannot leave a stale claim behind.
 	s.mu.Lock()
-	s.ownerStop = true
+	s.stoppedBy = by
 	s.mu.Unlock()
 	<-s.done
 	// Same bounded reader reap as Terminate.

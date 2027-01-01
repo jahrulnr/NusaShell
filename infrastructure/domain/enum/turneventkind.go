@@ -13,6 +13,9 @@ const (
 	TurnEventReasoningSummary TurnEventKind = "reasoning_summary"
 	// TurnEventToolCall carries a completed tool call.
 	TurnEventToolCall TurnEventKind = "tool_call"
+	// TurnEventToolStarted reports that a call the owner can stop by itself
+	// began to run — the call id rides in ToolCall().
+	TurnEventToolStarted TurnEventKind = "tool_started"
 	// TurnEventToolOutput carries a live output chunk from a running tool
 	// call — the call id rides in ToolCall(), the chunk in Delta().
 	TurnEventToolOutput TurnEventKind = "tool_output"
@@ -71,7 +74,7 @@ func (k TurnEventKind) String() string {
 
 func ParseTurnEventKind(v string) (TurnEventKind, bool) {
 	switch k := TurnEventKind(v); k {
-	case TurnEventDelta, TurnEventReasoning, TurnEventReasoningSummary, TurnEventToolCall, TurnEventToolOutput, TurnEventToolResult, TurnEventSteer, TurnEventSteerRecalled, TurnEventFinished, TurnEventError, TurnEventStatus, TurnEventApproval, TurnEventApprovalResolved, TurnEventPlan, TurnEventElicitation, TurnEventElicitationResolved, TurnEventContext, TurnEventNotice, TurnEventTitle, TurnEventMedia, TurnEventClock:
+	case TurnEventDelta, TurnEventReasoning, TurnEventReasoningSummary, TurnEventToolCall, TurnEventToolStarted, TurnEventToolOutput, TurnEventToolResult, TurnEventSteer, TurnEventSteerRecalled, TurnEventFinished, TurnEventError, TurnEventStatus, TurnEventApproval, TurnEventApprovalResolved, TurnEventPlan, TurnEventElicitation, TurnEventElicitationResolved, TurnEventContext, TurnEventNotice, TurnEventTitle, TurnEventMedia, TurnEventClock:
 		return k, true
 	}
 	return "", false

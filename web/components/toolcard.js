@@ -8,7 +8,7 @@ import { closeStatus, toolEnding, formatDuration, toolClock } from '../lib/turn.
 import { toolSummary } from '../lib/tool-view/summary.js';
 import { toolRoom } from '../lib/tool-view/room.js';
 import { criticView } from '../lib/tool-view/fusion.js';
-import { knownRoom } from '../lib/chat.js';
+import { knownRoom, stopCommand } from '../lib/chat.js';
 import { Icon } from './icons.js';
 import { cx, Spinner } from './ui.js';
 import { ToolMedia } from './media.js';
@@ -110,6 +110,9 @@ export function ToolRow({ room, item, cwd }) {
       </span>
       <${Icon} name=${open ? 'chevronDown' : 'chevronRight'} size=${14} class="shrink-0 text-faint" />
     </button>
+    ${running && item.stoppable && html`<button type="button" disabled=${!!item.stopping} title="Stop this command. The turn goes on."
+      aria-label=${'Stop ' + (described ? item.description : detail || 'this command')} onClick=${() => stopCommand(room, item)}
+      class="ml-1 text-xs text-muted hover:text-fg px-1.5 h-6 rounded hover:bg-hover disabled:opacity-50 shrink-0">${item.stopping ? 'Stopping…' : 'Stop'}</button>`}
     ${subject && subject.names.length === 1 && subject.names[0].id && html`<a href=${'#/c/' + encodeURIComponent(subject.names[0].id)}
       title="Open this thread" aria-label="Open this thread" onClick=${(e) => e.stopPropagation()}
       class="ml-1 size-6 inline-flex items-center justify-center rounded text-faint hover:text-fg hover:bg-hover shrink-0">

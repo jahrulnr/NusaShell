@@ -778,7 +778,8 @@ running), and `parts` — the turn's
 bounded shadow document of what already streamed, folded to ordered
 segment records (`text`, `reasoning`, `tool`, `steer`, `plan`,
 `media`, `approval`, `elicitation`) in the same shapes the stream
-frames project. The client renders `parts` and keeps appending live
+frames project. A `tool` part with `stoppable: true` is a command that runs
+now, as `turn.tool_started` announced it. The client renders `parts` and keeps appending live
 frames after it; where the document's bound had to release older
 content, `dropped` counts the bytes the record does not hold, so
 recovery is stated honestly rather than faked complete. Content the
@@ -870,8 +871,8 @@ carries no `seq`, is never journaled, and has no top-level
   server id, the contact id, the plugin id (also for its accounts), the
   project id, the browser login id, the browser profile name, the SSH
   target id, or — for `exec-sessions` — the room whose live
-  `exec_session` roster changed (a session registered, exited, or was
-  evicted; re-read `GET /api/conversations/{id}/exec-sessions`). A
+  `exec_session` roster changed (a session registered or exited;
+  re-read `GET /api/conversations/{id}/exec-sessions`). A
   bulk change — a scope delete, an archive purge, a
   reset, bulk dismissals, an automation run sweep, a watcher
   collection write, a contact collection write (a group, a join
@@ -1217,6 +1218,22 @@ before rendering or copying it:
   "turnId": "t_3kd9xm2p8q1vz7w0t6nb5r4yhf",
   "seq": 4,
   "payload": { "callId": "call_9f2a", "text": "{\"path\":\"README.md\"}" }
+}
+```
+
+`turn.tool_started` — the identified call runs now and the owner can stop it
+by itself: `POST /api/conversations/{id}/commands/stop` with this `callId`
+ends the command and leaves the turn running. Sent for `exec` only; a
+background session has its own stop, and a command an ACP agent runs stops
+with the turn. The call's `turn.tool_result` ends it:
+
+```json
+{
+  "type": "turn.tool_started",
+  "conversationId": "c_k4j9xm2p8q1vz7w0t6nb5r3yhd",
+  "turnId": "t_3kd9xm2p8q1vz7w0t6nb5r4yhf",
+  "seq": 4,
+  "payload": { "callId": "call_9f2a" }
 }
 ```
 

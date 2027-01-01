@@ -61,6 +61,7 @@ import (
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repocursortrust "github.com/jahrulnr/nusashell/infrastructure/repository/cursortrust"
+	repoexecsession "github.com/jahrulnr/nusashell/infrastructure/repository/execsession"
 	repofilemigration "github.com/jahrulnr/nusashell/infrastructure/repository/filemigration"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 	repofilevector "github.com/jahrulnr/nusashell/infrastructure/repository/filevector"
@@ -379,6 +380,10 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	if err != nil {
 		return nil, err
 	}
+	stopSession, err := toolexec.NewStopSessionTool(terminals)
+	if err != nil {
+		return nil, err
+	}
 	// project_context is a harness-side hydration tool: the
 	// environment runs it before each provider call and persists the
 	// AGENTS.md + layout render as a deduped record.
@@ -508,7 +513,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		_ = db.Close()
 		return nil, err
 	}
-	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, projectContext, skills, readSkill, updatePlan} {
+	for _, tool := range []dservice.Tool{searchFiles, writeFile, patchFile, execTool, execSession, writeStdin, stopSession, projectContext, skills, readSkill, updatePlan} {
 		tools[tool.Schema().Name()] = tool
 	}
 	auth, err := appauth.New(repoauth.New(db), password.Bcrypt{}, authMode, cfg.Server.Exposed())
@@ -1068,6 +1073,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// A session the agent opted in to report ends here: its exit becomes a record
 	// the room reads, and — while idle and under the cap — a turn that reads it.
 	terminals.OnExit(conversations.OnCompletion)
+	// What runs is recorded, so the next server can end what a crash of this
+	// one leaves behind and tell each room which sessions are gone.
+	terminals.Record(repoexecsession.New(db))
 	// An exit a tool result already returned is read there, so its record is
 	// acknowledged and the room is not woken to repeat it.
 	terminals.OnRead(conversations.AcknowledgeCompletions)

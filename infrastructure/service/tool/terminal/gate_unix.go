@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 // procHandle carries what wait needs to end a launched command's
@@ -52,10 +54,24 @@ func (g *procGate) signal(cmd *exec.Cmd, sig syscall.Signal) error {
 		}
 		return cmd.Process.Signal(sig)
 	}
-	if sig == syscall.SIGKILL {
-		g.killed = true
+	if sig != syscall.SIGKILL {
+		return killGroup(cmd.Process.Pid, sig)
 	}
-	return killGroup(cmd.Process.Pid, sig)
+	return g.killTree(cmd.Process.Pid)
+}
+
+// killTree ends the leader's group and every descendant that left it. The
+// caller holds mu with the gate open, so the leader's pid is still pinned.
+// A refused signal leaves the whole tree running for a retry.
+func (g *procGate) killTree(pid int) error {
+	g.killed = true
+	tree := system.HoldTree(pid)
+	if err := killGroup(pid, syscall.SIGKILL); err != nil {
+		tree.Release()
+		return err
+	}
+	tree.Kill()
+	return nil
 }
 
 // cancel is the exec.Cancel body under the same gate, with the
@@ -74,15 +90,19 @@ func (g *procGate) cancel(cmd *exec.Cmd) error {
 		return cmd.Process.Kill()
 	}
 	g.killed = true
+	tree := system.HoldTree(cmd.Process.Pid)
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			// The group does not exist yet — the child has not run
 			// setpgid — or is already gone. Kill the leader itself:
 			// dead before exec it leaves no descendants behind.
+			tree.Kill()
 			return cmd.Process.Kill()
 		}
+		tree.Release()
 		return err
 	}
+	tree.Kill()
 	return nil
 }
 

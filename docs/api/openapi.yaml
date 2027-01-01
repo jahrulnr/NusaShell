@@ -7948,13 +7948,13 @@ paths:
       tags: [conversations]
       summary: The room's live agent background sessions
       description: |
-        The `exec_session` processes still running after their turn
-        ended — in memory only, so a server restart empties the list.
+        The `exec_session` processes still running, also after their turn
+        ended. They have no time limit; a server restart ends them.
         Each row is `id` (what write_stdin and the stop route address),
         `label` (the agent's description, or its command), and
         `startedAt`. A `resource.changed` notice of kind
         `exec-sessions` carrying this room's id announces every roster
-        change — a session registered, exited, or was evicted.
+        change — a session registered or exited.
       responses:
         "200":
           description: The live sessions, oldest first.
@@ -7989,13 +7989,45 @@ paths:
       description: |
         Ends the session's whole process tree and waits for the reap —
         the owner-side kill of the work exec_session left running. A
-        session that already exited, was evicted, or belongs to another
-        room answers `404`; a kill that fails answers `500` and the
-        session stays live for a retry. A session opened with `wake`
-        reports its end to the room as a `stopped` completion.
+        session that already exited or belongs to another room answers `404`; a kill that fails answers `500` and the
+        session stays live for a retry. The room reads the stop as a
+        `stopped` completion: a session opened with `wake` wakes it, any
+        other waits for its next turn.
         Requires a same-origin `Origin` header.
       responses:
         "204": { description: Stopped. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/conversations/{conversationId}/commands/stop:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: stopCommand
+      tags: [conversations]
+      summary: Stop the command a live turn is running
+      description: |
+        Ends one running `exec` call with its whole process tree. The
+        output so far becomes the call's result, which says that the
+        owner stopped it, and the turn goes on. `callId` comes from a
+        `turn.tool_started` frame or a `stoppable` tool part of the live
+        snapshot. A call that is not running in this room answers `404`.
+        Requires a same-origin `Origin` header.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [callId]
+              properties:
+                callId: { type: string, minLength: 1 }
+              additionalProperties: false
+      responses:
+        "204": { description: The stop was accepted. }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -9189,7 +9221,7 @@ paths:
         and the event stream `turn.opened` (carries `steerable`: `true` or
         `false`, never omitted; absent means unknown and the client queues —
         normative rules in `websocket.md`)/`turn.delta`/`turn.phase`/
-        `turn.tool_call`/`turn.tool_input`/`turn.tool_output` (ordered
+        `turn.tool_call`/`turn.tool_input`/`turn.tool_started`/`turn.tool_output` (ordered
         tool argument and output chunks — progress, not completion)
         /`turn.step_finished`/`turn.completed`/
         `turn.failed`, plus `turn.cancel_ack`, `turn.steer_ack`,

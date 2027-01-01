@@ -218,6 +218,7 @@ func New(
 			// agent-only collaborator.
 			Elicitations: appjob.NewElicitations(appjob.OwnerAnswerTimeout),
 			LiveActivity: appjob.NewLiveActivity(),
+			RunningCalls: appjob.NewRunningCalls(),
 		},
 		workers:         map[string]*worker.Worker{},
 		turning:         map[string]int{},

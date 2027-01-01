@@ -35,7 +35,7 @@ func (app *ConversationApp) StopExecSession(ctx context.Context, convID string, 
 	if deps.Terminals == nil {
 		return apperror.New(404, "exec session is no longer running", nil)
 	}
-	err := deps.Terminals.Stop(convID, id)
+	err := deps.Terminals.Stop(convID, id, dservice.StoppedByUser)
 	switch {
 	case err == nil:
 		return nil
@@ -44,4 +44,15 @@ func (app *ConversationApp) StopExecSession(ctx context.Context, convID string, 
 	default:
 		return apperror.New(500, "could not stop exec session", err)
 	}
+}
+
+// StopCommand ends one running command of the room's live turn. The turn goes
+// on: the model reads what the command had printed and that the owner stopped
+// it. A call that is not running, or is no command, is the same 404. Nil means
+// the stop was delivered — the turn's own frames carry the end.
+func (app *ConversationApp) StopCommand(_ context.Context, convID, callID string) error {
+	if !app.depsSnapshot().RunningCalls.Stop(convID, callID) {
+		return apperror.New(404, "the command is no longer running", nil)
+	}
+	return nil
 }

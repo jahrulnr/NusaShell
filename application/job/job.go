@@ -198,6 +198,9 @@ type Deps struct {
 	// Terminals owns conversation-keyed terminal sessions — reaped here
 	// because sessions outlive the jobs that opened them.
 	Terminals dservice.TerminalSessions
+	// RunningCalls lets the owner stop one running command without ending
+	// the turn.
+	RunningCalls *RunningCalls
 	// SummaryTool is the compaction checkpoint contract — its schema
 	// rides every room's catalog so the turn and the fold send the same
 	// tools array, and only the fold executes it (a turn's summary call

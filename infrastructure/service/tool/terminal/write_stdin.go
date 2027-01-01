@@ -266,7 +266,7 @@ func (tool *WriteStdinTool) Execute(ctx context.Context, call entity.ToolCall, e
 	switch {
 	case errors.Is(err, dservice.ErrTerminalSessionGone):
 		tool.forgetPending(pendingKey(convID, input.SessionID))
-		return dservice.ToolResult{}, fmt.Errorf("session %d not found — it may have exited or been reaped", input.SessionID)
+		return dservice.ToolResult{}, sessionGone(tool.store, convID, input.SessionID)
 	case err != nil:
 		return dservice.ToolResult{}, err
 	}

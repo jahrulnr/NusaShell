@@ -109,6 +109,7 @@ var e2eMarkers = []string{
 	"E2E-STREAM-CRASH",
 	"E2E-TOOL-CRASH",
 	"E2E-EXIT-QUICK", "E2E-EXIT-POLL", "E2E-EXIT-SLOW",
+	"E2E-STOP-EXEC", "E2E-STOP-SESSION", "E2E-CRASH",
 }
 
 // e2eProvider is the scripted OpenAI-shaped endpoint the fixtures share —

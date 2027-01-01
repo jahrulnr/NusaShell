@@ -731,6 +731,7 @@ backpressure the tool, and chunks are never persisted.
 | `exec` | `tool/terminal` (`exec.go`) | Shell command, merged output — see below |
 | `exec_session` | `tool/terminal` (`exec_session.go`) | Open a persistent terminal session — see below |
 | `write_stdin` | `tool/terminal` (`write_stdin.go`) | Write/poll an open session; writes need `tty`, `\x03` maps to Ctrl-C |
+| `stop_session` | `tool/terminal` (`stop_session.go`) | End an open session and its whole process tree; an unknown id answers with the sessions still running |
 | `media_models` | `tool/media` | Read-only check of each media role: the model it runs or why it cannot, its inputs, saved options, and the options its provider takes |
 | `generate_image` | `tool/media` | Text-to-image, or image-to-image from `references`; runs on the image role's model |
 | `generate_video` | `tool/media` | Text/first-frame/last-frame/reference-to-video; streams job status, waits up to 30 min |
@@ -1143,8 +1144,13 @@ repository. Its local runner uses `sh -c` on Linux (own process group via `Setpg
 SIGKILL on cancel — `exec_linux.go`) and `cmd /C` on Windows (`exec_windows.go`,
 which can orphan grandchildren since Windows has no portable group kill). It
 is inherently unsandboxed — there is no root to confine it to — so the schema
-permission and the application turn are the entire gate. Timeout defaults to
-120s, caller-settable up to 300s; `cmd.WaitDelay` (5s) caps how long `Wait`
+permission and the application turn are the entire gate. The timeout
+defaults to its maximum, 240s, which is also the deadline of every tool call
+(`service.ToolCallDeadline`); whichever clock fires first, the run reads as
+timed out. The owner can stop one running call:
+`POST /api/conversations/{id}/commands/stop` cancels that call's context with
+`ErrCallStoppedByUser` (`application/job/running_calls.go`), and the turn goes
+on with the partial output. `cmd.WaitDelay` (5s) caps how long `Wait`
 blocks on pipes inherited by stray grandchildren. The optional `stdin` input
 pipes one-shot bytes to the process's stdin (scripted answers, `sudo -S`);
 interactive work is delegated to `exec_session`/`write_stdin` below — `exec`
@@ -1191,10 +1197,11 @@ referenced files.
 `exec` and `exec_session` do not require the NusaShell workload supervisor
 or its systemd/cgroup resource boundary. They have no NusaShell CPU or memory
 cap; operating-system and container limits still apply. Sandboxed `exec` still
-requires its sandbox and fails closed if it is unavailable. On Unix, cleanup
-signals the command's process group; descendants that change groups or sessions,
-including separate PTY job-control groups, can outlive it. Windows uses a
-lifecycle-only Job Object to end descendants.
+requires its sandbox and fails closed if it is unavailable. On Linux and macOS, cleanup pauses the command's
+whole process tree, then kills it, so a child that changed its group or
+session goes too; a process that already detached from the tree (a daemon
+whose parent exited) can outlive it. Other Unix systems signal the process
+group only. Windows uses a lifecycle-only Job Object to end descendants.
 
 Owner shells, agent terminals, hooks, and locally launched agent processes use
 the workload supervisor. On Linux it uses a systemd user scope when a user
@@ -1218,15 +1225,15 @@ diagnosis before changing the host configuration.
 
 Neither boundary caps disk I/O or processes started outside it.
 
-### `exec_session` / `write_stdin` — terminal sessions
+### `exec_session` / `write_stdin` / `stop_session` — terminal sessions
 
 `exec_session` opens a persistent terminal session through the
 `service.TerminalSessions` registry (`tool/terminal/session_store.go`) — one
 instance shared across conversations, keyed by conversation id (resolved from
 the turn's ctx) because tools are constructed once for all rooms. Unlike
 `exec`, the child is spawned without `exec.CommandContext`: a session
-outlives the call that opened it, so `Terminate` — not a job ctx — is the
-only reaper. The session's reader and waiter goroutines are likewise
+outlives the call that opened it and has no time limit, so `Stop` and
+`Terminate` — not a job ctx — are the only reapers. The session's reader and waiter goroutines are likewise
 detached; ctx cancellation inside `Collect` returns the output gathered so
 far and leaves the process running, which is exactly how an interrupted turn
 keeps background work alive.
@@ -1236,9 +1243,26 @@ so a racing `TerminateConversation` already sees it; conversely, if
 `exec_session`'s ctx dies before the response is built, the tool kills the
 session through the store itself — an id that never reached the model would
 be an unkillable orphan. `job.Delete` calls `TerminateConversation` for a
-removed room and `ConversationApp.Shutdown` calls `TerminateAll`; a room caps
-at 64 sessions with LRU eviction preferring exited entries and protecting
-the 8 most-recently-touched (mirroring codex's process store).
+removed room and `ConversationApp.Shutdown` calls `TerminateAll`. A room caps
+at 64 sessions: a new one replaces the least recently touched *exited* entry,
+and when all 64 run it is refused with the list of them. A live session is
+never ended to make room.
+
+A stop says who asked. `Stop(conversation, id, actor)` kills the process tree,
+and the next answer on that session opens with `Process exited (stopped by
+user)` or `(stopped by agent)`. The end of a `wake` session is a completion
+that wakes the room. An owner's stop of any other session is a *quiet*
+completion: the agent reads it on its next turn.
+
+Each local session is also a row in `exec_sessions`
+(`repository/execsession`) from start to end: its pid and the start time the
+kernel gave that pid. A server that died leaves its rows, and the next start
+ends what still runs (`EndLeftovers`) before any turn resumes, then records
+one completion per session (`SettleCut`). A pid is only killed when its start
+time, or the conversation variable in its environment, still matches, so a
+reused pid is safe. On Windows the Job Object has already ended the processes
+with the server; only the completions are left to record. A session on an SSH
+machine keeps a row without a pid: its thread is told, and nothing is killed.
 
 Two backends share the session contract: pipes (default) run `sh -c` under
 `Setpgid` with merged stdout/stderr and a *closed* stdin — the child reads

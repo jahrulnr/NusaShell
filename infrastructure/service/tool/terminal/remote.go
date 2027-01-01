@@ -110,7 +110,7 @@ func (s remoteSessions) Open(ctx context.Context, convID string, req dservice.Te
 	if _, sandboxed := dservice.SandboxFrom(ctx); sandboxed {
 		return nil, errRemoteSandbox
 	}
-	return s.open(ctx, convID, req, func() (child, error) {
+	return s.open(ctx, convID, req, true, func() (child, error) {
 		conn, err := s.remote.Connect(ctx)
 		if err != nil {
 			return nil, err

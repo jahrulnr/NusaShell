@@ -118,7 +118,7 @@ A turn from a channel contact below the owner policy gets the browser tools only
 
 `browser_reload` reloads the tab and returns the page once it has loaded. When a fix does not show because the site's assets are cached, pass `hard: true`: it bypasses the browser cache and keeps cookies and storage. A CDN's own cache still needs a purge.
 
-When your turn starts a local web page — a dev server on loopback — NusaShell opens it in the thread's browser tab by itself; do not open the same address again with a browser tool. Continue in that tab like any other. A server that must outlive its command belongs in `exec_session`, not a foreground `exec`: an `exec` server ends with its call and the tab then reports the server stopped. The owner can turn the whole behavior off in Settings → Browser.
+When your turn starts a local web page — a dev server on loopback — NusaShell opens it in the thread's browser tab by itself; do not open the same address again with a browser tool. Continue in that tab like any other. A server that must outlive its command belongs in `exec_session`, not a foreground `exec`: an `exec` server ends with its call and the tab then reports the server stopped. A session has no time limit; end it with `stop_session` when it is no longer needed. The owner can turn the whole behavior off in Settings → Browser.
 
 When a browser tool returns an image, use its `Saved image:` path to attach or share the file. The tool keeps it under the calling thread's `tool-output/` directory in both ACP and provider rooms; it does not write into the workspace. ACP tool results also show the image inline when it is at most 1 MiB.
 

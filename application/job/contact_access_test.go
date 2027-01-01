@@ -288,7 +288,7 @@ func TestRestrictedToolAllowedExecGrant(t *testing.T) {
 		ctx := dservice.WithContactAccess(
 			dservice.WithWorkspaceDir(context.Background(), room),
 			rules.ForRoom(room))
-		for _, tool := range []string{"exec", "exec_session", "write_stdin"} {
+		for _, tool := range []string{"exec", "exec_session", "write_stdin", "stop_session"} {
 			if !restrictedToolAllowed(ctx, testSchema(t, tool)) {
 				t.Errorf("exec grant with %s refused %s", name, tool)
 			}
@@ -301,7 +301,7 @@ func TestRestrictedToolAllowedExecGrant(t *testing.T) {
 	ctx := dservice.WithContactAccess(
 		dservice.WithWorkspaceDir(context.Background(), room),
 		plain.ForRoom(room))
-	for _, tool := range []string{"exec", "exec_session", "write_stdin"} {
+	for _, tool := range []string{"exec", "exec_session", "write_stdin", "stop_session"} {
 		if restrictedToolAllowed(ctx, testSchema(t, tool)) {
 			t.Errorf("trusted without exec allowed %s", tool)
 		}
@@ -325,7 +325,7 @@ func TestRestrictedToolAllowedSandboxScope(t *testing.T) {
 	if !restrictedToolAllowed(sandboxed, testSchema(t, "exec")) {
 		t.Fatal("exec under a bound sandbox scope must pass the gate")
 	}
-	for _, name := range []string{"exec_session", "write_stdin"} {
+	for _, name := range []string{"exec_session", "write_stdin", "stop_session"} {
 		if restrictedToolAllowed(sandboxed, testSchema(t, name)) {
 			t.Errorf("%s must stay refused under a sandbox scope", name)
 		}
@@ -337,7 +337,7 @@ func TestRestrictedToolAllowedSandboxScope(t *testing.T) {
 	owner := dservice.WithContactAccess(
 		dservice.WithWorkspaceDir(context.Background(), dir),
 		execRules.ForRoom(dir))
-	for _, name := range []string{"exec", "exec_session", "write_stdin"} {
+	for _, name := range []string{"exec", "exec_session", "write_stdin", "stop_session"} {
 		if !restrictedToolAllowed(owner, testSchema(t, name)) {
 			t.Errorf("exec grant refused %s", name)
 		}

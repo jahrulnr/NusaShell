@@ -9,6 +9,7 @@ export function toolSummary(name, input) {
   switch (name) {
     case 'exec': case 'exec_session': case 'shell': case 'bash': return { verb: 'Ran', detail: first(pick('command', 'cmd')) };
     case 'write_stdin': return { verb: 'Sent input', detail: first(pick('chars')) };
+    case 'stop_session': return { verb: 'Stopped session', detail: '' };
     case 'read_skill': return { verb: 'Read skill', detail: pick('name') };
     case 'read_file': case 'read_media': case 'read': return { verb: 'Read', detail: pick('path', 'file') };
     case 'write_file': case 'write': return { verb: 'Wrote', detail: pick('path', 'file') };

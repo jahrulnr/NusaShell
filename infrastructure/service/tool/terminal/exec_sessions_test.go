@@ -77,7 +77,7 @@ func (c *fakeChild) finish() { c.ended.Do(func() { close(c.done) }) }
 func openFake(t *testing.T, store *SessionStore, convID string, req dservice.TerminalOpenRequest) (*terminalSession, *fakeChild) {
 	t.Helper()
 	fc := newFakeChild()
-	sess, err := store.open(context.Background(), convID, req, func() (child, error) { return fc, nil })
+	sess, err := store.open(context.Background(), convID, req, false, func() (child, error) { return fc, nil })
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -150,10 +150,10 @@ func TestStopAnswersGone(t *testing.T) {
 	defer store.TerminateAll()
 	sess, _ := openFake(t, store, "c_stop", dservice.TerminalOpenRequest{Command: "sleep 60"})
 
-	if err := store.Stop("c_stop", sess.id+1); !errors.Is(err, dservice.ErrTerminalSessionGone) {
+	if err := store.Stop("c_stop", sess.id+1, dservice.StoppedByUser); !errors.Is(err, dservice.ErrTerminalSessionGone) {
 		t.Fatalf("missing id stop = %v", err)
 	}
-	if err := store.Stop("c_other", sess.id); !errors.Is(err, dservice.ErrTerminalSessionGone) {
+	if err := store.Stop("c_other", sess.id, dservice.StoppedByUser); !errors.Is(err, dservice.ErrTerminalSessionGone) {
 		t.Fatalf("wrong-room stop = %v", err)
 	}
 
@@ -172,7 +172,7 @@ func TestStopAnswersGone(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := store.Stop("c_stop", quick.ID()); !errors.Is(err, dservice.ErrTerminalSessionGone) {
+	if err := store.Stop("c_stop", quick.ID(), dservice.StoppedByUser); !errors.Is(err, dservice.ErrTerminalSessionGone) {
 		t.Fatalf("exited stop = %v", err)
 	}
 	// The final Collect still answers — collect-after-natural-exit.
@@ -196,7 +196,7 @@ func TestStopKillErrorLeavesSessionLive(t *testing.T) {
 	sess, fc := openFake(t, store, "c_killerr", dservice.TerminalOpenRequest{Command: "sleep 60"})
 
 	fc.failKill.Store(true)
-	if err := store.Stop("c_killerr", sess.id); err == nil || !strings.Contains(err.Error(), "signal refused") {
+	if err := store.Stop("c_killerr", sess.id, dservice.StoppedByUser); err == nil || !strings.Contains(err.Error(), "signal refused") {
 		t.Fatalf("failed kill = %v", err)
 	}
 	if live := liveIDs(store.Live("c_killerr")); live[sess.id].ID == 0 {
@@ -204,7 +204,7 @@ func TestStopKillErrorLeavesSessionLive(t *testing.T) {
 	}
 
 	fc.failKill.Store(false)
-	if err := store.Stop("c_killerr", sess.id); err != nil {
+	if err := store.Stop("c_killerr", sess.id, dservice.StoppedByUser); err != nil {
 		t.Fatalf("retry stop = %v", err)
 	}
 	if live := store.Live("c_killerr"); len(live) != 0 {
@@ -226,7 +226,7 @@ func TestStopKillsTheProcessTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Stop("c_tree", sess.ID()); err != nil {
+	if err := store.Stop("c_tree", sess.ID(), dservice.StoppedByUser); err != nil {
 		t.Fatalf("stop = %v", err)
 	}
 	time.Sleep(1200 * time.Millisecond)
@@ -288,20 +288,31 @@ func TestOnChangedNoticesRegisterAndExit(t *testing.T) {
 	ch.waitFor(t, 3, "register + exit notices")
 }
 
-// Roster loss notifies as well: opening past the room cap evicts the
-// oldest session, and its death is a roster change like any other.
-func TestOnChangedNoticesEviction(t *testing.T) {
+// A full room refuses the next session and ends none of those that run: a
+// session has no time limit, so a count must not become one. The refusal names
+// what runs, and one stop makes room.
+func TestFullRoomRefusesInsteadOfKilling(t *testing.T) {
 	store := NewSessionStore(nil)
 	defer store.TerminateAll()
-	ch := &changes{seen: make(chan struct{}, 128)}
-	store.OnChanged(ch.fn)
-
-	for range maxSessionsPerRoom + 1 {
-		openFake(t, store, "c_evict", dservice.TerminalOpenRequest{Command: "sleep 60"})
+	for range maxSessionsPerRoom {
+		openFake(t, store, "c1", dservice.TerminalOpenRequest{Command: "sleep 60"})
 	}
-	// 64 registrations + the 65th open's own notice, then the evicted
-	// session's exit notice lands asynchronously.
-	ch.waitFor(t, maxSessionsPerRoom+2, "the eviction notice")
+	tool, err := NewExecSessionTool(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tool.Execute(testContext(), mustCall(t, "call_full", `{"command":"true"}`, 0), nil)
+	if !errors.Is(err, dservice.ErrTerminalSessionsFull) || !strings.Contains(err.Error(), "stop_session") || !strings.Contains(err.Error(), "(sleep 60), and 54 more") {
+		t.Fatalf("open in a full room = %v", err)
+	}
+	live := store.Live("c1")
+	if len(live) != maxSessionsPerRoom {
+		t.Fatalf("running = %d, want all %d", len(live), maxSessionsPerRoom)
+	}
+	if err := store.Stop("c1", live[0].ID, dservice.StoppedByUser); err != nil {
+		t.Fatal(err)
+	}
+	openFake(t, store, "c1", dservice.TerminalOpenRequest{Command: "sleep 61"})
 }
 
 // A successful owner stop on a wake:true session reports exactly one
@@ -320,7 +331,7 @@ func TestStopWakeSessionReportsStoppedOnce(t *testing.T) {
 	})
 	sess, _ := openFake(t, store, "c_wake", dservice.TerminalOpenRequest{Command: "sleep 60", Wake: true})
 
-	if err := store.Stop("c_wake", sess.id); err != nil {
+	if err := store.Stop("c_wake", sess.id, dservice.StoppedByUser); err != nil {
 		t.Fatalf("stop = %v", err)
 	}
 	select {
@@ -365,7 +376,7 @@ func TestStopLandingOnCleanExitStillReportsExited(t *testing.T) {
 	sess, fc := openFake(t, store, "c_clean", dservice.TerminalOpenRequest{Command: "make", Wake: true})
 	fc.exit = dservice.ProcessExit{Code: 0}
 
-	if err := store.Stop("c_clean", sess.id); err != nil {
+	if err := store.Stop("c_clean", sess.id, dservice.StoppedByUser); err != nil {
 		t.Fatalf("stop = %v", err)
 	}
 	select {
@@ -398,7 +409,7 @@ func TestFailedStopKeepsNaturalExitClassification(t *testing.T) {
 	sess, fc := openFake(t, store, "c_failstop", dservice.TerminalOpenRequest{Command: "sleep 60", Wake: true})
 
 	fc.failKill.Store(true)
-	if err := store.Stop("c_failstop", sess.id); err == nil {
+	if err := store.Stop("c_failstop", sess.id, dservice.StoppedByUser); err == nil {
 		t.Fatal("a refused kill reported success")
 	}
 	// The process dies by itself afterwards — a signal death the owner
@@ -446,10 +457,10 @@ func TestStopSignalBeforeReturnReportsStoppedOnce(t *testing.T) {
 		}
 	}()
 	stopped := make(chan error, 1)
-	go func() { stopped <- store.Stop("c_slowkill", sess.id) }()
+	go func() { stopped <- store.Stop("c_slowkill", sess.id, dservice.StoppedByUser) }()
 
 	// Kill has ended the process and is parked before reporting — the
-	// window where the watcher used to read an unclaimed ownerStop.
+	// window where the watcher used to read an unclaimed stop.
 	select {
 	case <-fc.killEntered:
 	case <-time.After(5 * time.Second):
@@ -484,7 +495,7 @@ func TestStopRacesTerminate(t *testing.T) {
 		var wg sync.WaitGroup
 		var stopErr error
 		wg.Add(2)
-		go func() { defer wg.Done(); stopErr = store.Stop("c_race", sess.id) }()
+		go func() { defer wg.Done(); stopErr = store.Stop("c_race", sess.id, dservice.StoppedByUser) }()
 		go func() { defer wg.Done(); store.Terminate("c_race", sess.id) }()
 		wg.Wait()
 		store.TerminateAll()
@@ -526,31 +537,5 @@ func TestReapDoesNotHangOnFailedKill(t *testing.T) {
 			t.Fatal("the session never reaped after its natural exit")
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// Without the opt-in a stop ends the session silently — the roster
-// notice still fires, the completion sink hears nothing.
-func TestStopWithoutWakeReportsNoCompletion(t *testing.T) {
-	store := NewSessionStore(nil)
-	defer store.TerminateAll()
-	var mu sync.Mutex
-	var got []dservice.Completion
-	seen := make(chan struct{}, 4)
-	store.OnExit(func(_ string, c dservice.Completion) {
-		mu.Lock()
-		got = append(got, c)
-		mu.Unlock()
-		seen <- struct{}{}
-	})
-	sess, _ := openFake(t, store, "c_nowake", dservice.TerminalOpenRequest{Command: "sleep 60"})
-
-	if err := store.Stop("c_nowake", sess.id); err != nil {
-		t.Fatalf("stop = %v", err)
-	}
-	select {
-	case <-seen:
-		t.Fatalf("an unopted session reported: %+v", got)
-	case <-time.After(400 * time.Millisecond):
 	}
 }

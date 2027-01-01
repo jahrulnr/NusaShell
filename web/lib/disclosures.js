@@ -36,7 +36,7 @@ export const ROLE_OFF = {
 export const GRANT_EFFECT = {
   read_workspace: 'read_file, read_media, search, workspace, and project_context work only inside the granted folders.',
   write_workspace: 'write_file and apply_patch may change files inside the granted folders.',
-  exec: 'exec, exec_session, and write_stdin run in the room\'s folder as you, with no sandbox: anything your account can read, change, or send, a command can too.',
+  exec: 'exec, exec_session, write_stdin, and stop_session run in the room\'s folder as you, with no sandbox: anything your account can read, change, or send, a command can too.',
   network_egress: 'web_search, web_fetch, web_search_media, web_search_products, web_search_places, and web_answer reach the internet, and an external MCP server may attach over a remote transport.',
   send_files: 'A reply on a chat channel may carry a file.',
   browser: 'The browser tools. The owner policy drives your own browser. On any other policy each chat gets a separate browser that keeps its own cookies and logins and opens public sites only; a group shares one. An ACP agent can use it only if it tells NusaShell which tool it asks to run; otherwise its browser calls are refused.',
@@ -46,7 +46,7 @@ export const GRANT_EFFECT = {
 export const GRANT_ABSENT = {
   read_workspace: 'No file or search tool works.',
   write_workspace: 'Nothing in the workspace can be changed or deleted.',
-  exec: 'exec, exec_session, and write_stdin refuse, and an agent’s Execute permission request is rejected.',
+  exec: 'exec, exec_session, write_stdin, and stop_session refuse, and an agent’s Execute permission request is rejected.',
   network_egress: 'No web search of any kind, no page fetch, and no external MCP server attaches.',
   send_files: 'Replies stay text; a file the turn produced is not sent.',
   browser: 'The browser MCP server never attaches.',

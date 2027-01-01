@@ -211,12 +211,16 @@ not-found view (`MissingView`).
   its own input runs; nothing the tab queued is ever dispatched by the
   tab itself. A refused queue post keeps the draft; only an accepted one
   spends it.
+- **One command.** A running `exec` row has its own **Stop**: it ends that
+  command (`POST /api/conversations/:id/commands/stop`) and the turn goes on.
+  It shows from `turn.tool_started` until the result, also while the work
+  group is folded.
 - **Background work.** The tray above the composer follows the server’s
   live `exec_session` list, even after the turn ends or the page reloads.
   Each row shows a description or command, elapsed time, and **Stop**.
   The sidekick keeps **Open** and also has **Stop** while working or waiting
   on approval. That Stop sits beside the sidekick's name, away from
-  **Open**, and asks before it stops. Stop affects only that row’s process group or sidekick turn;
+  **Open**, and asks before it stops. Stop affects only that row’s process tree or sidekick turn;
   a failed session stop keeps the live row and its error. An ended session
   leaves the list. A fusion lead whose critic has a room gets a **Critic** row
   that is the same component with the critic's room: state, clock, **Stop**, and

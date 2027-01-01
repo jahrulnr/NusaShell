@@ -31,9 +31,11 @@ type livePart struct {
 	Input       string `json:"input,omitempty"`
 	Output      string `json:"output,omitempty"`
 	Status      string `json:"status,omitempty"`
-	InputID     string `json:"inputId,omitempty"`
-	RecordID    string `json:"recordId,omitempty"`
-	Final       bool   `json:"final,omitempty"`
+	// Stoppable is set while a call runs that the owner can stop by itself.
+	Stoppable bool   `json:"stoppable,omitempty"`
+	InputID   string `json:"inputId,omitempty"`
+	RecordID  string `json:"recordId,omitempty"`
+	Final     bool   `json:"final,omitempty"`
 	// steerOrigin is a steer part's provenance; empty on every other kind.
 	steerOrigin
 	Entries  json.RawMessage `json:"entries,omitempty"`

@@ -571,6 +571,13 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// lock (ADR-0006 §1). A composition without an input queue answers
 	// none and keeps the mailbox receipt as the whole verdict.
 	hub.UseSteerInputState(eng.conversations.SteerInputState)
+	// Exec sessions have no time limit, so one that outlived a crashed server
+	// would run unseen for good. They end here, before any turn starts; their
+	// rooms hear it below, once each room's continuation is settled.
+	cutSessions, err := eng.terminals.EndLeftovers(ctx)
+	if err != nil {
+		return fmt.Errorf("leftover exec sessions: %w", err)
+	}
 	// Rooms an interruption left behind find their continuation here —
 	// the sweep evaluates each stored interruption once, under the same
 	// predicate the idle path runs (ADR-0005 decision 6). It also
@@ -583,6 +590,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// tombstones pruned, orphaned claims recovered, each room's waiting
 	// head offered under the same idle discipline (ADR-0006 §3).
 	eng.conversations.InputSweep(ctx)
+	eng.terminals.SettleCut(ctx, cutSessions)
 	// Completions a stop parked before their batch timer fired find their
 	// wake here — offered through the same broker path a live arrival
 	// takes, so every room gate still decides what spends a turn.

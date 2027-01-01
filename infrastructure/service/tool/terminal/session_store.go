@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -12,15 +13,16 @@ import (
 	"sync"
 	"time"
 
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const (
-	// maxSessionsPerRoom caps the registry the way codex caps
-	// MAX_UNIFIED_EXEC_PROCESSES — past it, the least-recently-touched
-	// sessions are killed, protecting the newest protectedSessions.
+	// maxSessionsPerRoom caps what a room keeps. Past it, exited sessions
+	// are dropped, the least recently touched first; a running one is never
+	// ended for another, so a room running this many is refused the next.
 	maxSessionsPerRoom = 64
-	protectedSessions  = 8
 	sessionIDMin       = 1000
 	sessionIDSpan      = 100_000 - sessionIDMin
 )
@@ -40,8 +42,11 @@ type SessionStore struct {
 	// the model, so the room is not woken to hear them again.
 	onRead func(convID string, completions []dservice.Completion)
 	// onChanged hears the room id whenever its live-session roster
-	// changes — a session registered, exited, or was reaped by eviction.
+	// changes — a session registered or exited.
 	onChanged func(convID string)
+	// records keeps what runs, so the next server can account for what this
+	// one left behind. Nil records nothing.
+	records drepo.ExecSessions
 }
 
 func NewSessionStore(environment dservice.CommandEnvironment) *SessionStore {
@@ -73,9 +78,9 @@ func (s *SessionStore) OnRead(fn func(convID string, completions []dservice.Comp
 }
 
 // OnChanged registers the roster listener: it hears the room id whenever
-// its live exec-session set changes — a session registered, exited, or
-// was reaped by eviction — for opted-in and default sessions alike. It
-// runs on the store's own goroutines and must not block.
+// its live exec-session set changes — a session registered or exited — for
+// opted-in and default sessions alike. It runs on the store's own goroutines
+// and must not block.
 func (s *SessionStore) OnChanged(fn func(convID string)) {
 	s.mu.Lock()
 	s.onChanged = fn
@@ -86,7 +91,7 @@ func (s *SessionStore) OnChanged(fn func(convID string)) {
 // exist in the map before the caller's first Collect so a racing
 // TerminateConversation already sees it.
 func (s *SessionStore) Open(ctx context.Context, convID string, req dservice.TerminalOpenRequest) (dservice.TerminalSession, error) {
-	return s.open(ctx, convID, req, func() (child, error) {
+	return s.open(ctx, convID, req, false, func() (child, error) {
 		var env []string
 		if s.environment != nil {
 			env = s.environment.Environ()
@@ -95,7 +100,7 @@ func (s *SessionStore) Open(ctx context.Context, convID string, req dservice.Ter
 	})
 }
 
-func (s *SessionStore) open(ctx context.Context, convID string, req dservice.TerminalOpenRequest, start func() (child, error)) (dservice.TerminalSession, error) {
+func (s *SessionStore) open(ctx context.Context, convID string, req dservice.TerminalOpenRequest, remote bool, start func() (child, error)) (dservice.TerminalSession, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -104,7 +109,11 @@ func (s *SessionStore) open(ctx context.Context, convID string, req dservice.Ter
 	// would plant the child in a room the reap already finished.
 	s.mu.Lock()
 	gen, global := s.epoch[convID], s.globalEpoch
+	full := liveCount(s.rooms[convID]) >= maxSessionsPerRoom
 	s.mu.Unlock()
+	if full {
+		return nil, dservice.ErrTerminalSessionsFull
+	}
 	c, err := start()
 	if err != nil {
 		return nil, err
@@ -117,6 +126,12 @@ func (s *SessionStore) open(ctx context.Context, convID string, req dservice.Ter
 		return nil, errOpenReaped
 	}
 	room := s.rooms[convID]
+	// Asked again: another open may have taken the last place meanwhile.
+	if liveCount(room) >= maxSessionsPerRoom {
+		s.mu.Unlock()
+		sess.Terminate()
+		return nil, dservice.ErrTerminalSessionsFull
+	}
 	if room == nil {
 		room = map[int]*terminalSession{}
 		s.rooms[convID] = room
@@ -125,67 +140,95 @@ func (s *SessionStore) open(ctx context.Context, convID string, req dservice.Ter
 	id := sess.id
 	sess.onExitRead = func() { s.acknowledgeExit(convID, id) }
 	room[sess.id] = sess
-	evicted := s.pruneLocked(room)
-	changed := s.onChanged
+	dropped := s.pruneLocked(room)
+	changed, records := s.onChanged, s.records
 	s.mu.Unlock()
-	for _, dead := range evicted {
-		dead.Terminate()
+	for _, exited := range dropped {
+		exited.Terminate()
+	}
+	if records != nil {
+		rec := drepo.ExecSession{
+			ConversationID: convID, SessionID: id, Label: sess.label,
+			Wake: sess.wake, Remote: remote, StartedAt: sess.startedAt,
+		}
+		if local, ok := c.(*localChild); ok {
+			rec.PID = local.cmd.Process.Pid
+			rec.ProcessStart = system.ProcessStart(rec.PID)
+		}
+		// The process runs either way; without its record only a crash of
+		// this server could lose track of it.
+		if err := records.Put(context.WithoutCancel(ctx), rec); err != nil {
+			slog.Warn("exec session not recorded", "conversation", convID, "session", id, "error", err)
+		}
 	}
 	if changed != nil {
 		changed(convID)
 	}
-	// Every session is watched: the exit feeds the roster notice, and an
-	// opted-in one additionally reports its completion — off the caller's
-	// path, so an exit never waits on the sink.
+	// Every session is watched: the exit feeds the roster notice, clears the
+	// record, and may report a completion — off the caller's path, so an exit
+	// never waits on the sink.
 	go s.watchExit(convID, gen, global, sess)
 	return sess, nil
 }
+
+// completionSource names exec sessions in the room's completion records.
+const completionSource = "session"
 
 // completionTail bounds the output a session exit carries: enough to read what
 // happened, never the whole stream.
 const completionTail = 2000
 
-// watchExit reports one session's exit: the roster notice for every
-// session, and — for an opted-in one — the completion the room reads. A
-// room reaped while the session ran — TerminateConversation bumps its
-// epoch — takes both with it, so a deleted room never leaves an orphan
-// record or a stale live row.
+// watchExit settles one session's exit: the roster notice, the completion the
+// room reads, and the end of its record. Two exits become a completion: any
+// exit of an opted-in session, and the owner's stop of any session — the agent
+// must learn that its process is gone, though without opt-in that waits
+// quietly for the room's next turn. A room reaped while the session ran —
+// TerminateConversation bumps its epoch — reports nothing, so a deleted room
+// never leaves an orphan record or a stale live row. A server shutting down
+// keeps the record: the next one tells the room what ended (SettleCut).
 func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *terminalSession) {
 	<-sess.done
 	s.mu.Lock()
-	reaped := s.epoch[convID] != gen || s.globalEpoch != global
-	fn := s.onExit
-	changed := s.onChanged
+	shutdown := s.globalEpoch != global
+	reaped := s.epoch[convID] != gen
+	fn, changed, records := s.onExit, s.onChanged, s.records
 	s.mu.Unlock()
+	if shutdown {
+		return
+	}
+	if records != nil {
+		// Last, so a server that dies in between reports the exit again under
+		// the same key instead of never.
+		defer func() {
+			if err := records.Delete(context.Background(), convID, sess.id); err != nil {
+				slog.Warn("exec session record not cleared", "conversation", convID, "session", sess.id, "error", err)
+			}
+		}()
+	}
 	if reaped {
 		return
 	}
 	if changed != nil {
 		changed(convID)
 	}
-	if !sess.wake || fn == nil {
+	if fn == nil {
+		return
+	}
+	by := sess.stopActor()
+	if !sess.wake && by != dservice.StoppedByUser {
 		return
 	}
 	select {
 	case <-sess.readerEOF:
 	case <-time.After(postExitDrainWait):
 	}
-	// ownerStop settles under stopMu — the lock Stop and Terminate hold for
-	// their whole signal-and-wait — so by the time this read runs, a
-	// delivered stop is already claimed and a failed one already abandoned.
-	// Neither side can deadlock the other: this watcher only waits on done
-	// and readerEOF, which stop() never holds stopMu against.
-	sess.stopMu.Lock()
 	sess.mu.Lock()
 	tail := string(sess.pending)
 	code, signal, oom := sess.exitCode, sess.signal, sess.oomKilled
-	stopped := sess.ownerStop
 	read := sess.exitRead
 	sess.mu.Unlock()
-	sess.stopMu.Unlock()
-	if read {
-		// A tool result already returned this exit to the model: reporting it
-		// again would only wake the room to repeat it.
+	// The agent that stopped it reads the end in its own tool result.
+	if read || by == dservice.StoppedByAgent {
 		return
 	}
 	if len(tail) > completionTail {
@@ -193,9 +236,7 @@ func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *termin
 	}
 	status, detail := "exited", fmt.Sprintf("exit %d", code)
 	switch {
-	case stopped && (signal != "" || code != 0):
-		// The owner claimed this end. A clean exit 0 still reads as the
-		// completed outcome it was — only a killed or failed end is a stop.
+	case by == dservice.StoppedByUser:
 		status, detail = "stopped", "stopped by owner"
 	case signal != "" && oom:
 		status, detail = "failed", "killed: out of memory"
@@ -208,7 +249,8 @@ func (s *SessionStore) watchExit(convID string, gen, global uint64, sess *termin
 		detail += "\n" + trimmed
 	}
 	fn(convID, dservice.Completion{
-		Source: "session", ID: strconv.Itoa(sess.id), Status: status, Detail: detail,
+		Source: completionSource, ID: strconv.Itoa(sess.id), Status: status, Detail: detail,
+		Quiet: !sess.wake,
 	})
 }
 
@@ -219,7 +261,7 @@ func (s *SessionStore) acknowledgeExit(convID string, id int) {
 	read := s.onRead
 	s.mu.Unlock()
 	if read != nil {
-		read(convID, []dservice.Completion{{Source: "session", ID: strconv.Itoa(id)}})
+		read(convID, []dservice.Completion{{Source: completionSource, ID: strconv.Itoa(id)}})
 	}
 }
 
@@ -296,19 +338,19 @@ func (s *SessionStore) Live(convID string) []dservice.LiveExecSession {
 	return out
 }
 
-// Stop ends one live session for its owner: unlike Terminate the kill
+// Stop ends one live session on purpose: unlike Terminate the kill
 // reports failure, and a session that could not be signaled stays live.
 // The lookup and the kill are not one critical section — a session that
-// exits, is evicted, or whose room is reaped in between still answers
-// through stop's own exited check.
-func (s *SessionStore) Stop(convID string, id int) error {
+// exits or whose room is reaped in between still answers through stop's own
+// exited check.
+func (s *SessionStore) Stop(convID string, id int, by dservice.StopActor) error {
 	s.mu.Lock()
 	sess, ok := s.rooms[convID][id]
 	s.mu.Unlock()
 	if !ok {
 		return dservice.ErrTerminalSessionGone
 	}
-	return sess.stop()
+	return sess.stop(by)
 }
 
 func (s *SessionStore) TerminateConversation(convID string) {
@@ -350,46 +392,46 @@ func (s *SessionStore) allocID(room map[int]*terminalSession) int {
 	}
 }
 
-// pruneLocked enforces the room cap: the protectedSessions most recently
-// touched entries are untouchable; among the rest, exited sessions go
-// first, then oldest. Eviction returns sessions to kill — Terminate runs
-// outside the store lock because it joins goroutines.
+// liveCount is how many of a room's sessions still run.
+func liveCount(room map[int]*terminalSession) int {
+	n := 0
+	for _, sess := range room {
+		if !sess.exited.Load() {
+			n++
+		}
+	}
+	return n
+}
+
+// pruneLocked keeps a room within its cap by dropping exited sessions, the
+// least recently touched first. One a call is reading right now stays. The
+// dropped sessions are returned for Terminate, which runs outside the store
+// lock because it joins goroutines.
 func (s *SessionStore) pruneLocked(room map[int]*terminalSession) []*terminalSession {
 	if len(room) <= maxSessionsPerRoom {
 		return nil
 	}
-	sessions := make([]*terminalSession, 0, len(room))
+	var exited []*terminalSession
 	for _, sess := range room {
-		sessions = append(sessions, sess)
-	}
-	// Eviction order mirrors codex: already-exited entries go first,
-	// then least-recently-touched — a live process outranks a zombie.
-	slices.SortFunc(sessions, func(a, b *terminalSession) int {
-		if a.exited.Load() != b.exited.Load() {
-			if a.exited.Load() {
-				return -1
-			}
-			return 1
+		if sess.exited.Load() {
+			exited = append(exited, sess)
 		}
+	}
+	slices.SortFunc(exited, func(a, b *terminalSession) int {
 		return cmp.Compare(a.lastUsed.Load(), b.lastUsed.Load())
 	})
-	var evicted []*terminalSession
-	for i, sess := range sessions {
-		if len(room)-len(evicted) <= maxSessionsPerRoom {
+	var dropped []*terminalSession
+	for _, sess := range exited {
+		if len(room) <= maxSessionsPerRoom {
 			break
 		}
-		if len(sessions)-i <= protectedSessions {
-			break
-		}
-		// Codex skips processes whose interaction lock is held — a
-		// write/poll in flight must not be SIGKILLed mid-collect.
 		if !sess.tryInteraction() {
 			continue
 		}
-		evicted = append(evicted, sess)
+		dropped = append(dropped, sess)
 		delete(room, sess.id)
 	}
-	return evicted
+	return dropped
 }
 
 // Compile-time check the registry satisfies the domain port.

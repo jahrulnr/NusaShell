@@ -137,7 +137,7 @@ func restrictedToolAllowed(ctx context.Context, schema valueobject.ToolSchema) b
 		// judges its commands when it is on but never gates the grant.
 		_, sandboxed := dservice.SandboxFrom(ctx)
 		return has(valueobject.AccessExec) || sandboxed
-	case "exec_session", "write_stdin":
+	case "exec_session", "write_stdin", "stop_session":
 		return has(valueobject.AccessExec)
 	case "update_plan":
 		return false
@@ -162,7 +162,7 @@ func guardSensitive(ctx context.Context, schema valueobject.ToolSchema, guard va
 		return "", false
 	}
 	switch schema.Name() {
-	case "exec", "exec_session", "write_stdin":
+	case "exec", "exec_session", "write_stdin", "stop_session":
 		return "exec", true
 	case "web_search", "web_fetch", "web_answer", "web_search_media",
 		"web_search_products", "web_search_places":

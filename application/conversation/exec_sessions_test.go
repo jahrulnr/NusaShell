@@ -17,16 +17,18 @@ import (
 // scripted stop error.
 type fakeExecTerms struct {
 	dservice.TerminalSessions
-	live     []dservice.LiveExecSession
-	stopErr  error
-	stopped  []int
-	stopRoom string
+	live      []dservice.LiveExecSession
+	stopErr   error
+	stopped   []int
+	stopRoom  string
+	stoppedBy dservice.StopActor
 }
 
 func (f *fakeExecTerms) Live(string) []dservice.LiveExecSession { return f.live }
 func (f *fakeExecTerms) TerminateAll()                          {}
 func (f *fakeExecTerms) TerminateConversation(string)           {}
-func (f *fakeExecTerms) Stop(convID string, id int) error {
+func (f *fakeExecTerms) Stop(convID string, id int, by dservice.StopActor) error {
+	f.stoppedBy = by
 	f.stopRoom = convID
 	f.stopped = append(f.stopped, id)
 	return f.stopErr
@@ -62,6 +64,9 @@ func TestExecSessionsSurface(t *testing.T) {
 
 	if err := app.StopExecSession(ctx, "c_room", 42); err != nil {
 		t.Fatal(err)
+	}
+	if terms.stoppedBy != dservice.StoppedByUser {
+		t.Fatalf("the owner's stop was made in the name of %q", terms.stoppedBy)
 	}
 	if terms.stopRoom != "c_room" || len(terms.stopped) != 1 || terms.stopped[0] != 42 {
 		t.Fatalf("stop reached %s %v", terms.stopRoom, terms.stopped)

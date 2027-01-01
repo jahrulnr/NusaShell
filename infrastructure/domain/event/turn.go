@@ -96,6 +96,13 @@ func NewToolCallEvent(tc entity.ToolCall) TurnEvent {
 	return TurnEvent{kind: enum.TurnEventToolCall, toolCall: tc}
 }
 
+// NewToolStartedEvent reports that a call the owner can stop by itself began
+// to run. A call announced by NewToolCallEvent may still wait for the calls
+// before it, for a check, or for an approval.
+func NewToolStartedEvent(call entity.ToolCall) TurnEvent {
+	return TurnEvent{kind: enum.TurnEventToolStarted, toolCall: call}
+}
+
 // NewToolOutputEvent carries a live chunk from a running tool — a preview
 // for the frontend, not the persisted output. The call's id rides in
 // ToolCall so parallel calls stay attributable.

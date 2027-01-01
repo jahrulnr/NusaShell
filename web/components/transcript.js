@@ -900,7 +900,10 @@ function Activity({ room, item, live, cwd }) {
   const failed = endings.filter((e) => e.kind === 'exit' || e.kind === 'signal' || e.kind === 'failed').length;
   const timedOut = endings.filter((e) => e.kind === 'timeout').length;
   const toolText = live ? `Working · ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}` : `Used ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`;
-  const tail = !open && live ? runs.slice(-1) : [];
+  // Folded, the group shows the newest step — or the command that runs now: a
+  // step that asked for several calls waits on it, and its Stop belongs in view.
+  const running = runs.findLast((run) => run.kind === 'tool' && run.item.stoppable && toolEnding(run.item).kind === 'running');
+  const tail = !open && live ? (running ? [running] : runs.slice(-1)) : [];
   // The newest drawSteps steps, with the thoughts among them; older ones wait
   // behind "Show earlier steps".
   let first = runs.length;

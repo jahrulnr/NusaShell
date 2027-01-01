@@ -59,6 +59,9 @@ type Tool interface {
 // that cannot fit the ceiling runs as a session plus wake instead.
 const ToolCallDeadline = 240 * time.Second
 
+// ToolExec is the one-shot command tool.
+const ToolExec = "exec"
+
 // The fusion tools a lead calls, and the harness-owned ask tool, by the
 // names every runtime offers them under.
 const (
@@ -111,6 +114,12 @@ func Unbounded(name string) bool {
 	}
 	return name == ToolAskOwner
 }
+
+// StoppableByOwner reports whether the owner may stop a running call of this
+// tool by itself, with the turn going on. Only a command qualifies: it is a
+// process of its own, its result keeps the output it already printed, and it
+// says who stopped it. Every other call ends with the turn's own Stop.
+func StoppableByOwner(name string) bool { return name == ToolExec }
 
 // ToolTimeout is what a tool returns when its own wait on something it
 // drives ran out before the call's deadline. What names that thing for the

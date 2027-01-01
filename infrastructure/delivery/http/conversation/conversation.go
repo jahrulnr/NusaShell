@@ -243,6 +243,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	if d.ExecSessions != nil {
 		api.GET("/conversations/:id/exec-sessions", s.listExecSessions)
 		api.DELETE("/conversations/:id/exec-sessions/:sessionId", s.stopExecSession)
+		api.POST("/conversations/:id/commands/stop", s.stopCommand)
 	}
 	if d.SideStops != nil {
 		api.POST("/conversations/:id/sides/:sideId/stop", s.stopSide)

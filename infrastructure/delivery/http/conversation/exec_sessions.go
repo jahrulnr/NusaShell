@@ -10,13 +10,40 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
-// ExecSessionSurface is the room's live agent background work — the
-// exec_session processes still running after their turn ended, which the
-// owner lists and stops. Nil leaves its routes unregistered.
+// ExecSessionSurface is what the room's agent runs on the machine and the
+// owner can stop: the exec_session processes, which outlive their turn and are
+// listed here, and the one command a live turn is waiting on. Nil leaves its
+// routes unregistered.
 // *appconversation.ConversationApp satisfies it.
 type ExecSessionSurface interface {
 	LiveExecSessions(ctx context.Context, convID string) ([]dservice.LiveExecSession, error)
 	StopExecSession(ctx context.Context, convID string, id int) error
+	StopCommand(ctx context.Context, convID, callID string) error
+}
+
+// stopCommand ends the running command a live tool row shows, by its call id.
+// The id is a provider's own string, so it travels in the body, never in the
+// path. 404 means the command is not running any more.
+func (s *server) stopCommand(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	var in struct {
+		CallID string `json:"callId"`
+	}
+	if !transport.DecodeJSON(c, &in) {
+		return
+	}
+	if in.CallID == "" {
+		transport.WriteProblem(c, 400, "invalid_argument", "callId is required")
+		return
+	}
+	if err := s.execSessions.StopCommand(c.Request.Context(), id, in.CallID); err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.Status(204)
 }
 
 // listExecSessions answers the room's live sessions — the rows a surface

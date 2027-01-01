@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,11 @@ func (f *fakeExecSessions) LiveExecSessions(context.Context, string) ([]dservice
 }
 func (f *fakeExecSessions) StopExecSession(_ context.Context, convID string, id int) error {
 	f.stopped = append(f.stopped, convID+"/"+strconv.Itoa(id))
+	return f.stopErr
+}
+
+func (f *fakeExecSessions) StopCommand(_ context.Context, convID, callID string) error {
+	f.stopped = append(f.stopped, convID+"/"+callID)
 	return f.stopErr
 }
 
@@ -138,5 +144,34 @@ func TestExecSessionsStopRoute(t *testing.T) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &failed); err != nil || failed.Detail != "could not stop exec session" {
 		t.Fatalf("failed problem = %s", rec.Body.String())
+	}
+}
+
+// A command is stopped by the call id its row carries. The id is a provider's
+// own string — slashes included — so the body carries it.
+func TestStopCommandRoute(t *testing.T) {
+	f := &fakeExecSessions{}
+	r := execSessionRouter(f)
+	post := func(body string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/conversations/c_room/commands/stop", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, bad := range []string{`{}`, `{"callId":""}`, `nope`} {
+		if code := post(bad); code != http.StatusBadRequest {
+			t.Fatalf("body %s = %d", bad, code)
+		}
+	}
+	if len(f.stopped) != 0 {
+		t.Fatalf("bad bodies reached the use case: %v", f.stopped)
+	}
+	if code := post(`{"callId":"functions.exec/0:1"}`); code != http.StatusNoContent || len(f.stopped) != 1 || f.stopped[0] != "c_room/functions.exec/0:1" {
+		t.Fatalf("stop = %d, %v", code, f.stopped)
+	}
+	f.stopErr = apperror.New(404, "the command is no longer running", nil)
+	if code := post(`{"callId":"x"}`); code != http.StatusNotFound {
+		t.Fatalf("gone = %d", code)
 	}
 }

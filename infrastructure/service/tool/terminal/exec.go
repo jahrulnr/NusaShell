@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	defaultExecTimeout = 120 * time.Second
-	// maxExecTimeout is the hard ceiling on one command. Measured from the
+	// maxExecTimeout is the hard ceiling on one command, and what a call gets
+	// that names no timeout_ms: a run the owner can stop from its row needs no
+	// shorter guess at how long it should take. Measured from the
 	// exec tool-output store on 25 Nov 2025 (4,905 calls): p50 5.4s, p90
 	// 53.4s, p99 120s, max 300s — only two runs ever passed 240s, and the old
 	// 600s bound never saved a legitimate run: the single call that reached it
@@ -69,9 +70,9 @@ func NewExecTool(outputs drepo.ToolOutput, runner service.CommandRunner) (servic
 		return nil, errors.New("command runner is required")
 	}
 	schema, err := valueobject.NewToolSchema(
-		"exec",
+		service.ToolExec,
 		"Run a shell command and return its combined stdout and stderr.",
-		json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"description":{"type":"string","description":"Optional: a few words on what this run is for, shown to the owner and to a lead thread (e.g. \"Run the control package tests\"). Never executed."},"stdin":{"type":"string","description":"Optional input piped to the command's stdin — for programs that read scripted answers (e.g. sudo -S). One-shot, not an interactive session"},"timeout_ms":{"type":"integer","description":"Timeout in milliseconds — default 120000, capped at 240000"},"allow_broad_kill":{"type":"boolean","description":"Allow a command that stops every matching process (pkill, killall, fuser -k, kill -9 of a pattern). Off by default: it can kill other threads' work, an agent's process, or this server. kill -9 -1 stays refused either way"}},"required":["command"]}`),
+		json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"description":{"type":"string","description":"Optional: a few words on what this run is for, shown to the owner and to a lead thread (e.g. \"Run the control package tests\"). Never executed."},"stdin":{"type":"string","description":"Optional input piped to the command's stdin — for programs that read scripted answers (e.g. sudo -S). One-shot, not an interactive session"},"timeout_ms":{"type":"integer","description":"Timeout in milliseconds — default and maximum 240000 (4 minutes). The owner can stop the command sooner. Use exec_session for anything longer"},"allow_broad_kill":{"type":"boolean","description":"Allow a command that stops every matching process (pkill, killall, fuser -k, kill -9 of a pattern). Off by default: it can kill other threads' work, an agent's process, or this server. kill -9 -1 stays refused either way"}},"required":["command"]}`),
 		true,
 		enum.ToolPermissionAgent,
 	)
@@ -113,7 +114,7 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 		return service.ToolResult{}, err
 	}
 
-	timeout := defaultExecTimeout
+	timeout := maxExecTimeout
 	if input.TimeoutMS > 0 {
 		// Clamp in milliseconds first — a huge timeout_ms converted
 		// straight to a Duration would overflow int64 into a negative
@@ -225,6 +226,10 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 		}
 		sandboxNote += "\n"
 	}
+	// A stop aimed at this command alone leaves the turn running, and the bare
+	// status line reads like the end of it all. The model is told what the
+	// owner refused, or it starts the same command again.
+	stopNote := ""
 	// A process this tool stopped on purpose says who stopped it and how long
 	// it ran first: a bare "(signal: killed)" cannot tell the owner's Stop
 	// from an agent's own cancel or a server restart, and a timeout that reads
@@ -233,15 +238,30 @@ func (tool *ExecTool) Execute(ctx context.Context, call entity.ToolCall, emit se
 	if exit.Code == 0 && !clean {
 		cause := context.Cause(ctx)
 		switch {
-		case errors.Is(cause, errExecTimeout):
-			line = fmt.Sprintf("(timed out after %s — partial output above; rerun with exec_session if it needs longer)", waitText(timeout))
+		// The seam above this tool runs every call under the same ceiling, and
+		// its clock started first: a run that reaches the maximum is ended by
+		// that deadline, which carries no cause of this tool's. It is a timeout
+		// all the same, and waited is then what it really got — up to the
+		// deadline, not the seconds a detached child held the output open after.
+		case errors.Is(cause, errExecTimeout), errors.Is(cause, context.DeadlineExceeded):
+			waited := timeout
+			if deadline, ok := ctx.Deadline(); ok && !errors.Is(cause, errExecTimeout) {
+				got := deadline.Sub(start)
+				if waited = got.Round(time.Second); waited == 0 {
+					waited = got.Round(time.Millisecond)
+				}
+			}
+			line = fmt.Sprintf("(timed out after %s — partial output above; rerun with exec_session if it needs longer)", waitText(waited))
 		default:
+			if errors.Is(cause, service.ErrCallStoppedByUser) {
+				stopNote = "The owner stopped this command, not your turn. Go on without it; do not run it again unless they ask.\n"
+			}
 			if stopped := service.StopLine(cause, elapsed); stopped != "" {
 				line = stopped
 			}
 		}
 	}
-	suffix := longRun + sandboxNote + line
+	suffix := longRun + sandboxNote + stopNote + line
 	if total > 0 && lastByte != '\n' {
 		suffix = "\n" + suffix
 	}
