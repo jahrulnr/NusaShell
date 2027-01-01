@@ -3,6 +3,7 @@ package entity
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -156,12 +157,13 @@ func (t ToolCall) OutputWithMiddleTruncateWindow(head, tail string, total int, r
 // the recovery path. A failed spill has nothing to read, so callers keep a
 // plain error ref there.
 func SpillRef(path string, cappedMiB int) string {
-	const hint = " (read it with read_file or grep it with exec)"
 	if cappedMiB > 0 {
-		return fmt.Sprintf("spilled output (truncated at %d MiB): %s%s", cappedMiB, path, hint)
+		return fmt.Sprintf("spilled output (truncated at %d MiB): %s%s", cappedMiB, path, spillHint)
 	}
-	return "full output: " + path + hint
+	return "full output: " + path + spillHint
 }
+
+const spillHint = " (read it with read_file or grep it with exec)"
 
 func outputHead(s string, budget int) string {
 	if budget <= 0 {
@@ -259,6 +261,22 @@ func (t ToolCall) OutputBudget() int { return t.outputBudget }
 // complete output of an oversized result was written. Empty when no spill
 // copy exists.
 func (t ToolCall) SpillRef() string { return t.spillRef }
+
+// spillPath reads a path back out of a SpillRef.
+var spillPath = regexp.MustCompile(`(?:full output|spilled output \(truncated at \d+ MiB\)): (.+?)` + regexp.QuoteMeta(spillHint))
+
+// SpillPath is the file that holds more of this result than the call does:
+// the one SpillRef names, or the one a tool that spills its own output named
+// in the result. A result is text from outside, so a caller checks that the
+// path is a file of the thread before it uses it. "" when none is named.
+func (t ToolCall) SpillPath() string {
+	for _, text := range []string{t.spillRef, t.output} {
+		if m := spillPath.FindStringSubmatch(text); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
 
 // SetSpillRef records the spill reference for this call's result. The turn
 // boundary sets it when it writes the complete copy; repository hydration

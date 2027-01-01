@@ -35,7 +35,7 @@ On Windows, open PowerShell:
 irm https://raw.githubusercontent.com/jahrulnr/NusaShell/master/scripts/install.ps1 | iex
 ```
 
-The installer downloads the latest release, checks its SHA-256 checksum, and installs the NusaShell service for your user. It starts the service after installation; with OpenRC, that step needs root. On Linux it also lists packages that some features need and your machine lacks (`git`, `unzip`, `ffmpeg`) and offers to install them; press Enter to accept. macOS support is untested — no maintainer has run NusaShell on a Mac yet — so expect rough edges.
+The installer downloads the latest release, checks its SHA-256 checksum, and installs the NusaShell service for your user. It starts the service after installation; with OpenRC, that step needs root. On Linux it also lists packages that some features need and your machine lacks (`git`, `unzip`, `jq`, `ffmpeg`) and offers to install them; press Enter to accept. On Windows and macOS it offers `jq` when `winget` or Homebrew is there. macOS support is untested — no maintainer has run NusaShell on a Mac yet — so expect rough edges.
 
 On a computer with a graphical session, the installer then offers **NusaShell Desktop**. On Linux this needs a 64-bit Intel or AMD computer and a system with glibc, so Alpine is not supported. If the installer names missing libraries, install them with your package manager and run it again with `--desktop`.
 

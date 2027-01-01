@@ -108,14 +108,16 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -NoService
 ```
 
 On Linux, `install.sh` also checks for the system packages some features call:
-`git` (projects and plugins), `unzip` (installing Kiro CLI), and `ffmpeg`
-(offline voice input). When one is missing it lists them and asks whether to
+`git` (projects and plugins), `unzip` (installing Kiro CLI), `jq` (agents
+reading JSON files), and `ffmpeg` (offline voice input). When one is missing it lists them and asks whether to
 install them; Enter means yes. Run as root, it installs them without asking.
 Without a terminal or `sudo` it prints the command instead. The distribution in
 `/etc/os-release` picks the package manager: apt-get, dnf, yum, pacman, apk, or
 zypper. Core is installed first and stays installed whatever happens here.
 The NusaShell Desktop `.deb` declares the same packages, plus `curl` and
 `ca-certificates`, and recommends `ffmpeg` for offline voice input.
+On Windows and macOS only `jq` is offered, through `winget` or Homebrew when
+the machine has it and a terminal can answer; nothing depends on `jq`.
 
 In Git Bash on Windows, `install.sh` hands over to `install.ps1` and accepts `--no-service`, `--no-migrate`, `--desktop`, and `--no-desktop`.
 
@@ -1712,11 +1714,13 @@ not take it for its own; an agent that
 missed turns starts a fresh session with a recap of the conversation. The
 recap labels each reply with the runtime and model that wrote it, lists
 its tool calls one line each without output, dates every message, and says
-how many older ones it left out. It also names a JSONL snapshot of the
-whole thread, `tool-output/transcript.jsonl` in the room's folder, rewritten
-for each fresh session so the room keeps one — sealed history and tool
-outputs included, one message per line, the same shape `export` writes —
-which the agent searches with its own tools when it needs the evidence.
+how many older ones it left out. It also names `history/` in the room's
+folder, which has the whole thread: short Markdown files for the dialogue
+and each compaction's summary, and JSONL files with every tool call's input
+and output. NusaShell brings it up to date before each agent turn, and the
+agent searches it with its own `grep`, `sed`, or `jq` when it needs
+something from earlier; [Persistence](./persistence.md#the-history-folder)
+lists the files.
 
 ### Conversations on disk
 

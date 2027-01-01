@@ -210,9 +210,12 @@ func TestCompactionWireW5Notices(t *testing.T) {
 }
 
 // W6 (T7): a preamble session re-sends its standing instructions after a
-// completed compaction, text identical to the first send.
+// completed compaction, text identical to the first send: the agent reads
+// again where the thread's history folder is.
 func TestCompactionWireW6PreambleInstructions(t *testing.T) {
 	rt, in, logPath := compactionWireRoom(t, map[string]string{"FAKE_ACP_NO_SYSTEM_PROMPT": "1"})
+	roomStore := t.TempDir()
+	in.ExtraFolders, in.RoomFolders = []string{roomStore}, []string{roomStore}
 	wirePrompt(t, rt, &in, &recorder{}, "hello")
 	wirePrompt(t, rt, &in, &recorder{}, "/compact-ok")
 	wirePrompt(t, rt, &in, &recorder{}, "hello2")
@@ -229,6 +232,9 @@ func TestCompactionWireW6PreambleInstructions(t *testing.T) {
 	first := instructionsBlock(promptBlocks(t, lines, 0))
 	if first == "" {
 		t.Fatal("first prompt carried no instructions block")
+	}
+	if !strings.Contains(first, roomStore) || !strings.Contains(first, "history/index.md") {
+		t.Fatalf("the standing instructions do not name the history folder: %q", first)
 	}
 	if second := instructionsBlock(promptBlocks(t, lines, 2)); second != first {
 		t.Fatalf("instructions block after compaction differs or is missing:\nfirst:  %q\nsecond: %q", first, second)

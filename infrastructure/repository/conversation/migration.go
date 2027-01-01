@@ -84,7 +84,42 @@ func FileMigrationSteps() []filemigration.Step {
 			Name:    "completion_hold_from_failure",
 			Apply:   migrateCompletionHoldFromFailure,
 		},
+		{
+			Version: 13,
+			Name:    "transcript_snapshot_takeout",
+			Apply:   migrateTranscriptSnapshotTakeout,
+		},
 	}
+}
+
+// storedTranscriptSnapshot is the one-file history released versions wrote
+// for a fresh agent session. The history folder replaced it.
+const storedTranscriptSnapshot = "transcript.jsonl"
+
+// migrateTranscriptSnapshotTakeout removes that file from every room. It is a
+// copy of the stored messages, so nothing is backed up; what a room's agents
+// need is written again, as the history folder, before their next prompt.
+func migrateTranscriptSnapshotTakeout(ctx context.Context, storageDir, _ string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if err := os.Remove(filepath.Join(root, e.Name(), toolOutputDir, storedTranscriptSnapshot)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("conversation %s: %w", e.Name(), err)
+		}
+	}
+	return nil
 }
 
 // migrateBrowserRecordingTakeout removes the released browser-recording field
