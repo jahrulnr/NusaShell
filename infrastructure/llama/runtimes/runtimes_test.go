@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,7 @@ type release struct {
 	files  map[string][]byte
 	badSum bool
 	api    int
+	page   string // the release page, %s for the checksum of each file
 }
 
 func (rel *release) serve(t *testing.T) *Runtimes {
@@ -64,6 +66,16 @@ func (rel *release) serve(t *testing.T) *Runtimes {
 			out.Assets = append(out.Assets, asset{name, len(data), "sha256:" + hex.EncodeToString(sum[:])})
 		}
 		_ = json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("/web/releases/expanded_assets/"+rel.tag, func(w http.ResponseWriter, _ *http.Request) {
+		if rel.page == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		for name, data := range rel.files {
+			sum := sha256.Sum256(data)
+			fmt.Fprintf(w, `<li><a href="/web/releases/download/%s/%s" rel="nofollow">%s</a> `+rel.page+"</li>\n", rel.tag, name, name, hex.EncodeToString(sum[:]))
+		}
 	})
 	mux.HandleFunc("/web/releases/download/"+rel.tag+"/", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(rel.files[filepath.Base(r.URL.Path)])
@@ -168,6 +180,26 @@ func TestInstallRefusals(t *testing.T) {
 	}
 }
 
+// GitHub's programming interface counts requests by network address; the
+// release page answers when that count is used up.
+func TestInstallGoesByThePageWhenGitHubIsBusy(t *testing.T) {
+	name, build := assetName(t, "b13865")
+	data := program(t, "b13865", starts)
+	rel := &release{tag: "b13865", files: map[string][]byte{name: data}, api: 403, page: "<span>sha256:%s</span>"}
+	var total int64
+	got, err := rel.serve(t).Install(context.Background(), build, "", "", func(p dservice.LlamaProgress) { total = max(total, p.Total) })
+	if err != nil || !got.Usable() {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if total != int64(len(data)) {
+		t.Errorf("the download's size reads %d, want %d", total, len(data))
+	}
+	rel.page = "no checksum here %.0s"
+	if _, err := rel.serve(t).Install(context.Background(), build, "", "", quiet); err == nil || !strings.Contains(err.Error(), "no checksum") {
+		t.Fatalf("a file without a checksum: %v", err)
+	}
+}
+
 // A graphics build that finds no card is refused, so the caller can take the
 // processor build instead.
 func TestGraphicsBuildNeedsADevice(t *testing.T) {
@@ -230,6 +262,37 @@ func TestRealRelease(t *testing.T) {
 	t.Logf("installed %+v", got)
 	if active, ok := rt.Active(); !ok || !active.Usable() || active.Version == "" {
 		t.Fatalf("active = %+v", active)
+	}
+}
+
+// TestRealReleasePage holds the page against the interface it stands in for.
+func TestRealReleasePage(t *testing.T) {
+	if os.Getenv("NUSASHELL_LLAMA_REAL") == "" {
+		t.Skip("set NUSASHELL_LLAMA_REAL=1 to ask GitHub")
+	}
+	rt := New(t.TempDir())
+	page, err := rt.pageAssets(context.Background(), "b13865")
+	if err != nil || len(page) < 10 {
+		t.Fatalf("%d files, %v", len(page), err)
+	}
+	sums := map[string]string{}
+	for _, a := range page {
+		if a.SHA256 == "" {
+			t.Errorf("no checksum for %s", a.Name)
+		}
+		sums[a.Name] = a.SHA256
+	}
+	if a := rt.sized(context.Background(), page[0]); a.Size < 1<<20 {
+		t.Errorf("%s is %d bytes", a.Name, a.Size)
+	}
+	listed, err := rt.assets(context.Background(), "b13865")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range listed {
+		if sums[a.Name] != a.SHA256 {
+			t.Errorf("%s: %q on the page, %q listed", a.Name, sums[a.Name], a.SHA256)
+		}
 	}
 }
 

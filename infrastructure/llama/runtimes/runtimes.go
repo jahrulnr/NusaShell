@@ -169,6 +169,12 @@ func (r *Runtimes) assets(ctx context.Context, tag string) ([]dservice.LlamaAsse
 			case http.StatusNotFound:
 				return nil, apperror.NewCoded(404, "llama_version_gone", "llama.cpp "+tag+" is not published. Choose another version.", err)
 			case http.StatusForbidden, http.StatusTooManyRequests:
+				// The limit counts a whole network, so an owner behind a
+				// provider's shared address meets it without a request of
+				// their own. The release page knows the same and has none.
+				if out, err := r.pageAssets(ctx, tag); err == nil && len(out) > 0 {
+					return out, nil
+				}
 				return nil, apperror.NewCoded(429, "github_busy", "GitHub is limiting requests from this network. Try again in an hour.", err)
 			}
 		}
@@ -194,6 +200,59 @@ func (r *Runtimes) assets(ctx context.Context, tag string) ([]dservice.LlamaAsse
 		})
 	}
 	return out, nil
+}
+
+var (
+	pageFile = regexp.MustCompile(`href="[^"]*/releases/download/([^"/]+)/([^"/]+)"`)
+	pageSum  = regexp.MustCompile(`sha256:([0-9a-f]{64})`)
+)
+
+// pageAssets reads the same list from the release page. It names no exact
+// sizes; sized asks for those of the files that are taken. A file without a
+// checksum beside it is left without one, and Install refuses it.
+func (r *Runtimes) pageAssets(ctx context.Context, tag string) ([]dservice.LlamaAsset, error) {
+	raw, err := r.read(ctx, r.web+"/releases/expanded_assets/"+tag, 16<<20)
+	if err != nil {
+		return nil, err
+	}
+	page := string(raw)
+	at := pageFile.FindAllStringSubmatchIndex(page, -1)
+	var out []dservice.LlamaAsset
+	for i, m := range at {
+		end := len(page)
+		if i+1 < len(at) {
+			end = at[i+1][0]
+		}
+		name, err := url.PathUnescape(page[m[4]:m[5]])
+		if err != nil || page[m[2]:m[3]] != tag {
+			continue
+		}
+		a := dservice.LlamaAsset{Name: name, URL: r.web + "/releases/download/" + tag + "/" + url.PathEscape(name)}
+		if sum := pageSum.FindStringSubmatch(page[m[1]:end]); sum != nil {
+			a.SHA256 = sum[1]
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// sized fills in a size the list did not give. Without an answer it stays
+// unknown, and only the progress bar is the poorer.
+func (r *Runtimes) sized(ctx context.Context, a dservice.LlamaAsset) dservice.LlamaAsset {
+	if a.Size > 0 {
+		return a
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, a.URL, nil)
+	if err != nil {
+		return a
+	}
+	if resp, err := r.client.Do(req); err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK && resp.ContentLength > 0 {
+			a.Size = resp.ContentLength
+		}
+	}
+	return a
 }
 
 // --- What is installed ------------------------------------------------------
@@ -357,7 +416,9 @@ func (r *Runtimes) Install(ctx context.Context, build dservice.LlamaBuild, tag, 
 		return none, apperror.New(409, err.Error()+".", nil)
 	}
 	var total int64
-	for _, a := range assets {
+	for i, a := range assets {
+		a = r.sized(ctx, a)
+		assets[i] = a
 		if a.SHA256 == "" {
 			return none, apperror.New(502, "GitHub lists no checksum for "+a.Name+", so it was not installed.", nil)
 		}
