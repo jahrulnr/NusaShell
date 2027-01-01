@@ -136,6 +136,7 @@ lib/
   generate.js         one-shot model requests that outlive their component: commit messages, enhanced instructions
   tickets.js          a project's ticket index; links `#N` in prose
   telemetry.js        the Telemetry page's shared filters, loaders, and pure chart/metric rules
+  modelcolors.js      a chart colour for every model, computed from its name and kept in the browser
   leaderboard.js      the Leaderboard page's loaders and pure rules (basis labels, grouping, source state, refresh polling)
   diagram.js          Pele seam: preflight gate, SVG scrubber, locked options, SVG→PNG copy
   zoom.js             the preview overlay's zoom math: fit, 0.25–4 clamp, wheel anchor, pan

@@ -4,6 +4,7 @@
 // cards need. Rendering lives in components/telemetry.js and
 // components/charts.js; this module owns meaning, not markup.
 import { api, errorText } from './api.js';
+import { placeModels, placedColor } from './modelcolors.js';
 
 export const TABS = [
   { id: 'overview', label: 'Overview', icon: 'pulse' },
@@ -470,48 +471,33 @@ export function speed(call) {
   return tokens > 0 ? tokens / (call.modelMs / 1000) : null;
 }
 
-// ---------- series colours (by entity, stable within the session) ----------
+// ---------- series colours ----------
 
-const MAX_SLOTS = 8;
-// SERIES_COLORS spells every series colour var out in full: the
-// css-vars test scans for literal var() uses, so an interpolated name
-// would read as undefined.
+// SERIES_COLORS are for series that are always the same few: the token
+// breakdown and the storage parts. Spelled out in full: the css-vars test
+// scans for literal var() uses, so an interpolated name would read as
+// undefined.
 export const SERIES_COLORS = [
   'var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)',
   'var(--series-5)', 'var(--series-6)', 'var(--series-7)', 'var(--series-8)',
-  'var(--series-other)',
 ];
-export const seriesVar = (n) => SERIES_COLORS[(n - 1) % MAX_SLOTS];
-const colorByKey = new Map();
-let nextSlot = 0;
+export const seriesVar = (n) => SERIES_COLORS[(n - 1) % SERIES_COLORS.length];
 
-export const seriesColorFor = (key) => SERIES_COLORS[key % MAX_SLOTS];
-
-// seriesColors registers keys in the given order (callers pass the
-// range's models in total-token order) and answers each key's colour.
-// A key keeps its slot for the session even when a later filter drops
-// it from view, so survivors never repaint.
+// seriesColors gives models their colours (lib/modelcolors.js). Callers pass
+// the range's models in total-token order, so the biggest choose first.
 export function seriesColors(keys) {
-  const out = {};
-  for (const key of keys) {
-    if (!colorByKey.has(key)) {
-      colorByKey.set(key, seriesColorFor(nextSlot));
-      nextSlot++;
-    }
-    out[key] = colorByKey.get(key);
-  }
-  return out;
+  placeModels(keys, modelName);
+  return Object.fromEntries(keys.map((key) => [key, placedColor(key)]));
 }
 
-export function seriesColor(key) {
-  if (key === '__other') return 'var(--series-other)';
-  return seriesColors([key])[key];
-}
+export const seriesColor = (key) => (key === '__other' ? 'var(--series-other)' : seriesColors([key])[key]);
 
-// resetSeriesColors is for tests; the page never resets mid-session.
-export function resetSeriesColors() {
-  colorByKey.clear();
-  nextSlot = 0;
+// modelName is the name in a modelKey. The colour comes from it alone, so a
+// model starts from the same one whichever provider runs it; two providers in
+// one report are two series, and the second gets a colour of its own.
+function modelName(key) {
+  const [, runtimeId, model] = JSON.parse(key);
+  return model || runtimeId || '';
 }
 
 // modelKey is one usage group's chart/table identity — the same
@@ -592,14 +578,11 @@ const metricOf = (row, metric) => totalsMetric(row, metric);
 
 // foldSeries builds the stacked-chart series for one metric: the top
 // `top` model keys by that metric (summed over the window) plus an
-// Other series folding the rest. Colours register in usage.models
-// (total-tokens) order first, so a model keeps its colour across
-// charts and ranges within the session.
+// Other series folding the rest. Colours are given in usage.models
+// (total-tokens) order first, so every chart finds them placed.
 export function foldSeries(usage, metric, top = 6) {
   const buckets = usage?.buckets || [];
   const models = usage?.models || [];
-  // Register colours in total-tokens order; survivors keep their slots.
-  seriesColors(models.map(modelKey));
 
   const sums = new Map();
   const perKey = new Map(); // key → Map(bucket → value)
@@ -626,12 +609,12 @@ export function foldSeries(usage, metric, top = 6) {
     if (!sums.has(key)) sums.set(key, metricOf(m, metric));
   }
   // A model with no signal for this metric (e.g. unpriced on the cost
-  // chart) drops out entirely — colours stay registered by entity above,
-  // so survivors keep their slots.
+  // chart) drops out entirely.
   for (const [k, v] of sums) if (v === 0) sums.delete(k);
   const ranked = [...sums.entries()].sort((a, b) => b[1] - a[1]);
   const shown = ranked.slice(0, top).map(([k]) => k);
   const folded = ranked.slice(top).map(([k]) => k);
+  const colors = seriesColors([...new Set([...models.map(modelKey), ...shown])]);
 
   const rowByKey = new Map();
   for (const row of [...models, ...(usage?.series || [])]) {
@@ -665,7 +648,7 @@ export function foldSeries(usage, metric, top = 6) {
   const series = shown.map((key) => ({
     key,
     label: labelOf(key),
-    color: seriesColor(key),
+    color: colors[key],
     values: buckets.map((b) => perKey.get(key)?.get(bucketKey(b)) || 0),
   }));
   // Other shows the client's folded models plus whatever the server
