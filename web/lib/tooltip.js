@@ -11,14 +11,17 @@ import { topLayerHost } from './toplayer.js';
 
 const DELAY = 450;   // rest before a label appears
 const DWELL = 6000;  // and it leaves on its own; nothing sits over content
+const CHECK = 200;   // how often a shown bubble makes sure its element is still there
 let bubble;
 let timer;
 let dwell;
+let check;
 let current;
 
 function hide() {
   clearTimeout(timer);
   clearTimeout(dwell);
+  clearInterval(check);
   timer = 0;
   dwell = 0;
   current = null;
@@ -39,8 +42,19 @@ function area(r) {
   return box;
 }
 
+// anchorOf is where an element is on screen, or null when it is not there any
+// more. A live turn draws its rows again while the pointer rests on one, and a
+// removed element answers an all-zero rectangle: the window's top left corner.
+function anchorOf(el) {
+  if (!el.isConnected) return null;
+  const r = el.getBoundingClientRect();
+  return r.width || r.height ? r : null;
+}
+
 function show(el, text) {
   hide();
+  const r = anchorOf(el);
+  if (!r) return;
   current = el;
   bubble = document.createElement('div');
   bubble.setAttribute('role', 'tooltip');
@@ -50,7 +64,6 @@ function show(el, text) {
   bubble.style.top = '0';
   bubble.textContent = text;
   topLayerHost(el).appendChild(bubble);
-  const r = el.getBoundingClientRect();
   const box = area(r);
   bubble.style.maxWidth = `min(18rem, ${box.right - box.left}px)`;
   const b = bubble.getBoundingClientRect();
@@ -61,6 +74,11 @@ function show(el, text) {
     : above >= box.top ? above
     : Math.max(box.top, Math.min(below, box.bottom - b.height))) + 'px';
   dwell = setTimeout(hide, DWELL);
+  // No event says that the element left or moved under the bubble.
+  check = setInterval(() => {
+    const now = anchorOf(el);
+    if (!now || Math.abs(now.left - r.left) > 2 || Math.abs(now.top - r.top) > 2) hide();
+  }, CHECK);
 }
 
 // tipAt shows the same bubble anchored to a viewport point, for hover

@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -134,6 +135,10 @@ type Annotate struct {
 	// Runtime rebinds the room without running a turn — what the model
 	// picker does.
 	Runtime *RuntimeBinding
+	// BindingOf names a room whose whole binding this one takes, as a
+	// compare-and-set: a room that has a binding, or a pick waiting for its
+	// next turn, is refused with 409.
+	BindingOf string
 	// Effort and Upstream are the picker's reasoning effort and aggregator
 	// pin for the room; "default" and "" return them to the model's and the
 	// provider's own.
@@ -312,6 +317,22 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 		if j.Runtime != nil {
 			if err := BindRuntime(ctx, d, conv, *j.Runtime); err != nil {
 				return err
+			}
+		}
+		if j.BindingOf != "" {
+			if waiting, ok, err := d.Convs.PendingSelection(ctx, conv.ID()); err != nil {
+				return err
+			} else if ok && (waiting.Binding != nil || waiting.Fusion != nil) {
+				return apperror.New(409, aggregate.ErrRoomBound.Error(), aggregate.ErrRoomBound)
+			}
+			src, err := d.Convs.Load(ctx, j.BindingOf)
+			if err != nil {
+				return err
+			}
+			if err := conv.AdoptBinding(*src); errors.Is(err, aggregate.ErrRoomBound) {
+				return apperror.New(409, err.Error(), err)
+			} else if err != nil {
+				return RoomMoveError(err, "invalid binding")
 			}
 		}
 		// Options after the rebind: binding another agent clears the old

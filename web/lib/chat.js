@@ -14,6 +14,7 @@ import { parseCommand, isNativeCommand, catalogRow, loadCommands } from './comma
 import { loadView, startViews } from './views.js';
 import { onResourceChange, resourceChanged, revalidateResources } from './freshness.js';
 import { onWindowWake } from './desktopshell.js';
+import { needsSetup } from './setup.js';
 import { TAB_IDS } from './telemetry.js';
 import { TAB_IDS as LB_TAB_IDS, DEFAULT_TAB as LB_DEFAULT_TAB } from './leaderboard.js';
 import { classifyStudioReferences, intakeFor, mediaKindOf, studioKind, studioMediumRefusal, studioReferenceNoticeLines } from './studio-intake.js';
@@ -709,6 +710,26 @@ async function resolveBossHash() {
   applyRoute();
 }
 
+// openFirst picks the screen when NusaShell opens with no address of its own:
+// NusaBoss. A new install keeps the New thread screen, where the setup wizard
+// is, and so does one whose NusaBoss is off or does not answer. '#/' is an
+// address: the New thread button, the tray, and a reload there all name it.
+const FIRST_WAIT_MS = 5000;
+async function openFirst(reads) {
+  state.route = { view: 'opening' };
+  emit();
+  let timer;
+  await Promise.race([Promise.all(reads), new Promise((done) => { timer = setTimeout(done, FIRST_WAIT_MS); })]);
+  clearTimeout(timer);
+  // Somebody opened something while the reads ran: that wins.
+  if (location.hash) return;
+  const boss = state.boss;
+  if (boss && boss.enabled !== false && boss.conversationId && !needsSetup(state)) {
+    history.replaceState(null, '', '#/c/' + encodeURIComponent(boss.conversationId));
+  }
+  applyRoute();
+}
+
 // ---------- boot ----------
 
 // recovery decides what a room needs to catch up with the server; the ports
@@ -744,13 +765,13 @@ export function start() {
     onOpen: reattach,
   });
   loadConversations();
-  loadBoss();
+  const bossRead = loadBoss();
   // NusaBoss's heartbeat and incidents change on the server's clock, not on a
   // frame; a slow read keeps the sidebar and its room strip honest.
   setInterval(() => { if (!document.hidden) loadBoss(); }, 60_000);
-  loadProviders();
+  const providersRead = loadProviders();
   loadThreadDefault();
-  loadAgents();
+  const agentsRead = loadAgents();
   loadPersonas();
   loadFusions();
   loadSSHTargets();
@@ -764,7 +785,8 @@ export function start() {
   setInterval(checkUpdate, 60 * 60_000);
   startViews();
   loadView(freshRoom());
-  applyRoute();
+  if (!location.hash && (location.pathname || '/') === '/') void openFirst([bossRead, providersRead, agentsRead]);
+  else applyRoute();
 }
 
 // loadBoss reads NusaBoss's status. A failed read keeps the last good one
@@ -807,6 +829,10 @@ export async function bossHeartbeat() {
 export function isBossRoom(x) {
   return !!x && (x.resident === true || (!!state.boss?.conversationId && x.id === state.boss.conversationId));
 }
+
+// showsHeartbeat says whether a pick in this room can change what NusaBoss's
+// heartbeat runs on: its own room, or NusaBoss's while the heartbeat has none.
+const showsHeartbeat = (r) => isBossRoom({ id: r.id, ...(r.info || {}) }) || !!r.info?.watchOf;
 
 export async function loadConversations(more = false) {
   const c = state.convs;
@@ -1371,6 +1397,7 @@ export async function setFusion(r, id) {
   try {
     applyRoomInfo(await api.annotate(r.id, { fusionId: id }));
     clear();
+    if (showsHeartbeat(r)) loadBoss();
     if (isBusy(r)) toast(`${f.name} from the next turn.`);
     if (!isBusy(r)) fetchContext(r, { force: true });
     loadCommands(r, { force: true });
@@ -2073,7 +2100,9 @@ function resolveSelection(r) {
     : t?.agent ? { runtime: 'agent', agentId: t.agent, modelId: t.model }
     : t?.provider && t?.model ? { runtime: 'harness', providerId: t.provider, modelId: t.model, effort: t.effort || 'default' } : null;
   const picked = knownKind(r.sel) ? r.sel : null;
-  let base = picked || stored || fallback || (knownKind(p) ? p : {});
+  // The heartbeat's room takes its model from NusaBoss, never from what this
+  // browser picked last: showing that would name a model no check runs on.
+  let base = picked || stored || fallback || (knownKind(p) && !info?.watchOf ? p : {});
   // A fresh draft's pick — its own sel or the browser's last model — can
   // name a provider or model the catalog no longer holds, and it outranks
   // the configured New threads default. Once the catalog has answered, a
@@ -2843,6 +2872,7 @@ async function persistSelection(r, s, bindModel = true) {
       : { ...(bindModel ? { providerId: s.providerId, modelId: s.modelId } : {}), effort: s.effort, upstream: s.upstream };
   try {
     applyRoomInfo(await api.annotate(r.id, body));
+    if (showsHeartbeat(r)) loadBoss();
     // The room carries the choice now, so the local override is spent:
     // dropping it lets the picker render the room's real binding, and a
     // change made from a chat shows up here instead of being masked.

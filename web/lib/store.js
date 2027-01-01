@@ -4,14 +4,20 @@
 // render.
 import { useLayoutEffect, useReducer, useRef } from '/vendor/preact/htm-preact.mjs';
 
+// THREADS_HEAD is how many loose threads the sidebar shows before Load more.
+export const THREADS_HEAD = 8;
+
 export const state = {
   conn: 'connecting',          // connecting | open | closed
-  route: { view: 'home' },     // { view: 'home' | 'chat' | 'settings' | 'missing', id?, section?, path? }
+  route: { view: 'home' },     // { view: 'opening' | 'home' | 'chat' | 'settings' | 'missing', id?, section?, path? }
   // The mobile drawer. Writes go through setDrawerOpen, so toasts are held while it is open.
   get sidebarOpen() { return drawerOpen; },
   set sidebarOpen(open) { setDrawerOpen(open); },
   returnTo: '#/',              // where Settings' back link goes
   convs: { items: [], total: 0, hasMore: false, status: 'loading', error: null, more: false },
+  // threadsShown is how many loose threads the sidebar's Threads section draws:
+  // its head, until Load more. It is kept here so a visit to Settings keeps it.
+  threadsShown: THREADS_HEAD,
   // threadSearch is the sidebar's server-side title search — its own slice,
   // never merged into convs' loaded pages. q is the query the rows answer.
   threadSearch: { q: '', status: 'idle', rows: [], total: 0, hasMore: false, more: false, error: null },

@@ -7,7 +7,7 @@ import { keySignInCallbackPath, finishKeySignIn } from './lib/keysignin.js';
 import { LoginView } from './components/login.js';
 import { Spinner, ErrorBlock, PageBoundary } from './components/ui.js';
 import { Sidebar } from './components/sidebar.js';
-import { ChatView, HomeView, MissingView } from './components/chat.js';
+import { ChatView, HomeView, MissingView, OpeningView } from './components/chat.js';
 import { SettingsView, SettingsNav } from './components/settings.js';
 import { TelemetryView } from './components/telemetry.js';
 import { LeaderboardView } from './components/leaderboard.js';
@@ -53,6 +53,7 @@ function App() {
     : s.route.view === 'leaderboard' ? html`<${LeaderboardView} />`
     : s.route.view === 'settings' ? html`<${SettingsView} />`
       : s.route.view === 'missing' ? html`<${MissingView} path=${s.route.path} />`
+      : s.route.view === 'opening' ? html`<${OpeningView} />`
         : html`<${HomeView} />`;
   const close = () => { state.sidebarOpen = false; emit(); };
   // Settings takes over the sidebar: its pages instead of the threads. The rail is a

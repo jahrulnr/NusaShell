@@ -148,7 +148,9 @@ why nothing ran.
 
 ## Open questions
 
-- Should the watch room use the NusaBoss model, or its own? The first version
-  uses the NusaBoss binding. A cheaper model per room can come later.
+- ~~Should the watch room use the NusaBoss model, or its own?~~ Its own. It
+  takes over the whole NusaBoss binding once, while it has none, so a pick for
+  NusaBoss is enough for heartbeats to run. After that the two are
+  independent, and the owner can give the heartbeat a cheaper model.
 - Tail budget: start at the last 6 exchanges or 8k characters, whichever is
   smaller, then tune.

@@ -77,7 +77,7 @@ test('Automations renders below Channels before Projects and suppresses its rows
   const host = mount();
   try {
     const order = textOrder(host);
-    for (const [a, b] of [['Channels', 'Automations'], ['Automations', 'Projects'], ['Projects', 'Threads']]) {
+    for (const [a, b] of [['Threads', 'Channels'], ['Channels', 'Automations'], ['Automations', 'Projects']]) {
       assert.ok(order.indexOf(a) >= 0 && order.indexOf(a) < order.indexOf(b), `${a} does not precede ${b}: ${order}`);
     }
     const header = host.querySelector('[aria-controls="automation-rooms"]');
@@ -86,8 +86,7 @@ test('Automations renders below Channels before Projects and suppresses its rows
     await sleep(20);
     assert.equal(state.prefs.automationRoomsOpen, true, 'opening is remembered');
     assert.deepEqual(rowsIn(automationList(host)), ['c_auto']);
-    const threadsHeading = host.querySelectorAll('h2').find((h) => h.textContent === 'Threads');
-    const looseRows = rowsIn(threadsHeading.parentNode.parentNode);
+    const looseRows = rowsIn(host.querySelector('[id="loose-threads"]'));
     assert.deepEqual(looseRows, ['c_plain'], 'the automation row is not repeated in loose Threads');
     assert.equal(rowsIn(host).filter((id) => id === 'c_auto').length, 1, 'the automation row is mounted once');
   } finally { unmount(host); }
@@ -337,25 +336,25 @@ test('Channels and Automations sit one pixel apart like project rows, collapsed 
     const automationsBox = host.querySelector('[aria-controls="automation-rooms"]').parentNode;
     const wrap = channelsBox.parentNode;
     assert.ok(wrap.className.includes('gap-px'), `the sections lost their 1px stack: ${wrap.className}`);
-    assert.ok(channelsBox.className.includes('pt-4') && !channelsBox.className.includes('pb-'), `channels wrapper: ${channelsBox.className}`);
-    assert.ok(automationsBox.className.includes('pb-1') && !automationsBox.className.includes('pt-4'), `automations wrapper: ${automationsBox.className}`);
+    assert.ok(!channelsBox.className.includes('pt-') && !channelsBox.className.includes('pb-'), `channels wrapper: ${channelsBox.className}`);
+    assert.ok(automationsBox.className.includes('pb-1') && !automationsBox.className.includes('pt-'), `automations wrapper: ${automationsBox.className}`);
     for (const sel of ['[aria-controls="channel-rooms"]', '[aria-controls="automation-rooms"]']) {
       assert.ok(host.querySelector(sel).className.includes('h-8'), `${sel} lost its row height`);
     }
     // Collapsed: the two h-8 rows are the wrappers' only content, 1px apart.
     const sections = () => [...wrap.childNodes].filter((n) => n.nodeType === 1);
-    assert.deepEqual(sections().slice(0, 2), [channelsBox, automationsBox], 'the sections are not adjacent in the gap stack');
+    assert.deepEqual(sections().slice(1, 3), [channelsBox, automationsBox], 'the sections are not adjacent in the gap stack');
     // Expanded: the gap is still between the wrappers — after the opened list.
     host.querySelector('[aria-controls="channel-rooms"]').click();
     await sleep(20);
     assert.ok(host.querySelector('#channel-rooms'), 'Channels did not expand');
-    assert.deepEqual(sections().slice(0, 2), [channelsBox, automationsBox], 'expanding Channels moved the sections');
+    assert.deepEqual(sections().slice(1, 3), [channelsBox, automationsBox], 'expanding Channels moved the sections');
     assert.ok(wrap.contains(channelsBox) && wrap.contains(automationsBox), 'the gap stack broke on expand');
     assert.equal(state.prefs.channelsOpen, true, 'opening Channels was not remembered');
   } finally { unmount(host); }
 });
 
-test('Automations alone keeps its 1rem top space and Channels alone keeps the Projects gap', async () => {
+test('the stack keeps its top space under Threads, and Channels alone keeps the Projects gap', async () => {
   const auto = room('c_auto', 'Automation daily', { automationRoom: true });
   state.channelRooms = { status: 'ready', items: [], error: null, total: 0 };
   state.convs = { items: [auto], total: 1, hasMore: false, status: 'ready', error: null, more: false };
@@ -364,7 +363,7 @@ test('Automations alone keeps its 1rem top space and Channels alone keeps the Pr
   try {
     assert.equal(host.querySelector('[aria-controls="channel-rooms"]'), null, 'Channels rendered with nothing to show');
     const automationsBox = host.querySelector('[aria-controls="automation-rooms"]').parentNode;
-    assert.ok(automationsBox.className.includes('pt-4') && automationsBox.className.includes('pb-1'), `automations-only wrapper: ${automationsBox.className}`);
+    assert.ok(automationsBox.parentNode.className.includes('pt-4') && automationsBox.className.includes('pb-1'), `automations-only wrapper: ${automationsBox.className}`);
     assert.ok(automationsBox.parentNode.className.includes('gap-px'), 'the lone section lost its stack');
   } finally { unmount(host); }
 
@@ -376,7 +375,7 @@ test('Automations alone keeps its 1rem top space and Channels alone keeps the Pr
   try {
     assert.equal(host.querySelector('[aria-controls="automation-rooms"]'), null, 'Automations rendered with nothing to show');
     const channelsBox = host.querySelector('[aria-controls="channel-rooms"]').parentNode;
-    assert.ok(channelsBox.className.includes('pt-4'), `channels-only wrapper: ${channelsBox.className}`);
+    assert.ok(channelsBox.parentNode.className.includes('pt-4'), `channels-only wrapper: ${channelsBox.className}`);
     const projectsHead = [...host.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === 'Projects');
     assert.ok(projectsHead?.className.includes('pt-5'), `the Projects heading lost its top gap: ${projectsHead?.className}`);
   } finally { unmount(host); }
