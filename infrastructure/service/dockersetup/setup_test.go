@@ -160,6 +160,20 @@ func TestTermsComeFirst(t *testing.T) {
 	}
 }
 
+// What the page says on the computer this runs on, whichever it is: a state,
+// and a way on from it.
+func TestThisComputer(t *testing.T) {
+	st := docker.New().Status(t.Context(), "")
+	offer, guide := Setup{}.Offer(t.Context(), st), Setup{}.Guide(t.Context())
+	t.Logf("state %s (%s) %s %s\noffer %+v\nguide for %s", st.State, st.Message, st.Product, st.Version, offer, guide.System)
+	if guide.System == "" || len(guide.Sections) == 0 {
+		t.Errorf("guide = %+v", guide)
+	}
+	if st.State != dservice.DockerReady && (offer.Title == "" || offer.Text == "" || (!offer.CanRun && len(offer.Commands) == 0 && len(guide.Sections) == 0)) {
+		t.Errorf("offer = %+v", offer)
+	}
+}
+
 // This changes the computer it runs on, so it runs on one that is thrown
 // away: NUSASHELL_DOCKER_SETUP_TEST=install.
 func TestLiveInstall(t *testing.T) {
