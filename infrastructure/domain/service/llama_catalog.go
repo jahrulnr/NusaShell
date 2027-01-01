@@ -71,12 +71,12 @@ var LlamaPicks = []LlamaPick{
 	},
 	{
 		Kind: LlamaTTS, Repo: "ggml-org/Kokoro-82M-GGUF", Page: "hexgrad/Kokoro-82M", Quant: "F32",
-		Label: "Kokoro 82M", SizeBytes: 330 * 1000 * 1000, Licence: "Apache 2.0", Languages: "English",
+		Label: "Kokoro 82M", SizeBytes: 270230752, Licence: "Apache 2.0", Languages: "English",
 		Limit: "Speaks English only here. For Indonesian, use an offline voice in Settings → Models → Audio.",
 	},
 	{
 		Kind: LlamaLLM, Repo: "ggml-org/gemma-4-26B-A4B-it-GGUF", Page: "google/gemma-4-26B-A4B-it", Quant: "Q4_0",
-		Label: "Gemma 4 26B", SizeBytes: 14600 * 1000 * 1000, ActiveBytes: 3 * gib, Licence: "Apache 2.0", Languages: "35+ languages",
+		Label: "Gemma 4 26B", SizeBytes: 15424554144, ActiveBytes: 3 * gib, Licence: "Apache 2.0", Languages: "35+ languages",
 	},
 	{
 		Kind: LlamaLLM, Repo: "unsloth/Qwen3.5-9B-GGUF", Page: "Qwen/Qwen3.5-9B", Quant: "Q4_K_M",
