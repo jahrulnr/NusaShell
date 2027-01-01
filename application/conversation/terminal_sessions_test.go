@@ -61,19 +61,19 @@ func (s *fakeTermShell) lastSize() [2]int {
 }
 
 // emit writes output the pump must relay; finish ends the shell with
-// waitErr; Close is the kill path.
+// waitErr; Close is the kill path. The first end stands: Wait may already be
+// reading it.
 func (s *fakeTermShell) emit(p []byte) { _, _ = s.pw.Write(p) }
 func (s *fakeTermShell) finish(err error) {
-	s.waitErr = err
-	s.doneOnce.Do(func() { close(s.done) })
+	s.doneOnce.Do(func() {
+		s.waitErr = err
+		close(s.done)
+	})
 	_ = s.pw.Close()
 }
 func (s *fakeTermShell) Close() error {
 	s.closed.Add(1)
-	if s.waitErr == nil {
-		s.waitErr = errors.New("signal: killed")
-	}
-	s.finish(s.waitErr)
+	s.finish(errors.New("signal: killed"))
 	return nil
 }
 
