@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -78,4 +79,17 @@ func adapters() []dservice.LlamaGPU {
 		k.Close()
 	}
 	return out
+}
+
+func vendorOf(name string) string {
+	n := strings.ToLower(name)
+	switch {
+	case strings.Contains(n, "nvidia"), strings.Contains(n, "geforce"), strings.Contains(n, "quadro"), strings.Contains(n, "rtx"):
+		return "nvidia"
+	case strings.Contains(n, "amd"), strings.Contains(n, "radeon"):
+		return "amd"
+	case strings.Contains(n, "intel"):
+		return "intel"
+	}
+	return ""
 }

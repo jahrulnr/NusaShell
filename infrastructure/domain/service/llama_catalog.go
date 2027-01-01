@@ -33,8 +33,6 @@ type LlamaPick struct {
 	Speaks string
 }
 
-const mib = int64(1) << 20
-
 // LlamaPicks is the suggested list. It states facts and judges no model:
 // what one can do is for its own page on Hugging Face to say. Within a kind
 // the order decides between models that fit equally well: the lightest first

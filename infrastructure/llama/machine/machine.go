@@ -130,16 +130,3 @@ var trademark = regexp.MustCompile(`\((?:R|TM|C|r|tm|c)\)|®|™`)
 func cleanName(s string) string {
 	return strings.Join(strings.Fields(trademark.ReplaceAllString(s, " ")), " ")
 }
-
-func vendorOf(name string) string {
-	n := strings.ToLower(name)
-	switch {
-	case strings.Contains(n, "nvidia"), strings.Contains(n, "geforce"), strings.Contains(n, "quadro"), strings.Contains(n, "rtx"):
-		return "nvidia"
-	case strings.Contains(n, "amd"), strings.Contains(n, "radeon"):
-		return "amd"
-	case strings.Contains(n, "intel"):
-		return "intel"
-	}
-	return ""
-}
