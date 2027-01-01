@@ -1383,8 +1383,8 @@ export function RunsOnField({ room, inProject = false }) {
       <span class="flex-1 min-w-0 truncate">${fresh.building ? `Building ${fresh.name} first${fresh.step ? `: ${fresh.step}` : ''}…` : 'Making a container…'}</span></div>`}
     ${fresh.error && html`<div role="alert" class="text-xs text-bad px-0.5 break-words">${fresh.error} <a class="text-accent hover:underline" href="#/settings/docker">Docker machines</a></div>`}
     ${agentBound && html`<div class="text-2xs text-faint px-0.5">${fusionAgent
-      ? 'This fusion uses an agent, and agents run on this computer only. Pick another model to work elsewhere.'
-      : 'Agents run on this computer only. Pick a provider model to work elsewhere.'}</div>`}
+      ? 'This fusion uses an agent, and agents run on this computer only. Pick another model to use a machine.'
+      : 'Agents run on this computer only. Pick a provider model to use a machine.'}</div>`}
     ${removed && html`<div class="text-2xs text-faint px-0.5">The machine this thread works on was removed.</div>`}
     ${deleted && html`<div class="text-2xs text-faint px-0.5">The container this thread works in was deleted.</div>`}
   </div>`;

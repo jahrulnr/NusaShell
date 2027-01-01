@@ -10,7 +10,6 @@ import (
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -50,9 +49,6 @@ type importPlan struct {
 	// WorkspaceAdjusted reports the exported workspace path was not
 	// carried: the room keeps this install's workspace selection.
 	WorkspaceAdjusted bool
-	// EnvironmentFallback reports the exported environment had no driver
-	// on this install and the room lands on the aggregate default.
-	EnvironmentFallback bool
 	// StudioOptionsReset reports the studio binding moved to the
 	// configured same-kind default, so generation options belong to the
 	// new model — the binding-change reset seedStudioOptions applies.
@@ -184,7 +180,7 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 	plan.Document.Label = rn.Label
 	plan.Document.Title = rn.Title
 
-	app.planImportEnvironment(deps, &plan)
+	planImportEnvironment(&plan)
 	if err := app.planImportProject(ctx, deps, &plan); err != nil {
 		return importPlan{}, err
 	}
@@ -197,18 +193,16 @@ func (app *ConversationApp) planImportDeps(ctx context.Context, deps appjob.Deps
 // planImportEnvironment decides the room's execution binding without
 // ever resolving the source install's paths. An existing room keeps the
 // workspace, environment, and target this install already selected for
-// it whenever it holds a workspace or an SSH binding — a targetless SSH
-// room is still this install's unbound record, not the export's to
-// overwrite. Every other outcome leaves the workspace empty so the
+// it whenever it holds a workspace or names a machine or container — one
+// that names none is still this install's unbound record, not the export's
+// to overwrite. Every other outcome leaves the workspace empty so the
 // matched project or the environment driver's own default applies — an
 // exported absolute path is never persisted as a capability. An exported
 // SSH or container binding survives verbatim, target included or empty: the
 // room keeps it and refuses execution until a target that exists here is
-// bound, rather than run on this computer instead. Any other non-default environment survives only when
-// this install registers its driver; an unavailable one falls back to
-// the aggregate default, reported through EnvironmentFallback. Only the
-// driver registry is consulted — no driver is ever initiated.
-func (app *ConversationApp) planImportEnvironment(deps appjob.Deps, plan *importPlan) {
+// bound, rather than run on this computer instead. No driver is ever
+// initiated.
+func planImportEnvironment(plan *importPlan) {
 	doc := &plan.Document
 	srcWorkspace := doc.Workspace
 	if existing := plan.Existing; existing != nil && (existing.Workspace != "" || existing.Environment.HasTarget()) {
@@ -217,14 +211,6 @@ func (app *ConversationApp) planImportEnvironment(deps appjob.Deps, plan *import
 		doc.EnvironmentTargetID = existing.EnvironmentTargetID
 	} else {
 		doc.Workspace = ""
-		if !doc.Environment.HasTarget() && doc.Environment != aggregate.DefaultEnvironment {
-			driver, ok := deps.Environments[doc.Environment]
-			if !ok || driver == nil {
-				doc.Environment = aggregate.DefaultEnvironment
-				doc.EnvironmentTargetID = ""
-				plan.EnvironmentFallback = true
-			}
-		}
 	}
 	if srcWorkspace != "" && srcWorkspace != doc.Workspace {
 		plan.WorkspaceAdjusted = true

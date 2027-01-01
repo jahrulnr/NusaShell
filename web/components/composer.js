@@ -20,6 +20,7 @@ import { ThreadSettingsChip, ContextBar } from './threadsettings.js';
 import { useReferenceChoices, ReferenceMenu, stepSlashTab } from './references.js';
 import { StudioReferences } from './studio-references.js';
 import { placeParams } from '../lib/place.js';
+import { containerOf } from '../lib/docker.js';
 import { referenceTrigger, reconcileReferences, editReferences, withoutReference, liveReferences, referenceLabel, referenceURL, insertReference } from '../lib/references.js';
 import { keepView } from '../lib/views.js';
 import { intakeFileBatch, intakeFor, referenceEvidence, studioReferenceAvailable } from '../lib/studio-intake.js';

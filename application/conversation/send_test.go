@@ -1215,12 +1215,13 @@ func TestSendSelectsEnvironmentPerConversationAndResume(t *testing.T) {
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: environmentService{label: "local"}},
 			Tools:    map[string]dservice.Tool{"echo": environmentTool{label: "local"}},
 		},
-		enum.EnvironmentDocker: appjob.EnvironmentBundle{
+	}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}), WithDockerEnvironments(func(context.Context, string) (appjob.EnvironmentDriver, error) {
+		return appjob.EnvironmentBundle{
 			WorkspaceStore: virtualWorkspace{},
 			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: environmentService{label: "docker"}},
 			Tools:          map[string]dservice.Tool{"echo": environmentTool{label: "docker"}, toolsummary.ToolName: mustSummaryTool(t)},
-		},
-	}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
+		}, nil
+	}))
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 
 	for _, tc := range []struct {

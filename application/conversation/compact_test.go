@@ -111,14 +111,16 @@ func TestManualCompactKeepsEnvironmentAndWorkspace(t *testing.T) {
 	local := &compactSvc{}
 	app, convs := compactApp(t, local, 0)
 	remote := &environmentCompactSvc{}
-	app.deps.Environments[enum.EnvironmentDocker] = appjob.EnvironmentBundle{
-		Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: remote},
-		WorkspaceStore: virtualWorkspace{},
+	app.deps.Docker = func(context.Context, string) (appjob.EnvironmentDriver, error) {
+		return appjob.EnvironmentBundle{
+			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: remote},
+			WorkspaceStore: virtualWorkspace{},
+		}, nil
 	}
 	for _, content := range []string{"first", "second"} {
 		opts := appjob.SendOptions{}
 		if content == "first" {
-			opts.Environment = enum.EnvironmentDocker
+			opts.Environment, opts.EnvironmentTargetID = enum.EnvironmentDocker, "dkr_1"
 			opts.Workspace = "/remote/project"
 		}
 		if _, err := app.Send(t.Context(), "remote-room", "gw1", "m1", content, nil, opts, nil); err != nil {
