@@ -109,13 +109,20 @@ func (d Deps) appendBindingFallbackNotice(ctx context.Context, convID string, co
 	missing := notice.From.ProviderID + "/" + notice.From.ModelID
 	running := notice.To.ProviderID + "/" + notice.To.ModelID
 	content := fmt.Sprintf("This turn ran on %s from your %s setting. %s is no longer available; this room still points at it.", running, notice.Role, missing)
+	_, err := d.appendFallbackLine(ctx, convID, conv, content, notice)
+	return err
+}
+
+// appendFallbackLine stores the system line of a turn that does not run on
+// the runtime it would have, with the record behind it.
+func (d Deps) appendFallbackLine(ctx context.Context, convID string, conv *aggregate.Conversation, content string, notice valueobject.BindingFallbackNotice) (entity.Message, error) {
 	msg, err := entity.NewMessage(enum.RoleUser, content)
 	if err != nil {
-		return err
+		return entity.Message{}, err
 	}
 	msg.SetUserType(enum.LLMUserTypeSystem)
 	msg.SetBindingFallback(notice)
 	conv.Append(msg)
 	_, err = d.Convs.AppendMessage(ctx, convID, msg)
-	return err
+	return msg, err
 }

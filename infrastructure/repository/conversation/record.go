@@ -27,6 +27,9 @@ type metaRecord struct {
 	Upstream   string `json:"upstream,omitempty"`
 	PersonaID  string `json:"personaId,omitempty"`
 	FusionID   string `json:"fusionId,omitempty"`
+	// ComboID is the model combo the room runs on; the binding beside it is
+	// the member that served last.
+	ComboID    string `json:"comboId,omitempty"`
 	SidekickOf string `json:"sidekickOf,omitempty"`
 	CriticOf   string `json:"criticOf,omitempty"`
 	// SideDetachedAt is optional additive state: absent means the room
@@ -50,19 +53,24 @@ type metaRecord struct {
 	// EnvironmentTargetID is the bound execution target's id — an SSH
 	// target's. Absent on records written before targets existed and on
 	// every non-SSH room.
-	EnvironmentTargetID string                                  `json:"environmentTargetId,omitempty"`
-	AgentID             string                                  `json:"agentId,omitempty"`
-	Studio              string                                  `json:"studio,omitempty"`
-	StudioOptions       *mediaOptionsRecord                     `json:"studioOptions,omitempty"`
-	StudioParams        *studioParamsRecord                     `json:"studioParams,omitempty"`
-	ProjectID           string                                  `json:"projectId,omitempty"`
-	AutomationID        string                                  `json:"automationId,omitempty"`
-	Pinned              bool                                    `json:"pinned,omitempty"`
-	Resident            bool                                    `json:"resident,omitempty"`
-	MemoryOff           bool                                    `json:"memoryOff,omitempty"`
-	Label               string                                  `json:"label,omitempty"`
-	Routing             *routingRecord                          `json:"routing,omitempty"`
-	AgentSession        string                                  `json:"agentSession,omitempty"`
+	EnvironmentTargetID string              `json:"environmentTargetId,omitempty"`
+	AgentID             string              `json:"agentId,omitempty"`
+	Studio              string              `json:"studio,omitempty"`
+	StudioOptions       *mediaOptionsRecord `json:"studioOptions,omitempty"`
+	StudioParams        *studioParamsRecord `json:"studioParams,omitempty"`
+	ProjectID           string              `json:"projectId,omitempty"`
+	AutomationID        string              `json:"automationId,omitempty"`
+	Pinned              bool                `json:"pinned,omitempty"`
+	Resident            bool                `json:"resident,omitempty"`
+	MemoryOff           bool                `json:"memoryOff,omitempty"`
+	Label               string              `json:"label,omitempty"`
+	Routing             *routingRecord      `json:"routing,omitempty"`
+	AgentSession        string              `json:"agentSession,omitempty"`
+	// AgentReadThrough is the last message the bound agent's session saw,
+	// absent when it saw them all; ParkedSessions are the sessions of the
+	// combo's other agents, by agent id.
+	AgentReadThrough    string                                  `json:"agentReadThrough,omitempty"`
+	ParkedSessions      map[string]valueobject.AgentSession     `json:"parkedAgentSessions,omitempty"`
 	AgentOptions        valueobject.ConfigSelections            `json:"agentOptions,omitempty"` // legacy; file migration v5 retires it
 	AgentOptionsByModel map[string]valueobject.ConfigSelections `json:"agentOptionsByModel,omitempty"`
 	AgentContext        *agentContextRecord                     `json:"agentContext,omitempty"`
@@ -193,6 +201,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		Upstream:            conv.Upstream(),
 		PersonaID:           personaRecord(conv.PersonaID()),
 		FusionID:            conv.FusionID(),
+		ComboID:             conv.ComboID(),
 		SidekickOf:          conv.Marks().SidekickOf,
 		CriticOf:            conv.Marks().CriticOf,
 		SidePrepared:        conv.SidePrepared(),
@@ -210,6 +219,8 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		MemoryOff:           conv.MemoryOff(),
 		Label:               conv.Label(),
 		AgentSession:        conv.AgentSession(),
+		AgentReadThrough:    conv.AgentReadThrough(),
+		ParkedSessions:      conv.ParkedSessions(),
 		AgentOptionsByModel: conv.AgentOptionsByModel(),
 		AgentTitle:          conv.AgentTitle(),
 		Usage:               encodeUsage(conv.Usage()),
@@ -740,7 +751,16 @@ func decodeMessage(r messageRecord) (entity.Message, error) {
 		}
 		m.SetGuardFeedback(*r.Guard)
 	}
-	if r.BindingFallback != nil {
+	if r.BindingFallback != nil && r.BindingFallback.Combo != nil {
+		if err := r.BindingFallback.Combo.Validate(); err != nil {
+			return entity.Message{}, fmt.Errorf("bindingFallback: %w", err)
+		}
+		m.SetBindingFallback(valueobject.BindingFallbackNotice{
+			From:  valueobject.BindingEndpoint(r.BindingFallback.From),
+			To:    valueobject.BindingEndpoint(r.BindingFallback.To),
+			Combo: r.BindingFallback.Combo,
+		})
+	} else if r.BindingFallback != nil {
 		reason, ok := enum.ParseBindingStatus(r.BindingFallback.Reason)
 		if !ok || (reason != enum.BindingMissingProvider && reason != enum.BindingMissingModel) {
 			return entity.Message{}, fmt.Errorf("unknown bindingFallback reason %q", r.BindingFallback.Reason)

@@ -179,6 +179,21 @@ func (f *turnFact) dispatched(providerID, modelID string, usedFallback bool, ser
 	f.fact.DispatchedService = service
 }
 
+// switched moves the fact to the combo member that goes on with the turn: what
+// an earlier member was bound to or reported describes no answer.
+func (f *turnFact) switched(conv *aggregate.Conversation, rt resolvedRoute) {
+	if f == nil {
+		return
+	}
+	f.bound(conv, "", "")
+	f.fact.ServedModelID = ""
+	service := enum.ServiceUnknown
+	if rt.prov != nil {
+		service = rt.prov.ServiceKind()
+	}
+	f.dispatched(rt.providerID, rt.modelID, false, service)
+}
+
 // servedModel records the model the agent reported serving the turn with.
 // The last nonempty report of the turn's attempts wins — each attempt's
 // report drain calls once — while the intended ModelID the binding falls

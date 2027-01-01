@@ -53,6 +53,30 @@ func (r *Runtime) recap(ctx context.Context, in dservice.AgentPrompt) string {
 	if checkpoint, entries := recapEntries(msgs, firstInputID(in)); checkpoint == nil && len(entries) == 0 {
 		return ""
 	}
+	return renderRecap(msgs, firstInputID(in), r.transcript(ctx, in), time.Now())
+}
+
+// missed renders what the thread said after the last message this session
+// saw, for a session that goes on after other models answered (ADR-0028); ""
+// when it missed nothing. A message that left the live context was folded
+// into a checkpoint, so the session is told everything again.
+func (r *Runtime) missed(ctx context.Context, in dservice.AgentPrompt) string {
+	msgs := in.Conversation.ReplayWindow()
+	seen := slices.IndexFunc(msgs, func(m entity.Message) bool { return m.ID() == in.ReadThrough })
+	if seen < 0 {
+		return r.recap(ctx, in)
+	}
+	_, entries := recapEntries(msgs, firstInputID(in))
+	entries = slices.DeleteFunc(entries, func(e recapEntry) bool { return e.index <= seen })
+	if len(entries) == 0 {
+		return ""
+	}
+	return renderEntries(msgs, nil, entries, r.transcript(ctx, in), time.Now(), missedIntro)
+}
+
+// transcript writes the thread's file for a session that has to be told about
+// earlier messages; the zero value when it cannot be written.
+func (r *Runtime) transcript(ctx context.Context, in dservice.AgentPrompt) dservice.ThreadTranscript {
 	var file dservice.ThreadTranscript
 	if in.Transcript != nil {
 		written, err := in.Transcript(ctx)
@@ -62,8 +86,20 @@ func (r *Runtime) recap(ctx context.Context, in dservice.AgentPrompt) string {
 			file = written
 		}
 	}
-	return renderRecap(msgs, firstInputID(in), file, time.Now())
+	return file
 }
+
+// What a recap opens with: a session that is new to the thread, and one that
+// was away while other models answered.
+const (
+	recapIntro = "This conversation continues from an earlier session you no longer have. " +
+		"Each reply below is labeled with the runtime and model that wrote it, when that was recorded. " +
+		"You did not produce them in this session, and some may come from another model: they are not your own reasoning, " +
+		"so check what they claim before you build on it or defend it."
+	missedIntro = "Other models answered in this thread since your last turn here. This is what you missed. " +
+		"Each reply below is labeled with the runtime and model that wrote it. " +
+		"They are not your own reasoning, so check what they claim before you build on it or defend it."
+)
 
 // recapEntries picks what the thread said before inputID: the newest
 // compaction checkpoint on its own, and every message the owner, another
@@ -119,6 +155,11 @@ func renderRecap(msgs []entity.Message, inputID string, file dservice.ThreadTran
 	if checkpoint == nil && len(entries) == 0 {
 		return ""
 	}
+	return renderEntries(msgs, checkpoint, entries, file, now, recapIntro)
+}
+
+// renderEntries writes a recap of the entries under an intro.
+func renderEntries(msgs []entity.Message, checkpoint *recapEntry, entries []recapEntry, file dservice.ThreadTranscript, now time.Time, intro string) string {
 	// seq is a message's position in the whole thread, the number the
 	// transcript and the conversation tools use. Without a file the live
 	// context's own positions would not match them, so none are shown.
@@ -185,10 +226,7 @@ func renderRecap(msgs []entity.Message, inputID string, file dservice.ThreadTran
 	}
 
 	var b strings.Builder
-	b.WriteString("This conversation continues from an earlier session you no longer have. " +
-		"Each reply below is labeled with the runtime and model that wrote it, when that was recorded. " +
-		"You did not produce them in this session, and some may come from another model: they are not your own reasoning, " +
-		"so check what they claim before you build on it or defend it.")
+	b.WriteString(intro)
 	if file.Path != "" {
 		b.WriteString("\n\nThe whole thread, with the full text of every message and every tool call's input and output, is in this file:\n" +
 			file.Path + "\nIt is JSONL, one message per line: " + file.Fields + ". " +

@@ -2,8 +2,9 @@ package job
 
 import (
 	"context"
-	"strings"
+	"errors"
 
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -63,7 +64,23 @@ func (d Deps) roomFusion(ctx context.Context, fusionID string, marks valueobject
 // role the fusion does not have, has none and runs on its own picks. Every
 // runtime resolves a turn's side here, so the agent and the model runtime
 // agree on how a fusion's rooms run.
+//
+// A room on a model combo runs the serving member's settings, on a fusion
+// side as anywhere else.
 func (d Deps) RoomSide(ctx context.Context, conv *aggregate.Conversation) (valueobject.FusionSide, bool, error) {
+	if ct := comboTurnFrom(ctx); ct != nil && ct.convID == conv.ID() {
+		return ct.member.FusionSide, true, nil
+	}
+	if conv.ComboID() != "" && d.Combos != nil {
+		combo, err := d.Combos.Get(ctx, conv.ComboID())
+		if err != nil && !errors.Is(err, appcombo.ErrGone) {
+			return valueobject.FusionSide{}, false, err
+		}
+		if err == nil {
+			member, ok := combo.Member(boundRuntime(conv))
+			return member, ok, nil
+		}
+	}
 	f, err := d.roomFusion(ctx, conv.FusionID(), conv.Marks())
 	if err != nil || f == nil {
 		return valueobject.FusionSide{}, false, err
@@ -111,16 +128,13 @@ func (d Deps) bindSide(ctx context.Context, conv *aggregate.Conversation, provid
 		return nil
 	}
 	binding := side.Binding()
-	switch binding.Kind() {
-	case enum.RuntimeAgent:
-		if err := conv.BindAgent(binding.AgentID()); err != nil {
-			return RoomMoveError(err, "invalid agent")
+	if err := conv.SetCombo(binding.Combo()); err != nil {
+		return apperror.New(400, "invalid model combo", err)
+	}
+	if binding.Combo() == "" {
+		if err := bindMember(conv, binding); err != nil {
+			return err
 		}
-		conv.SetModelID(strings.TrimSpace(binding.AgentModel()))
-	default:
-		conv.UnbindAgent()
-		conv.SetProviderID(binding.ProviderID())
-		conv.SetModelID(binding.ModelID())
 	}
 	if providerID != nil {
 		*providerID = ""
@@ -158,6 +172,13 @@ func (d Deps) ProjectSide(ctx context.Context, info *drepo.ConversationInfo) (op
 		return nil, false, nil
 	}
 	binding := side.Binding()
+	info.ComboID = binding.Combo()
+	if info.ComboID != "" {
+		// The room's own binding is the member that served last; which one
+		// serves next is decided when the turn starts.
+		info.SideFusionID = f.ID()
+		return nil, true, nil
+	}
 	if binding.Kind() == enum.RuntimeAgent {
 		info.AgentID = binding.AgentID()
 		info.ProviderID = ""

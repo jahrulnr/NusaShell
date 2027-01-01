@@ -53,6 +53,7 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		Upstream:   meta.Upstream,
 		PersonaID:  meta.PersonaID,
 		FusionID:   meta.FusionID,
+		ComboID:    meta.ComboID,
 		Marks: valueobject.RoomMarks{
 			Resident:   meta.Resident,
 			WatchOf:    meta.WatchOf,

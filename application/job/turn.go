@@ -673,7 +673,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 		// still over the limit after its fold chance must not send at
 		// all rather than leak the excess upstream.
 		if limit := model.MaxImages(); limit > 0 && conv.MediaCount(enum.ModalityImage) > limit {
-			return apperror.New(400, "image limit", fmt.Errorf(
+			return apperror.NewCoded(400, codeImageLimit, "image limit", fmt.Errorf(
 				"conversation carries %d images but model %q accepts at most %d per request — compact the conversation to seal earlier images",
 				conv.MediaCount(enum.ModalityImage), model.ID(), limit))
 		}
@@ -689,6 +689,10 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// showed can splice into the answer this one commits.
 			parts = nil
 			streamCtx, streamCancel = context.WithCancel(ctx)
+			// With another member behind it, a hosted model gets a bounded
+			// time for its first word (ADR-0028).
+			var heard func(error) error
+			streamCtx, heard = d.boundFirstWord(streamCtx, streamCancel, prov)
 			// The cache lifetime counts from the request's start, so the
 			// stamp is taken before the call, not after it returns.
 			callStarted := time.Now()
@@ -696,6 +700,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// The stream is over — journal writes already rode their own
 			// detached ctx, so the child can die with the call.
 			streamCancel()
+			e = heard(e)
 			// One place records what the attempt answered, beside an error
 			// too: a refused or canceled reply was billed all the same.
 			conv.ApplyReply(reply)
@@ -772,6 +777,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				if !transient || len(added) > 0 || rs.started {
 					break
 				}
+				turn := comboTurnFrom(ctx)
 				// A provider that cannot be reached while the host itself is
 				// offline is a wait, not a provider failure to burn retries on.
 				// Streamed output excludes the probe: once upstream answered,
@@ -786,6 +792,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					online := d.Network.Online(ctx, endpoint)
 					if dnsFailure {
 						online = d.Network.EndpointResolves(ctx, endpoint)
+					}
+					if !online && turn.localStandby() {
+						// Everything hosted is out of reach, and a member on
+						// this computer is not: it answers instead of a wait.
+						err = apperror.NewCoded(503, "offline", "no internet connection", err)
+						break
 					}
 					if !online {
 						if onEvent != nil {
@@ -825,6 +837,12 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 					}
 				}
 				if attempt == len(sendRetryBackoff) {
+					break
+				}
+				// A member with others behind it does not wait out a limit or
+				// ask a silent provider again; a server error gets one quick
+				// second try.
+				if d.comboMovesOn(ctx, err) && (attempt > 0 || status < 500 || status == 504 || strings.HasSuffix(callError.Code(), "timeout")) {
 					break
 				}
 				// A provider-asked wait (Retry-After) wins over our own
@@ -966,6 +984,11 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 				if perr := d.persistStreamPartial(ctx, convID, conv, rs, cause, nil); perr != nil {
 					return perr
 				}
+			}
+			if d.comboMovesOn(ctx, err) {
+				// The turn is not over: the next member goes on with it.
+				_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
+				return err
 			}
 			if conv.Terminal() != "interrupted" {
 				failConversation(conv, err)
@@ -1148,7 +1171,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			// letting an empty assistant reply settle the room.
 			if last.FinishReason() == enum.FinishReasonToolCalls {
 				err := apperror.New(502, "provider requested tool calls but sent none", fmt.Errorf("finish_reason=tool_calls with zero calls"))
-				failConversation(conv, err)
+				if !d.comboMovesOn(ctx, err) {
+					failConversation(conv, err)
+				}
 				_ = d.Convs.Save(context.WithoutCancel(ctx), conv)
 				return err
 			}
@@ -1206,6 +1231,9 @@ func (d Deps) startOutcome(ctx context.Context, conv *aggregate.Conversation) er
 // amended), so the next queued send never fires into a room the owner is
 // still watching.
 func (d Deps) settleOutcome(ctx context.Context, convID string, conv *aggregate.Conversation, err error) {
+	if d.comboMovesOn(ctx, err) {
+		return
+	}
 	if err != nil && conv.Terminal() == "running" {
 		if interruptedTurn(err) || ctx.Err() != nil {
 			conv.Interrupt(valueobject.TurnInterruption{Cause: interruptCause(ctx, err), At: time.Now()})

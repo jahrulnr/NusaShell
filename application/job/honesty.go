@@ -180,6 +180,14 @@ func waitAgentPause(ctx context.Context, agentID, model, upstream string, explic
 	}
 }
 
+// agentPaused reports whether a send to this agent, model, and upstream would
+// have to wait out a rate limit.
+func agentPaused(agentID, model, upstream string) bool {
+	agentPauses.mu.Lock()
+	defer agentPauses.mu.Unlock()
+	return time.Until(agentPauses.until[agentID][limitedAttempt{model: model, upstream: upstream}]) > 0
+}
+
 func agentPauseRemaining(agentID string) time.Duration {
 	agentPauses.mu.Lock()
 	defer agentPauses.mu.Unlock()

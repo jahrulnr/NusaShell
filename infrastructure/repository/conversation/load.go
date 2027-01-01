@@ -44,6 +44,7 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 			return nil, err
 		}
 		c.SetAgentSession(meta.AgentSession)
+		c.SetAgentReadThrough(meta.AgentReadThrough)
 		if r := meta.AgentContext; r != nil {
 			a, err := valueobject.NewAgentContext(r.Used, r.Size, r.CostAmount, r.CostCurrency)
 			if err != nil {
@@ -85,6 +86,10 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	if !ok && meta.Effort != "" {
 		return nil, fmt.Errorf("conversation %s: unknown effort %q", meta.ID, meta.Effort)
 	}
+	if err := c.SetCombo(meta.ComboID); err != nil {
+		return nil, fmt.Errorf("conversation %s: %w", meta.ID, err)
+	}
+	c.RestoreParkedSessions(meta.ParkedSessions)
 	c.SetEffort(effort)
 	c.SetUpstream(meta.Upstream)
 	if err := c.SetPersona(meta.PersonaID); err != nil {

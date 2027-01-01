@@ -31,6 +31,10 @@ type ConversationInfo struct {
 	PersonaID string
 	// FusionID is the fusion the room leads; empty = none.
 	FusionID string
+	// ComboID is the model combo the room's turns run on; empty = the bound
+	// runtime itself. The binding fields are then the member that served
+	// last.
+	ComboID string
 	// Marks is the room's stored role marks as one value: resident, the
 	// watch room's resident, the sidekick's lead, and the sandbox mark.
 	Marks valueobject.RoomMarks
