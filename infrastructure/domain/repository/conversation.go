@@ -558,7 +558,7 @@ type Conversation interface {
 	LoadAt(ctx context.Context, convID string, start, end int) ([]entity.Message, error)
 
 	// RoomFolder returns the absolute local folder holding this room's
-	// journal and tool-output store. The id is validated before it becomes
+	// history and tool-output store. The id is validated before it becomes
 	// a path segment; the method does not create or inspect the folder.
 	RoomFolder(ctx context.Context, id string) (string, error)
 

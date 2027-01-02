@@ -359,11 +359,12 @@ is reused. Each iteration:
 - **Call the provider.** `svc.Send(ctx, conv, prov, key, accountID, wireModel, captureEvent)`
   — one attempt. It reads `conv` and changes nothing: the reply it answers
   is recorded once with `conv.ApplyReply(reply)`, beside an error too.
-  `captureEvent` is the ADR-0018 boundary: an event that
-  becomes transcript data is appended to the room's `stream.jsonl` and
-  fsynced before it may reach subscribers; a journal failure suppresses
-  the event, cancels only that attempt, and blocks retry once any reply
-  output is durable. Before the loop, `conv.SetTools` reapplies the room's
+  `captureEvent` is the ADR-0030 boundary: an event that becomes
+  transcript data goes into the room's history as `reply_stream` lines
+  while the reply is written. Text and tool output are shown at once and
+  written within a second; a steer, a decision, and media are written
+  before they are shown. A failed write cancels only that attempt, and a
+  reply that showed anything is not retried. Before the loop, `conv.SetTools` reapplies the room's
   declaration view every turn because a stored conversation can predate
   the catalog; without it "the model invents names it was never offered."
   The view is `roomToolSchemas`: the driver's fixed tools plus the
@@ -384,26 +385,26 @@ is reused. Each iteration:
   trusting `conv.Last()`, so persistence follows the adapter's actual
   appends and a zero-append return fails loudly.
 - **Persist immediately.** Each appended message goes through the
-  stream-aware commit — a journaled reply adopts the ID its journal
-  reserved, an unjournaled one uses ordinary `AppendMessage` — then
-  `Save` flushes meta (bindings, usage), and only then is `stream.jsonl`
-  cleared. A crash before the clear leaves evidence the next boot can
-  reconcile by that reserved ID instead of duplicating the reply.
+  stream-aware commit — a streamed reply's message line closes its
+  `reply_stream` lines under the ID they reserved and repeats none of
+  their text, any other uses ordinary `AppendMessage` — then `Save`
+  flushes meta (bindings, usage). A stream without its message line is
+  what a crash left; the next boot makes an interrupted reply of it.
 - **Execute pending calls.** `pendingCalls` selects `TooltypeOrigin`
   calls with no output on the last message. For each, the turn checks
   the schema's `CallableByAgent` — the permission decision lives on the
   `ToolSchema` value object and fails closed — then runs
   `tool.Execute(ctx, call, emit)`. Executor failures become the tool's
   output ("the model deserves honest results"); only cancellation aborts
-  the turn. While the executor streams output, each preview chunk is
-  journaled against that already canonical call before publication; a
+  the turn. While the executor streams output, it is recorded in
+  `tool_stream` lines on that already canonical call, up to 64 KB; a
   hard death lets boot recovery patch the same call as failed evidence
   instead of rerunning it. `msg.SetToolOutput` records raw text and fixed
   latency; `UpdateToolCallOutput` persists a patch
   record keyed by call id — resolvable globally, so a call sealed into an
-  archive segment before its output arrived still patches correctly. The
-  preview journal clears after that patch, before the terminal result
-  event publishes.
+  archive segment before its output arrived still patches correctly. That
+  patch closes the recording, and only then does the terminal result
+  event publish.
 - **Loop or stop.** No pending calls ends the turn. Hitting
   `MaxTurnStep` (default 512) returns a 500 and *keeps* the unanswered
   calls in history — "the model did ask," and a retry replays them.
@@ -473,15 +474,13 @@ for the assistant implementing this product, not a restriction on the
 product's event stream.
 
 On disk the whole time: `data/conversations/<id>/` holds `meta.json`,
-`active.jsonl` (the live tail), numbered sealed segments, and sometimes
-`stream.jsonl`. Messages and `tool_output` patch records share one
-append-only line stream; line writes and the journal are fsynced, while
-whole-file replacement goes through tmp+fsync+rename. `stream.jsonl` is
-not a second transcript: it is ADR-0018's pre-publication crash evidence
-for events that become transcript data. Canonical history still commits
-first and the journal clears last; at boot, before death-settle or input
-drain, a surviving journal is materialized as an interrupted reply or as
-failed output on the exact tool call it shadowed. A truncated final line
+`active.jsonl` (the live tail), and numbered sealed segments. Messages,
+their patches, the pieces of a reply while it streams, and background
+finishes share one append-only line stream (ADR-0030); line writes are
+fsynced, while whole-file replacement goes through tmp+fsync+rename. At
+boot, before death-settle or input drain, a stream without its end becomes
+an interrupted reply, or failed output on the exact tool call it
+recorded. A truncated final line
 on read is treated as a crash signature and dropped; interior corruption
 fails closed. `Compact` seals a prefix into the next numbered segment;
 `RewriteFrom` truncates `active.jsonl` or repromotes a sealed era when
@@ -494,12 +493,11 @@ An agent room's turns ride the same path to `job.Send`, then branch to
 `runAgentTurn` (`application/job/agent.go`) and the `AgentRuntime` port —
 implemented over ACP in `infrastructure/service/agent/`, one child
 process per agent, one live session per room. `runAgentTurn` serializes
-the runtime's callbacks and applies the same ADR-0018 journal before any
-durable transcript event publishes — including text, media, plan entries,
-tool activity, and resolved approval, elicitation, or steer parts — while
-still leaving every `Conversation` mutation to the turn owner under
-ADR-0008. What makes the agent path
-its own lifecycle is that the session outlives the turn: the agent keeps
+the runtime's callbacks and records every transcript event the same way
+(ADR-0030) — text, media, plan entries, tool activity, and resolved
+approval, elicitation, or steer parts — while still leaving every
+`Conversation` mutation to the turn owner under ADR-0008. What makes the
+agent path its own lifecycle is that the session outlives the turn: the agent keeps
 working between prompts — background tasks it launched finish and wake
 it — and those wakes arrive as `session/update` notifications with no
 prompt in flight.
@@ -552,8 +550,7 @@ outcome triple back (the `running` word `startOutcome` stored is
 restored), skips the settle, and publishes no `TurnFact` — no listener
 announces a turn that did not happen. The websocket hub's in-memory live
 journal still opens and closes around the attempt, the same as any
-job-opened turn; that replay buffer is separate from durable
-`stream.jsonl`.
+job-opened turn; that replay buffer is separate from the history.
 
 `ReapIdle` reads the same state before stopping a process. Per session
 the runtime tracks the agent-launched background tasks it has seen — a

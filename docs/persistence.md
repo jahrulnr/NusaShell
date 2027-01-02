@@ -9,12 +9,12 @@ debugging a corrupted store, inspecting state by hand, or extending the
 format — not at end users.
 
 The guiding idea is that history is an append-only line stream and
-everything else is a projection of it. Messages and tool-output patches
-share one JSONL stream per conversation, so the common write path is a
-single `O_APPEND` + `fsync` and never rewrites stored bytes. The two
-exceptions — compaction and edit — rewrite segment files atomically. That
-split is what makes the store cheap on the hot path and still recoverable
-after a crash.
+everything else is a projection of it. Messages, tool-output patches, a
+reply while it streams, and background finishes share one JSONL stream
+per conversation, so the common write path is a single `O_APPEND` +
+`fsync` and never rewrites stored bytes. The two exceptions — compaction
+and edit — rewrite segment files atomically. That split is what makes the
+store cheap on the hot path and still recoverable after a crash.
 
 ## Storage root
 
@@ -43,9 +43,7 @@ conventions:
 │       ├── meta.json           record + counters
 │       ├── 0.jsonl, 1.jsonl …  sealed archive segments (only after Compact)
 │       ├── active.jsonl        the live tail
-│       ├── stream.jsonl        pre-publication crash evidence for a streaming turn (absent when nothing is pending)
 │       ├── pending-selection.json  a pick parked for the next turn (absent when nothing waits)
-│       ├── completions.json    unread async finishes and known occurrence keys
 │       ├── tool-output/        created on exec; full-output files only when result exceeds budget,
 │                               media a tool made, a copy of each media file the model was shown
 │                               (--tmp--shot.png for /tmp/shot.png)
@@ -245,7 +243,7 @@ arrived, using the same artifact cleanup as an ordinary delete.
 ### The JSONL line stream
 
 Every `*.jsonl` file is a sequence of `lineRecord` envelopes — one JSON
-object per line. Two line types share the stream so writes append without
+object per line. The line types share the stream so writes append without
 rewriting earlier records, and ordering is literal:
 
 ```json
@@ -253,17 +251,22 @@ rewriting earlier records, and ordering is literal:
 {"type":"tool_output","callId":"call_…","output":"…","outputLatency":"12ms","attachments":[ … ]}
 {"type":"delivery","messageId":"msg_…","attachments":[ … ],"receipt":"read"}
 {"type":"message_part","messageId":"msg_…","part":{ … }}
+{"type":"reply_stream","messageId":"msg_…","part":{"kind":"text","text":"…"}}
+{"type":"tool_stream","messageId":"msg_…","callId":"call_…","output":"…"}
+{"type":"completion","completion":{"source":"session","id":"…","status":"exited", … }}
+{"type":"completion_read","receipts":[{"source":"session","id":"…"}]}
 ```
 
-`type` is `"message"`, `"tool_output"`, `"delivery"`, or `"message_part"`. A `delivery`
+The last four are described under [A reply while it streams](#a-reply-while-it-streams)
+and [Background finishes](#background-finishes). A `delivery`
 line records a reply's trip to a linked chat on the message it carried:
 the files sent with it (kept in the upload store) and the chat's receipt
 (`delivered` or `read`). Delivery patches fold onto their message by
 `messageId` at read time; files add up without repeats and a receipt
 never moves back. A patch whose message is gone (rewritten away) stays
 inert. A `tool_output` line carries the
-patch fields (`callId`, raw `output`, `outputLatency`, `attachments`) at the envelope level; its
-`data` still serializes as an empty message object but is meaningless.
+patch fields (`callId`, raw `output`, `previewBytes`, `outputLatency`,
+`attachments`) at the envelope level.
 Patches resolve **globally by `callId`** at read time
 (`messagesFromLines` in `conversation.go`), so a patch may target a call
 sealed in an earlier segment — this is why they are append-only records
@@ -285,6 +288,7 @@ A `message` line's `data` is a `messageRecord`:
 | `inputId` | on a line a client request submitted: the submitting request id (`turn.steer`'s requestId, or the durable acceptance id), or the line's own id when it was written at acceptance. It names the submission — never a join key, and never a claim the line was steered. Absent on a queued line |
 | `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
 | `finishReason` | `stop`/`tool_calls`/`length`/`content_filter` |
+| `streamed` | on a reply that was written while it streamed: `{content, parts, tail}`, what the `reply_stream` lines before this one already hold — the first `content` bytes of the content and the first `parts` parts, the last of which goes on with `tail`. `content` and `parts` then hold only the rest, and a tool call may say `streamedInput` or `streamedOutput` (bytes) the same way. Readers resolve it, so nothing past the store sees it |
 | `parts` | Ordered assistant text, reasoning, and tool-call positions, and an agent's records: `plan` (its JSON entries, the latest only — ACP v2's `plan_update` item variant replaces it too), `approval` (`{id, callId, title, action, input, options, optionId}`), `elicitation` (`{id, mode, message, url, action, resolvedBy, content?, answerType?, options?, allowCustom?, blocking?}` — the request and its outcome; an `accept` keeps the canonical answer content, and the part's own `toolCallId` ties an `ask_owner` question to its call), and `steer` (input the owner sent into the running agent turn, where the agent took it; its `steerInput` is the message id of the user line that input folded, so a transcript draws that line once at the fold position — absent on a part written before the key existed or folded with no stored line) |
 | `toolCalls` | each with `id`, `name`, an optional `title` (the label an external agent gave a delegated call) and `kind` (the ACP kind it reported — both additive; display only, absent on every older line), `input`, raw `output`, `outputSet`, `outputLatency`, `outputBudget`, `outputAttachments`, `type` (`origin`/`delegated`), `callAt`, `optionalContent`. The activity description is not stored: it is projected on read |
 | `attachments` | `uri` + `mediaType`, optional `name` and `sha256` pin — stored references (`file://`, `https://`), materialized by adapters at send time. Owner uploads point into `uploads/` |
@@ -324,6 +328,8 @@ file.
 Version 6 `agent_options_by_model` copies a released flat `agentOptions` list under the room's current model key and removes `agentOptions`.
 Version 7 `dispatch_provenance` finds user lines a released version stored with `origin` `automation` or `board` and no sender (`userType` empty or `origin`, no provenance record), and sets `userType: dispatch` with `dispatch: {source}`. Those lines never held the automation's or ticket's name, so none is written.
 Version 8 `worker_takeout` turns every released worker room into an ordinary thread: it removes `workerOf`, `workerGroup`, `workerEnvelope`, and `workerNotify` from the room's `meta.json`, sets `autoContinue` to `off` so an interrupted worker does not resume with full tools, and deletes the `.workers.json` index. Message files are not touched. The room's next turn tells the model that the `worker` record no longer holds.
+
+Version 14 `one_history` moves what released versions kept beside the history into it: an unfinished `stream.jsonl` becomes `reply_stream` or `tool_stream` lines at the end of `active.jsonl`, unless its message or output is there already, and `completions.json` becomes `completion` lines for what still waits and one `completion_read` line for the rest. Both files are removed after the rewrite. A `stream.jsonl` damaged before its last line stops the step, as it stopped the released version.
 
 Version 10 `skill_loop_takeout` retires what the removed skill review pass and skill builder left on disk: every room whose `meta.json` carries a `reviewOf` or a `build` object, the `skill-staging` folder, every hidden entry directly under `skills/` (the `.archive` the loop's reverts used, the reset quarantine, and anything else hidden), all moved into the step's backup directory by rename. Every other room and every learned skill stays untouched.
 
@@ -384,72 +390,76 @@ field it writes is part of `messageRecord`, so a rewrite that keeps the
 message re-encodes it too, and a message that is gone from the live tail
 reports not found.
 
-### `stream.jsonl` — streaming crash evidence
+### A reply while it streams
 
-`stream.jsonl` is the per-room journal introduced by ADR-0018. It exists
-only while streamed transcript output is ahead of its canonical commit;
-on a healthy finish it is removed. It is **not** a second history:
-projection, export, search, compaction, edit, and provider replay read
-only the canonical message stream. The file is there so a hard death
-cannot erase output the client already watched merely because the turn
-had not reached a model-step boundary.
+A reply goes into the history while it is being written
+([ADR-0030](adr/0030-one-append-only-history.md)). The first `reply_stream`
+line reserves the reply's id and names its author and start:
 
-Each line is one compact JSON object, written with the same append +
-`fsync` discipline as history. The first line carries a header plus the
-first transcript piece. In reply mode the header reserves the assistant
-message ID, author, and start time shared by the interrupted projection
-and the final canonical reply. Pieces then carry only facts that become
-transcript data — text/reasoning fragments, media, plan replacements,
-resolved approval/elicitation/steer parts, tool-call introductions, and
-agent call activity — never transient clock, status, usage, telemetry,
-notice, title, or unresolved request events. A provider tool preview uses
-the second mode: the header names the already canonical owner message and
-origin call, and pieces carry only that call's streamed output. The
-terminal tool result is canonical-only: `UpdateToolCallOutput` lands,
-the journal clears, and only then may the terminal result publish.
+```json
+{"type":"reply_stream","messageId":"msg_…","stream":{"author":{ … },"createdAt":"…"},"part":{"kind":"text","text":"Hello, "}}
+{"type":"reply_stream","messageId":"msg_…","part":{"kind":"text","text":"here is the answer"}}
+{"type":"reply_stream","messageId":"msg_…","call":{"id":"call_…","name":"exec", … }}
+{"type":"reply_stream","messageId":"msg_…","callId":"call_…","output":"…"}
+{"type":"reply_stream","messageId":"msg_…","callId":"call_…","result":false}
+{"type":"message","data":{"id":"msg_…","role":"assistant","content":"","streamed":{"content":25,"parts":3}, … }}
+```
 
-The ordering is the contract. Every journaled record is synced before
-its event may publish; a storage failure suppresses the event, latches
-the stream, prevents retrying over an already published reply partial,
-and leaves the durable prefix for recovery. A tool-preview failure also
-refuses the canonical output patch — even when the failed write was the
-settled output chunk emitted after the executor returned — because that
-result was never watched and must not settle ahead of the terminal
-publication path. Direct cards that persist as canonical part patches
-rather than stream pieces follow the same rule in the stronger form: the
-part patch succeeds before resolution publication, or the publication is
-withheld.
+Each line holds one piece: a `part`, a `call`, or a call's `output` or `result`
+(`true` when it failed). Status, usage, telemetry, and requests that nobody
+answered yet leave no line.
 
-Append validation is linear in the hot path. The repository validates a
-journal fully on first use or after any detectable file mutation, then
-uses the validated file stat under the room store lock to append one
-record and advance the cursor. A torn final line is crash debris under
-the same tail rules as history; damage on an earlier line is corruption
-and fails closed instead of being truncated away. Recovery always reads
-the complete journal afresh. Journal creation and removal fsync the room
-directory on Unix-like platforms; Windows currently skips directory
-fsync, so creation/removal power-loss durability is not established there
-even though record contents are file-fsynced.
+The `message` line closes the stream. It repeats nothing the stream holds, and
+says how much that is in `streamed`. The writer reads the line back before it
+writes it: when the result is not exactly the message, the message is written
+whole. The reply's place in the history is its `message` line.
 
-Canonical success is commit first, outcome save second, journal clear
-last. Startup recovery runs before death-settle, continuation, input
-drain, or request serving. A reply journal materializes one interrupted
-assistant message under the reserved ID; a preview journal patches the
-exact canonical call as failed output with the died marker, unless a
-canonical output patch already won. Both paths are idempotent, neither
-re-executes tools, and unreconciled corruption refuses startup rather
-than silently dropping evidence. Backup snapshots copy the journal under
-the same store lock as the rest of the room, so a restored room can run
-the same recovery.
+`tool_stream` lines record what a running tool prints, on the message that owns
+the call. The call's `tool_output` line closes them, and `previewBytes` says how
+much of the output they already hold. One call's recording stops at 64 KB and
+ends with a note; its result is stored whole.
+
+**When it is written.** Text, reasoning, tool output, and plans are shown at once
+and written together, at most a second or 64 KB later (`streamFlushAfter`,
+`streamFlushBytes` in `application/job/replystream.go`). A steer, an approval, an
+answer to a question, and media are written before they are shown. So a killed
+process or a power cut loses at most the last second of text. When a write fails,
+the attempt ends and nothing more is shown.
+
+**After a crash.** A stream without its closing line is invisible to readers.
+Startup recovery turns it into an interrupted reply under the reserved id, or
+into failed output on the call. Calls that had no result are marked interrupted
+and never run again. Only rooms whose record says a turn was running are read
+for this. A turn does the same before it reads its room, for a stream that a
+storage failure left while the server went on. A room whose history is damaged
+is logged and left alone, and opening it reports the damage.
+
+On Windows the folder itself is not synced, because Go does not offer it there,
+so a power cut right after a room's first line can lose the file's name.
+
+### Background finishes
+
+A command, a side room, or another background job that ends while nobody waits
+for it appends one `completion` line. It waits until a `message` line carries its
+receipt (`completionReceipts`) or a `completion_read` line names it; the key is
+source, id, and occurrence. The same finish reported again adds nothing.
+
+Nothing counts them on the side. The repository remembers how far it has read
+`active.jsonl` and reads only what was appended since (`tail.go`). A sealed
+segment is read once, and only when a finish arrives, to learn whether the room
+heard of it before. `Compact` seals finishes that were read and keeps the others
+in `active.jsonl`. An edit that drops a message keeps what it had read as read. A
+copy of a room takes none along.
 
 ### `Compact` — sealing history
 
 `Compact` (`compact.go`) is called after the model has produced a summary
 of old context. It seals the first `dropBefore` message lines of
-`active.jsonl` **verbatim** into `<sealedSegments>.jsonl`, then rewrites
-`active.jsonl` as `[summary line] + surviving message lines + every patch
-line`. Patches all move to the tail regardless of position — they stay
-global, so a late output still reaches a call that was just sealed.
+`active.jsonl` **verbatim** into `<sealedSegments>.jsonl`, together with
+their patches, their stream lines, and the finishes already read. It then
+rewrites `active.jsonl` as the summary line and everything else in the order
+it had. Patches stay global, so a late output still reaches a call that was
+just sealed.
 
 The commit point is `meta.sealedSegments`: the segment file is written
 first, then active is rewritten, then meta is bumped. That ordering is
@@ -487,10 +497,10 @@ user message's content and discarding everything recorded after it, so the
 caller can regenerate the turn. Two shapes:
 
 - **Target in `active.jsonl`** — the common case. The file is truncated
-  right after the edited line, whose `content` is patched in place. Patch
-  lines sitting after the cut are kept: they resolve globally by call ID,
-  so one may still answer a call in the retained prefix (after `Compact`,
-  every patch lives in the tail). Dead patches are harmless.
+  right after the edited line, whose `content` is patched in place. Every
+  line that belongs to a dropped message goes with it, its patches and
+  stream lines included. A patch of a message that stays is kept, and so
+  are background finishes.
 - **Target in sealed segment N** — repromotion. Segments `0..N-1` and N's
   surviving prefix are merged into the new `active.jsonl`, so the model
   regains the full pre-edit era verbatim. The numbered segments are then

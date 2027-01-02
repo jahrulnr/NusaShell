@@ -340,8 +340,8 @@ The restart depends on how the WebUI runs:
   unit.
 - In a foreground `nusashell serve`, the process replaces itself with the new
   binary, which cuts off any turn still streaming. Output already published
-  to the client is durable through the room's stream journal and is recovered
-  as interrupted history on the next boot; whether the turn continues is the
+  to the client, up to its last second, is in the room's history and comes back
+  as an interrupted reply on the next boot; whether the turn continues is the
   ordinary restart/auto-continue decision.
 
 **NusaShell Desktop** has its own section in About on Windows and macOS. It compares the installed Desktop with the newest `desktop-vX.Y.Z` release. **Install & reopen** downloads the release file for this machine and checks it against that release's `SHA256SUMS`. On Windows it runs `NusaShell-Desktop-<version>-win-x64.exe` silently; on macOS it unpacks `NusaShell-Desktop-<version>-mac-<arm64|x64>.zip`, quits Desktop, and swaps `~/Applications/NusaShell.app`. Either way the Desktop window closes and reopens on the new version, and Core keeps running. On Linux, About does not update Desktop. On apt-based systems, `sudo apt update && sudo apt upgrade` updates it; on others, close Desktop and run the installer again with `--desktop`. If the installer says Desktop is still running, choose **Quit** in its tray icon.
@@ -1793,13 +1793,13 @@ lists the files.
 
 Conversations persist under `storage.dir/conversations/<id>/` — a
 `meta.json` (title, provider or agent, model, usage counters) plus
-append-only JSONL history. While a turn streams, transcript-bearing events
-are also appended to `stream.jsonl` and synced before the client may see
-them; healthy completion clears that file after the canonical commit. A
-crash or restart therefore recovers output already watched as interrupted
-history instead of dropping it. Canonical readers still use the ordinary
-history alone. See [Persistence](./persistence.md) for the journal contract
-and the segment format compaction produces.
+append-only JSONL history. A reply is written into that history while it
+streams, at most a second after you see it, and so is a tool's live output. A
+crash or restart therefore brings back what you watched, up to that last
+second, as an interrupted reply. If you read `active.jsonl` with your own
+tools, the text of a streamed reply stands in the `reply_stream` lines before
+its `message` line. See [Persistence](./persistence.md) for the lines and for
+the segment format compaction produces.
 
 If an interrupted compaction leaves one extra sealed segment, stop the app,
 back up the affected conversation directory, then use
