@@ -7652,6 +7652,27 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "413": { $ref: "#/components/responses/InputTooLarge" }
 
+  /api/uploads/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string }, description: Stored upload ID. }
+    get:
+      operationId: previewUpload
+      tags: [workspace]
+      summary: Preview a stored upload
+      description: Serves a stored upload by ID for the owner's preview. Media, PDF, and text open inline; other files download. Range requests are supported. A missing, invalid, non-regular, or integrity-mismatched upload returns 404.
+      parameters:
+        - { name: download, in: query, schema: { type: boolean }, description: Force a download. }
+      responses:
+        "200":
+          description: Verified upload bytes.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "206": { description: Partial upload bytes. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { description: The upload store is unavailable. }
+
   /api/references:
     get:
       operationId: listReferenceCandidates

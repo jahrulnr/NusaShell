@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // The shutdown budget: 25 s inside a 30 s stop window, split by phase and
@@ -164,6 +166,7 @@ func (b *Barrier) runPhase(ctx context.Context, phase BarrierPhase) BarrierPhase
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
+				serverlog.ReportPanic("job.Barrier.runPhase", r)
 				done <- fmt.Errorf("phase panicked: %v", r)
 			}
 		}()

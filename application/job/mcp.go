@@ -17,6 +17,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // mcpInventoryTool is the context record that carries the room's
@@ -336,6 +337,7 @@ func (d Deps) mcpCall(ctx context.Context, driver EnvironmentDriver, call entity
 	res, execErr := func() (res dservice.ToolResult, err error) {
 		defer func() {
 			if r := recover(); r != nil {
+				serverlog.ReportPanic("job.Deps.mcpCall", r)
 				log := d.Log
 				if log == nil {
 					log = slog.Default()

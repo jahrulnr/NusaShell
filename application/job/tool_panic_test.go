@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // panicTool crashes the way a real adapter bug does — inside Execute. The
@@ -44,6 +47,11 @@ func (p *panicTool) Execute(context.Context, entity.ToolCall, dservice.ToolEmitt
 // removing the recover at the Execute seam lets the panic kill runTurn —
 // red.
 func TestToolPanicIsAFailedResultNotAKilledTurn(t *testing.T) {
+	panicDir := t.TempDir()
+	t.Cleanup(func() { _ = serverlog.ClosePanicFile() })
+	if err := serverlog.OpenPanicFile(panicDir); err != nil {
+		t.Fatalf("OpenPanicFile: %v", err)
+	}
 	var logBuf bytes.Buffer
 	d := Deps{Credentials: testCredentials{},
 		SummaryTool: mustSummaryTool(t),
@@ -99,5 +107,14 @@ func TestToolPanicIsAFailedResultNotAKilledTurn(t *testing.T) {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("log missing %q:\n%s", want, logs)
 		}
+	}
+
+	// The seam's recover also reports to panic.log under its site.
+	b, err := os.ReadFile(filepath.Join(panicDir, "panic.log"))
+	if err != nil {
+		t.Fatalf("read panic.log: %v", err)
+	}
+	if got := string(b); !strings.Contains(got, "job.Deps.finishPending") || !strings.Contains(got, "synthetic tool panic") {
+		t.Fatalf("panic.log lacks the site record:\n%s", got)
 	}
 }

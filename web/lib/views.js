@@ -3,7 +3,7 @@
 // side pane, and the closed questions the owner dismissed, so a reload —
 // or the same thread on another device — opens where the owner left it.
 // The fresh room's view is the composer of a thread not started yet.
-import { api } from './api.js';
+import { api, uploadPreviewURL } from './api.js';
 import { state, subscribe, emit } from './store.js';
 import { DISMISSED_MAX } from './turn.js';
 import { liveReferences } from './references.js';
@@ -78,7 +78,9 @@ export function applyView(r, doc, wide = true) {
     r.draft = typeof doc.draft === 'string' ? doc.draft : '';
     r.refs = Array.isArray(doc.refs) ? liveReferences(r.draft, doc.refs) : [];
     r.quotes = Array.isArray(doc.quotes) ? doc.quotes.filter((q) => q && typeof q.text === 'string') : [];
-    r.files = Array.isArray(doc.files) ? doc.files.filter((f) => f && (f.id || f.pickId)).map((f) => ({ ...f, status: 'ready' })) : [];
+    // A stored upload's preview is its endpoint, rebuilt from the id —
+    // pick entries keep their own shape and carry no file preview.
+    r.files = Array.isArray(doc.files) ? doc.files.filter((f) => f && (f.id || f.pickId)).map((f) => ({ ...f, status: 'ready', ...(f.id && !f.pickId ? { preview: uploadPreviewURL(f.id) } : {}) })) : [];
     if (r.draft) r.caret = r.draft.length;
   }
   if (r.pane === undefined && typeof doc.pane === 'string') {

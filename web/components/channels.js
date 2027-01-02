@@ -32,7 +32,7 @@ const REPLIES_OPTIONS = [
   { value: 'final', text: 'Final reply only (default)' },
   { value: 'progress', text: 'Progress and the final reply' },
 ];
-const REPLIES_HINT = 'The chat also gets what the assistant says while it works. Chats whose replies the guard checks get only the final reply.';
+const REPLIES_WARNING = 'Progress is sent only when reply checks are off. If a contact or group has reply checks on, the chat receives only the checked final reply. Change reply checks in Settings → Contacts.';
 
 export function Channels() {
   const [list, setList] = useState({ status: 'loading', items: [], error: '' });
@@ -154,7 +154,8 @@ function ChannelRules({ channel }) {
           <span>${REPLIES_LABEL}</span>
           <${Select} label=${REPLIES_LABEL} class="w-64" value=${rule.replies} options=${REPLIES_OPTIONS} disabled=${rule.status === 'loading' || busy} onChange=${(v) => pick('replies', v)} />
         </div>
-        ${rule.status === 'ready' && rule.replies === 'progress' && html`<p class="text-xs text-muted">${REPLIES_HINT}</p>`}`}
+        ${rule.status === 'ready' && rule.replies === 'progress' && html`<p data-replies-warning role="note"
+          class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-muted">${REPLIES_WARNING}</p>`}`}
   </div>`;
 }
 
