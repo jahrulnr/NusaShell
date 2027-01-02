@@ -94,7 +94,7 @@ func TestEmbeddedProgramsValidate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fetch %s: %v", entry.Name, err)
 		}
-		manifest, err := files.Read(ctx, dir, entry.Name)
+		manifest, err := files.Read(ctx, dir, entry.Name, "")
 		cleanup()
 		if err != nil {
 			t.Fatalf("read %s: %v", entry.Name, err)
