@@ -769,9 +769,86 @@ func TestComboPlaceOfARoom(t *testing.T) {
 		"NusaBoss":      {enum.EnvironmentLocal, valueobject.RoomMarks{Resident: true}, true},
 		"sandboxed":     {enum.EnvironmentLocal, valueobject.RoomMarks{Sandboxed: true}, false},
 		"SSH":           {enum.EnvironmentSSH, valueobject.RoomMarks{}, false},
+		"Docker":        {enum.EnvironmentDocker, valueobject.RoomMarks{}, false},
 	} {
 		if got := d.ComboPlace(t.Context(), tc.env, tc.marks, ""); got.Agents != tc.agents || got.LocalModelsOnly {
 			t.Errorf("%s: place = %+v, want agents %v", name, got, tc.agents)
+		}
+	}
+}
+
+// A contact who may not use agents is answered by the combo's models alone,
+// and by nobody when it holds only agents.
+func TestComboLeavesOutWhatAContactMayNotUse(t *testing.T) {
+	r := newComboRig(t, map[string][]string{"a": {"say:from a"}})
+	agent := &memberAgent{}
+	r.withAgent(t, agent)
+	r.d.Contacts = &fakeContactAccess{adm: admittedContact(valueobject.AccessRules{
+		Folders: []string{"*"}, Projects: []string{"*"}, Runtimes: []enum.Runtime{enum.RuntimeHarness},
+	})}
+	ask := func() error {
+		j := r.job(t, "hi")
+		j.Opts = channelOpts()
+		return j.Execute(t.Context())
+	}
+	r.combo(t, enum.ComboOrdered, "claude", "a")
+	r.mustServe(t, ask(), "a", "from a")
+	r.combo(t, enum.ComboOrdered, "claude")
+	if err := ask(); err == nil {
+		t.Fatal("a combo of agents answered a contact who may not use them")
+	}
+	if len(agent.prompts) != 0 {
+		t.Fatalf("the agent was asked %d times", len(agent.prompts))
+	}
+}
+
+// A fusion's side runs on a combo like a thread does, and the member that
+// answered is the one the side's room is left on.
+func TestComboServesAFusionSide(t *testing.T) {
+	r := newComboRig(t, map[string][]string{"a": {"status:429 slow down"}, "b": {"say:from b"}})
+	r.combo(t, enum.ComboOrdered, "a", "b")
+	fusions := &memFusions{m: map[string]*aggregate.Fusion{}}
+	r.d.Fusions = fusions
+	side := modelMember(t, valueobject.ComboProviderID, "combo_t", "")
+	fusionWith(t, fusions, modelMember(t, "b", "m", ""), side)
+	lead := seedRoom(t, r.d.Convs, "lead", "plan")
+	if err := lead.SetFusion("fusion_t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Convs.Save(t.Context(), lead); err != nil {
+		t.Fatal(err)
+	}
+	room := seedRoom(t, r.d.Convs, "room", "do it")
+	if err := room.SetSideOf(enum.RoomSidekick, "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Convs.Save(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	j := r.job(t, "go")
+	j.ProviderID, j.ModelID = "", ""
+	r.mustServe(t, j.Execute(t.Context()), "b", "from b")
+	if s := r.switches(t); len(s) != 1 || s[0].Combo.Passed[0].Reason != enum.ComboRateLimited {
+		t.Fatalf("switches = %+v", s)
+	}
+}
+
+// Deleting a room also closes the sessions its combo's agents kept while
+// others served.
+func TestDeleteDiscardsParkedSessions(t *testing.T) {
+	r := newComboRig(t, map[string][]string{"a": {"status:429 x", "say:from a"}})
+	r.withAgent(t, &memberAgent{})
+	r.combo(t, enum.ComboOrdered, "a", "claude")
+	r.mustServe(t, r.send(t, "one"), "claude", "from claude")
+	r.mustServe(t, r.send(t, "two"), "a", "from a")
+	gone := &recordingAgentRuntime{}
+	r.d.AgentRuntime = gone
+	runDelete(t, r.d)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, _, discarded := gone.snapshot(); len(discarded) == 1 {
+			return
+		} else if time.Now().After(deadline) {
+			t.Fatalf("discarded %q, want the parked session", discarded)
 		}
 	}
 }

@@ -66,3 +66,28 @@ func TestConfiguredCatalogDefaultPrefersChatSetting(t *testing.T) {
 		}
 	}
 }
+
+// Combos are offered after the models, by name, and are typed as
+// combo/<name>; the chat reads a combo's name, never its id.
+func TestConfiguredCatalogOffersCombos(t *testing.T) {
+	catalog := ConfiguredCatalog{
+		Agents:    catalogAgents{{ID: "cursor", Name: "Cursor"}},
+		Providers: catalogProviders{},
+		Combos: func(context.Context) (map[string]string, error) {
+			return map[string]string{"combo_1": "Travel mode", "combo_2": "Always answers"}, nil
+		},
+	}
+	choices, err := catalog.Choices(t.Context())
+	if err != nil || len(choices) != 3 {
+		t.Fatalf("choices = %+v, %v", choices, err)
+	}
+	for i, want := range []struct{ name, text, id string }{
+		{"combo/always-answers", "Always answers (model combo)", "combo_2"},
+		{"combo/travel-mode", "Travel mode (model combo)", "combo_1"},
+	} {
+		got := choices[i+1].Runtime
+		if useName(got) != want.name || got.String() != want.text || got.ProviderID != "combo" || got.ModelID != want.id {
+			t.Errorf("choice %d = %+v, typed %q", i, got, useName(got))
+		}
+	}
+}

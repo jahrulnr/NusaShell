@@ -2317,3 +2317,60 @@ func TestDeferredSendSealsTurnQueued(t *testing.T) {
 		}
 	}
 }
+
+// A combo moving on reaches a watching tab as turn.switched, and a tab that
+// opens later as a part of the snapshot, both naming the stored line.
+func TestSwitchedReachesLiveAndLateTabs(t *testing.T) {
+	seen, flooded, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	record := valueobject.BindingFallbackNotice{
+		From:  valueobject.BindingEndpoint{ProviderID: "a", ModelID: "m"},
+		To:    valueobject.BindingEndpoint{AgentID: "claude"},
+		Combo: &valueobject.ComboSwitch{ID: "combo_1", Name: "Travel", Passed: []valueobject.ComboPass{{BindingEndpoint: valueobject.BindingEndpoint{ProviderID: "a", ModelID: "m"}, Reason: enum.ComboQuota}}},
+	}
+	h := newHub(t, stubSender{fn: func(_ context.Context, convID, _, _, _ string, onEvent event.TurnEventHandler) (appconversation.SendResult, error) {
+		onEvent(event.NewSwitchedEvent(event.Switched{RecordID: "m_switch", Notice: record}))
+		<-seen
+		// Past the journal's bound, a late watcher is sent the snapshot.
+		for range journalMaxFrames + 64 {
+			onEvent(event.NewDeltaEvent("body"))
+		}
+		close(flooded)
+		<-release
+		return appconversation.SendResult{ConversationID: convID, UserMessagePersisted: true}, nil
+	}})
+	t.Cleanup(func() { close(release) })
+	check := func(raw json.RawMessage) {
+		t.Helper()
+		var p switchedPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.RecordID != "m_switch" || p.BindingFallback.To.AgentID != "claude" || p.BindingFallback.Combo == nil || p.BindingFallback.Combo.Passed[0].Reason != enum.ComboQuota {
+			t.Fatalf("switched = %s", raw)
+		}
+	}
+	ws := dial(t, h)
+	sendCommand(t, ws, `{"type":"turn.send","requestId":"combo","payload":{"providerId":"combo","modelId":"combo_1","content":"hi"}}`)
+	opened := readFrame(t, ws)
+	live := readFrame(t, ws)
+	if live.Type != "turn.switched" {
+		t.Fatalf("frames %q, %q", opened.Type, live.Type)
+	}
+	check(live.Payload)
+	close(seen)
+	<-flooded
+
+	late := dial(t, h)
+	sendCommand(t, late, `{"type":"turn.watch","requestId":"w","conversationId":"`+opened.ConversationID+`","turnId":"`+opened.TurnID+`","afterSeq":-1}`)
+	f := readFrame(t, late)
+	var p struct {
+		Parts []json.RawMessage `json:"parts"`
+	}
+	if err := json.Unmarshal(f.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	if f.Type != "turn.resync_required" || len(p.Parts) != 2 || !strings.Contains(string(p.Parts[0]), `"kind":"switched"`) {
+		t.Fatalf("snapshot = %s %s", f.Type, f.Payload)
+	}
+	check(p.Parts[0])
+}
