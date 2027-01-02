@@ -221,6 +221,10 @@ export function applyFrame(t, f) {
       else t.segments.push({ id: `${t.turnId}:plan`, kind: 'plan', entries: p.entries || [] });
       break;
     }
+    case 'turn.switched':
+      // A combo went on to its next member; the line is stored under this id.
+      t.segments.push({ id: p.recordId, kind: 'fallback', fallback: p.bindingFallback });
+      break;
     case 'turn.media':
       // A picture, sound, or file the agent put in its reply, where it came.
       t.segments.push({ id: `${t.turnId}:${++t.n}`, kind: 'media', attachments: [p] });
@@ -314,6 +318,9 @@ export function snapshotSegments(t, parts) {
         break;
       case 'plan':
         t.segments.push({ id: `${t.turnId}:plan`, kind: 'plan', entries: p.entries || [] });
+        break;
+      case 'switched':
+        t.segments.push({ id: p.recordId || id, kind: 'fallback', fallback: p.bindingFallback });
         break;
       case 'media':
         t.segments.push({ id, kind: 'media', attachments: p.attachments || [] });
@@ -813,7 +820,7 @@ export function liveSegments(live, items) {
     if (x.kind === 'tool' && x.callId) { calls.add(x.callId); byCall.set(x.callId, x); }
     // The frame's recordId names the folded record's message id — never the
     // message's own inputId field, which is the request/acceptance id.
-    if ((x.kind === 'user' || x.kind === 'event') && x.msg?.id) rows.set(x.msg.id, x);
+    if ((x.kind === 'user' || x.kind === 'event' || x.kind === 'fallback') && x.msg?.id) rows.set(x.msg.id, x);
   }
   // The history row is the one on screen once this prefix is dropped, so a
   // later key frame has to land on it or the card would keep the old keys.
@@ -840,6 +847,8 @@ export function liveSegments(live, items) {
   const rest = cut >= 0 ? segments.slice(cut + 1) : segments;
   const kept = [];
   for (const s of rest) {
+    // A combo's switch line goes by the id of its stored line.
+    if (s.kind === 'fallback') { kept.push(rows.get(s.id) || s); continue; }
     if (s.kind !== 'steer') { kept.push(s); continue; }
     // The stored line the fold named, when history holds it: the record wins —
     // it is the full copy, with the annotations and uploads the frame never

@@ -16,6 +16,7 @@ import { Icon } from './icons.js';
 import { cx, Popover, Kbd, Spinner, Marker, usePopoverOpen } from './ui.js';
 import { chatOrigin, provenance, senderHead } from '../lib/turn.js';
 import { SIDES, parentOf } from '../lib/fusions.js';
+import { comboOf, findCombo } from '../lib/combos.js';
 import { ThreadSettingsChip, ContextBar } from './threadsettings.js';
 import { useReferenceChoices, ReferenceMenu, stepSlashTab } from './references.js';
 import { StudioReferences } from './studio-references.js';
@@ -626,6 +627,8 @@ export function Composer({ room }) {
       const f = (s.fusions.items || []).find((x) => x.id === selNow.fusionId);
       if (f?.away) return 'This project uses local models only, and this fusion is not available in it. Pick a local model, or turn the switch off in the project settings.';
     }
+    const combo = findCombo(s, comboOf(selNow));
+    if (combo) return combo.refused?.localOnly || '';
     if (selNow.providerId && selNow.modelId) {
       const m = (s.providers.items.find((g) => g.id === selNow.providerId)?.models || []).find((x) => x.id === selNow.modelId);
       if (m?.away) return localModelsRefusedText(m.away, selNow.providerId, selNow.modelId);

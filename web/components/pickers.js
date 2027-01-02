@@ -8,6 +8,7 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact/htm-p
 import { state, useStore, toast } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { selection, setSelection, setFusion, loadProviders, loadAgents, loadAgentModels, isBusy, loadAgentOptions, sessionOptionValue, setSessionOption, agentOptionMap, setStudioModel, studioKind, isBossRoom, loadFusions } from '../lib/chat.js';
+import { comboAway, comboAwayText, comboGone, comboName, comboOf, comboPick, findCombo, memberKey, modeOf } from '../lib/combos.js';
 import { studioModelServes } from '../lib/studio-capabilities.js';
 import { groupCatalogModels, catalogRowBinding, modelRowId, parseBindingKey, rankModels, shortModelName, variantOptions, variantRepick } from '../lib/models.js';
 import { normalizeSearchText, searchMatches } from '../lib/search.js';
@@ -84,6 +85,7 @@ export function agentModelLabel(s, agentId, modelId) {
 // sideLabel names one side of a fusion as a picker row does: the agent and
 // the model it runs, or the provider model.
 export function sideLabel(s, side) {
+  if (comboOf(side)) return comboName(s, comboOf(side));
   if (side?.agentId) {
     const name = s.agents.items.find((x) => x.id === side.agentId)?.name || side.agentId;
     return side.modelId ? `${name} · ${modelRowId(side.modelId)}` : name;
@@ -150,7 +152,7 @@ const storedRowKeys = (index, keys, row) => {
 // and only model/fusion/bare rows activate. The callbacks are module-level
 // so WindowedList's layout memo keeps its keyOf dependency stable.
 const pickerItemKey = (item) => item.key;
-const pickerItemSelectable = (item) => !item.away && (item.t === 'model' || item.t === 'fusion' || item.t === 'bare');
+const pickerItemSelectable = (item) => !item.away && (item.t === 'model' || item.t === 'fusion' || item.t === 'combo' || item.t === 'bare');
 
 // roomLocalOnly answers whether the room a picker writes for sits under a
 // project's local-models-only rule (ADR-0021): an existing room's info
@@ -165,6 +167,8 @@ const PICKER_GROUP_VISIBLE = 5;
 // the Lead + sidekick hint as its badge, five rows, then Show all. Its
 // expanded-set key follows the kind:id convention every group uses.
 const FUSION_GROUP = { kind: 'fusion', id: 'fusions', name: 'Fusions' };
+// Model combos list the same way, above the fusions.
+const COMBO_GROUP = { kind: 'combo', id: 'combos', name: 'Combos' };
 
 // studioCatalogGroups is the studio picker's catalog read: exactly the
 // models that positively serve the room's medium, broken providers out —
@@ -177,7 +181,7 @@ export function studioCatalogGroups(providers, kind, needle = '') {
   }).filter((x) => x.models.length);
 }
 
-export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, placement = 'top-end', localOnly = false, optional = false }) {
+export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, allowCombo = false, placement = 'top-end', localOnly = false, optional = false }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   // The agent-gone card asks for this picker by raising room.pickAgents: one
@@ -219,13 +223,15 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
     : fusionReady ? ((s.fusions.items.find((x) => x.id === fusionSel) || {}).name || `${fusionSel} (no longer offered)`)
     : fusionSel;
 
+  const combo = comboOf(sel);
+
   const press = usePopoverTrigger(open, setOpen);
   const info = simple ? {} : room.info || {};
   const healthRuntime = info.runtime || sel.runtime;
   const broken = isBindingBroken(info);
   const checked = catalogChecked(s, healthRuntime);
   const failed = catalogFailed(s, healthRuntime);
-  const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
+  const storedLabel = combo ? comboName(s, combo) : sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
   const label = fusionLabel || (fusion ? fusion.name : chipName(storedLabel, info, checked));
   const chosen = sel.runtime === 'agent' || sel.runtime === 'fusion' || !!((sel.runtime === 'harness' || sel.runtime === 'studio') && sel.modelId);
   // The record's pending is the pick that applies to the next turn — the
@@ -237,12 +243,13 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       data-binding=${broken ? 'broken' : 'ok'}
       title=${broken && failed ? COULD_NOT_CHECK : label}
       aria-label=${label}
-      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : optional ? 'text-muted' : 'text-warn', broken && checked && 'text-warn')}>
+      class=${cx('flex min-w-0 items-center gap-1.5 h-8 px-2.5 rounded-lg text-sm hover:bg-hover max-w-[44vw] sm:max-w-64', chosen ? 'text-fg' : optional ? 'text-muted' : 'text-warn', ((broken && checked) || comboGone(s, combo)) && 'text-warn')}>
       ${fusion || fusionSel ? html`<${Icon} name="link" size=${14} class="text-accent shrink-0" />`
+        : combo ? html`<${Icon} name="shuffle" size=${14} class="text-accent shrink-0" />`
         : studio ? html`<${Icon} name=${studio === 'speech' ? 'volume' : studio} size=${14} class="text-accent shrink-0" />`
           : sel.runtime === 'agent' && html`<${Icon} name="bot" size=${14} class="text-faint shrink-0" />`}
       <span class="truncate">${label}</span>
-      ${!owned && sel.runtime === 'harness' && sel.effort && sel.effort !== 'default' && html`<span class="text-faint shrink-0">${sel.effort}</span>`}
+      ${!owned && !combo && sel.runtime === 'harness' && sel.effort && sel.effort !== 'default' && html`<span class="text-faint shrink-0">${sel.effort}</span>`}
       ${!owned && (pending?.runtime === 'agent' || pending?.runtime === 'harness') && html`<span class="text-faint shrink-0 text-2xs">next turn</span>`}
       <${Icon} name="chevronDown" size=${14} class="text-faint" />
     </button>
@@ -250,7 +257,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
       aria-label="Retry checking this model" title=${COULD_NOT_CHECK}
       class="text-xs text-accent shrink-0 px-1">Retry</button>`}
     <${Popover} open=${open} onClose=${() => setOpen(false)} layer="top" placement=${placement} label="Choose model" scroll="list" class="sm:w-[400px]">
-      <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion} localOnly=${localOnly}
+      <${ModelBody} room=${room} value=${value} onPick=${onPick} simple=${simple} allowFusion=${allowFusion} allowCombo=${allowCombo} localOnly=${localOnly}
         onClose=${() => setOpen(false)} active=${agentJump} />
     </${Popover}>
   </div>`;
@@ -262,7 +269,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
 // picker keeps the trigger and the open state; the body mounts with the
 // popover, so its state is per open. `active` is the picker's agent-jump
 // counter — a raise re-arms the agent scope and scroll on the next render.
-export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, onClose, active = 0, showEffort = true, showAgentOptions = true, localOnly = false }) {
+export function ModelBody({ room, value, onPick, simple = false, allowFusion = false, allowCombo = false, onClose, active = 0, showEffort = true, showAgentOptions = true, localOnly = false }) {
   const s = useStore();
   // A room picker reads the rule off the room (or the fresh thread's
   // project); a form field's caller passes it — the automation editor knows
@@ -307,6 +314,12 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     ? (s.fusions.status === 'ready' ? s.fusions.items : [])
     : (!simple && !studio ? s.fusions.items : [])),
   [fusionPick, s.fusions.status, s.fusions.items, simple, studio]);
+  // Combos follow the same rule.
+  const comboSel = comboOf(sel);
+  const comboOffer = useMemo(() => (simple
+    ? (allowCombo && s.combos.status === 'ready' ? s.combos.items : [])
+    : (studio ? [] : s.combos.items)),
+  [simple, allowCombo, studio, s.combos.status, s.combos.items]);
   // In controlled use the owner of the dialog stores the pick; in a room the
   // room binding store owns it. The rows themselves are one implementation.
   // A simple picker is a form field with no controls under its list, so a
@@ -388,7 +401,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     });
   };
   useEffect(() => {
-    if (simple || studio || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
+    if (simple || studio || sel.runtime === 'agent' || comboSel || !sel.providerId || !sel.modelId) return;
     const key = sel.providerId + '|' + sel.modelId;
     if (upstreamCache.has(key)) {
       const list = upstreamCache.get(key);
@@ -404,7 +417,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
   // cached answer and re-read quietly — the open picker's query, highlight,
   // scroll, and pick are state this never touches.
   useFreshness(['provider'], () => {
-    if (simple || studio || sel.runtime === 'agent' || !sel.providerId || !sel.modelId) return;
+    if (simple || studio || sel.runtime === 'agent' || comboSel || !sel.providerId || !sel.modelId) return;
     const key = sel.providerId + '|' + sel.modelId;
     upstreamCache.delete(key);
     readUpstreams(key, true);
@@ -530,10 +543,11 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
   const chips = useMemo(() => {
     const out = [{ id: '', name: 'All' }];
     if (recentRows.length) out.push({ id: 'sec:recent', name: 'Recent' });
+    if (comboOffer.length) out.push({ id: 'sec:combos', name: 'Combos' });
     if (fusionOffer.length) out.push({ id: 'sec:fusions', name: 'Fusions' });
     for (const c of catalog.scopes.slice(1)) out.push(c);
     return out;
-  }, [catalog, recentRows, fusionOffer]);
+  }, [catalog, recentRows, comboOffer, fusionOffer]);
 
   // The flat item list is the picker's one derived collection: an empty
   // query shows Current, Recent, Pinned, then collapsed provider/agent
@@ -580,14 +594,26 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     // The provider/agent status notes belong to the model scopes: the
     // Recent and Fusions chips list their own rows only. The broken-
     // binding banner above stays on every scope.
-    const secScope = scope === 'sec:recent' || scope === 'sec:fusions';
+    const secScope = scope.startsWith('sec:');
     if (!secScope) {
       if (loading && !catalog.groups.length) out.push({ key: 'note:loading', t: 'note', note: 'loading' });
       if (provs.status === 'error') out.push({ key: 'note:perr', t: 'note', note: 'error', which: 'providers', title: 'Providers unavailable', message: provs.error });
       if (!studio && agents.status === 'error') out.push({ key: 'note:aerr', t: 'note', note: 'error', which: 'agents', title: 'Agents unavailable', message: agents.error });
-      if (nothing && !(fusionPick && fusionOffer.length > 0)) {
+      if (nothing && !comboOffer.length && !(fusionPick && fusionOffer.length > 0)) {
         out.push({ key: 'note:nothing', t: 'note', note: 'nothing' });
       }
+    }
+
+    // Combos list like the fusions below, and ahead of them.
+    const comboMatch = (c) => searchMatches([c.name, c.description, ...c.members.map((m) => sideLabel(s, m))].join(' '), q);
+    const comboItem = (c, key) => ({ key, t: 'combo', c, active: !sel.fusionId && comboSel === c.id,
+      away: comboAway(c, { remote: awayRule, moving: awayMove, localOnly: localRule }) });
+    const flatCombos = (scope === 'sec:combos' || (scope === '' && searching))
+      ? comboOffer.filter(comboMatch).map((c) => comboItem(c, 'combo:' + c.id)) : [];
+    for (const it of flatCombos) out.push(it);
+    if (scope === 'sec:combos') {
+      if (searching && !flatCombos.length) out.push({ key: 'note:cmbno', t: 'note', note: 'noresults', text: `No combos match “${q}”.` });
+      return out;
     }
 
     // Fusions list under All — flat hits ahead of the models on a query,
@@ -629,7 +655,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       }
       // "No models match" only when the scope matched nothing at all — a
       // list of fusion hits is an answer, not an empty one.
-      if (!ranked.length && !flatFusions.length) out.push({ key: 'note:nores', t: 'note', note: 'noresults', text: `No models match “${q}”.` });
+      if (!ranked.length && !flatFusions.length && !flatCombos.length) out.push({ key: 'note:nores', t: 'note', note: 'noresults', text: `No models match “${q}”.` });
       return out;
     }
 
@@ -651,6 +677,12 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         if (cf) {
           out.push({ key: 'sec:cur', t: 'section', sec: 'cur' });
           out.push(fusionItem(cf, 'sec:cur:row'));
+        }
+      } else if (comboSel) {
+        const cc = comboOffer.find((c) => c.id === comboSel);
+        if (cc) {
+          out.push({ key: 'sec:cur', t: 'section', sec: 'cur' });
+          out.push(comboItem(cc, 'sec:cur:row'));
         }
       } else {
         let curRow = null;
@@ -692,12 +724,13 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       // Lead + sidekick hint as its badge, five rows, then Show all. A
       // selected fusion stays in it, the way a current model stays in its
       // provider group — there is no dedup against groups.
-      if (fusionOffer.length) {
-        const open = expanded.has('fusion:fusions');
-        const shown = open ? fusionOffer : fusionOffer.slice(0, PICKER_GROUP_VISIBLE);
-        out.push({ key: 'head:fusion:fusions', t: 'group', grp: FUSION_GROUP });
-        for (const f of shown) out.push(fusionItem(f, 'grp:fusion:fusions:' + f.id));
-        if (fusionOffer.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:fusion:fusions', t: 'more', grp: FUSION_GROUP, expanded: open, total: fusionOffer.length });
+      for (const [grp, offer, item] of [[COMBO_GROUP, comboOffer, comboItem], [FUSION_GROUP, fusionOffer, fusionItem]]) {
+        if (!offer.length) continue;
+        const gk = grp.kind + ':' + grp.id;
+        const open = expanded.has(gk);
+        out.push({ key: 'head:' + gk, t: 'group', grp });
+        for (const x of open ? offer : offer.slice(0, PICKER_GROUP_VISIBLE)) out.push(item(x, 'grp:' + gk + ':' + x.id));
+        if (offer.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:' + gk, t: 'more', grp, expanded: open, total: offer.length });
       }
     }
     const scoped = scope ? catalog.groups.filter((g) => g.scopeId === scope) : catalog.groups;
@@ -715,20 +748,20 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       if (grp.unknown) out.push({ key: 'ast:' + gk + ':unknown', t: 'note', note: 'agent-unknown', grp });
       if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: awayRule ? 'ssh' : (awayMove ? 'ssh_move' : (localRule ? 'agent' : '')) });
     }
-    if (!loading && !nothing && !catalog.groups.length && !(fusionPick && fusionOffer.length > 0)) {
+    if (!loading && !nothing && !catalog.groups.length && !comboOffer.length && !(fusionPick && fusionOffer.length > 0)) {
       out.push({ key: 'note:empty', t: 'note', note: 'empty' });
     }
     return out;
-  }, [catalog, recentRows, pinRows, pinnedRowKeys, fusionOffer, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, awayRule, awayMove,
+  }, [catalog, recentRows, pinRows, pinnedRowKeys, comboOffer, fusionOffer, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, awayRule, awayMove,
     provs.status, provs.error, agents.status, agents.error]);
   itemsRef.current = items;
 
-  // A Recent or Fusions chip can disappear under the open picker — the
+  // A Recent, Combos, or Fusions chip can disappear under the open picker — the
   // last recent left the catalog, the last fusion was deleted — and its
   // scope falls back to All. Provider and agent scopes never fall back:
   // the agent jump relies on them.
   useEffect(() => {
-    if ((scope === 'sec:recent' || scope === 'sec:fusions') && !chips.some((c) => c.id === scope)) setScope('');
+    if (scope.startsWith('sec:') && !chips.some((c) => c.id === scope)) setScope('');
   }, [scope, chips]);
 
   // Opened for an agent: the chip scopes the list to that agent, so its
@@ -776,6 +809,9 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     } else if (item.t === 'bare') {
       const aid = item.row ? item.row.agentId : item.grp.id;
       choose({ runtime: 'agent', agentId: aid, providerId: '', modelId: '', effort: 'default', upstream: '', fusionId: '' });
+    } else if (item.t === 'combo') {
+      if (!item.active) choose({ ...comboPick(item.c.id), fusionId: '' });
+      onClose();
     } else if (item.t === 'fusion') {
       const f = item.f;
       if (fusionPick) { if (!item.active) choose({ runtime: 'fusion', fusionId: f.id, agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '' }); }
@@ -876,7 +912,8 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         return html`<div class="px-3 pt-2 pb-1 text-2xs text-faint flex items-center gap-1.5" data-picker-kind=${grp.kind}>
           <span class="truncate">${grp.name}</span>
           ${grp.kind === 'agent' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">ACP</span>`
-            : grp.kind === 'fusion' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">Lead + sidekick</span>` : null}
+            : grp.kind === 'fusion' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">Lead + sidekick</span>`
+            : grp.kind === 'combo' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">Goes on to the next model</span>` : null}
           ${grp.broken && html`<span class="text-bad">· broken</span>`}
           ${grp.status === 'loading' && html`<${Spinner} size=${11} />`}
         </div>`;
@@ -922,6 +959,20 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           class=${cx('w-full flex items-center gap-2 px-3 h-8 text-left', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
           <span class="flex-1 truncate ${item.away ? '' : 'text-muted'}">This agent lists no models; it runs its own choice</span>
           ${item.away && html`<span class="text-2xs text-faint shrink-0">${reason}</span>`}
+          ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
+        </button>`;
+      }
+      case 'combo': {
+        const c = item.c;
+        const reason = item.away ? AWAY_REASON[item.away] : '';
+        return html`<button type="button" data-combo-row disabled=${!!item.away} title=${comboAwayText(c, item.away) || reason || undefined}
+          class=${cx('w-full flex items-center gap-2 px-3 py-1.5 text-left', item.away ? 'text-faint cursor-not-allowed' : 'hover:bg-hover', (item.active || hi) && 'bg-hover')}>
+          <${Icon} name="shuffle" size=${14} class=${item.away ? 'text-faint shrink-0' : 'text-accent shrink-0'} />
+          <span class="flex-1 min-w-0">
+            <span class="block truncate" title=${c.name}>${c.name}</span>
+            <span class="block truncate text-2xs text-faint">${modeOf(c.mode).label}: ${c.members.map((m) => sideLabel(s, m)).join(', ')}</span>
+          </span>
+          ${item.away && html`<span class="text-2xs text-faint shrink-0 max-w-[38%]">${reason}</span>`}
           ${item.active && html`<${Icon} name="check" size=${14} class="text-accent" />`}
         </button>`;
       }
@@ -974,6 +1025,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           data-scroll="list" ariaLabel="Models" />
       </div>
       ${!simple && fusion && html`<${FusionSummary} s=${s} fusion=${fusion} room=${room} sideRoom=${false} close=${onClose} />`}
+      ${!simple && !fusion && findCombo(s, comboSel) && html`<${ComboSummary} s=${s} combo=${findCombo(s, comboSel)} info=${info} remote=${awayRule} localOnly=${localRule} close=${onClose} />`}
       ${!studio && !owned && !simple && (cur || (showAgentOptions && sel.runtime === 'agent')) && html`<div data-scroll="controls" class="shrink-0 min-h-0 overflow-y-auto border-t border-line bg-raised" style=${{ maxHeight: 'calc(var(--panel-room) * 0.4)' }}>
       ${cur && html`<div class="px-3 py-2.5 grid grid-cols-2 gap-x-3 gap-y-2">
         ${showEffort && html`<${EffortField} room=${room} />`}
@@ -1032,6 +1084,10 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
         ${!studio && html`<a href="#/settings/agents" onClick=${onClose}
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
           <${Icon} name="bot" size=${14} /> Agents
+        </a>`}
+        ${(!simple || allowCombo) && !studio && html`<a href="#/settings/combos" onClick=${onClose}
+          class="flex-1 flex items-center justify-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
+          <${Icon} name="shuffle" size=${14} /> Combos
         </a>`}
         ${(!simple || allowFusion) && !studio && html`<a href="#/settings/fusions" onClick=${onClose}
           class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
@@ -1245,6 +1301,23 @@ function FusionSummary({ s, fusion, room, sideRoom, close }) {
       <a href=${'#/settings/fusions/' + encodeURIComponent(fusion.id)} onClick=${close} class="text-accent hover:underline">Edit fusion</a>
       ${sideLinks}
     </div>
+  </div>`;
+}
+
+// ComboSummary says what a room's combo is made of, in order: which member
+// answered last and which ones this place passes over.
+function ComboSummary({ s, combo, info, remote, localOnly, close }) {
+  const last = info.comboId === combo.id && (info.agentId || info.modelId) ? memberKey(info.agentId
+    ? { agentId: info.agentId, modelId: info.modelId } : { providerId: info.providerId, modelId: info.modelId }) : '';
+  const skip = (m) => m.skips.here || (remote && m.skips.remote) || (localOnly && m.skips.localOnly) || '';
+  return html`<div data-combo-summary class="shrink-0 bg-raised px-3 py-2.5 flex flex-col gap-1.5 text-xs border-t border-line max-h-44 overflow-y-auto">
+    ${combo.members.map((m, i) => html`<div key=${memberKey(m)} class="flex items-center gap-2 min-w-0">
+      <span class="shrink-0 text-faint w-4 tabular-nums">${i + 1}</span>
+      <span class=${cx('truncate min-w-0', skip(m) && 'text-faint line-through')}>${sideLabel(s, m)}</span>
+      ${skip(m) ? html`<span class="shrink-0 text-faint">passed over here</span>`
+        : memberKey(m) === last && html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4 text-muted">Answered last</span>`}
+    </div>`)}
+    <div><a href=${'#/settings/combos/' + encodeURIComponent(combo.id)} onClick=${close} class="text-accent hover:underline">Edit combo</a></div>
   </div>`;
 }
 

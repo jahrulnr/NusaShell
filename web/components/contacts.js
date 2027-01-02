@@ -10,6 +10,7 @@ import { askConfirm, toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { useFreshness } from '../lib/freshness.js';
 import { loadAgents, loadProviders } from '../lib/chat.js';
+import { COMBO_PROVIDER } from '../lib/combos.js';
 import { ACP_CONTACT_NOTICE, BROWSER_IDENTITY, EXEC_GUARD_ADVICE, GRANT_ABSENT, GRANT_EFFECT, GRANT_INERT, GRANT_MCP_RULE, GRANT_NO_PROMISE, GUARD_MATRIX_ACP, GUARD_MATRIX_PROVIDER, GUARD_OFF, GUARD_OFF_GRANTS } from '../lib/disclosures.js';
 import { Icon } from './icons.js';
 import { cx, Button, Card, Checkbox, ErrorBlock, Field, PageHeader, Select, Spinner, TextArea, TextInput, Toggle, relTime } from './ui.js';
@@ -1542,6 +1543,7 @@ const servingModelKind = (m) => (m?.agent ? 'agent' : m?.provider ? 'harness' : 
 function ServingModelPicker({ value, onChange, runtimes, chatModel }) {
   const s = useStore();
   const options = [{ value: '', text: 'Default (Chat channels model)' }];
+  for (const c of s.combos.items || []) options.push({ value: `${COMBO_PROVIDER}/${c.id}`, text: `${c.name} (combo)` });
   for (const a of s.agents.items || []) if (a.id) options.push({ value: `agent:${a.id}`, text: `${a.name || a.id} (agent)` });
   for (const p of s.providers.items || []) {
     if (p.broken) continue;

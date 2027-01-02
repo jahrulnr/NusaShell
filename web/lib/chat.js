@@ -26,6 +26,7 @@ import { computerInstallFrame } from './computer.js';
 import { llamaFrame } from './llama.js';
 import { dockerFrame, loadDockerContainers, loadDockerTemplates, offComputer } from './docker.js';
 import { rememberOptionCatalog, fusionHasAgent, SIDES, sideRole, parentField, parentOf, sidePicked } from './fusions.js';
+import { boundTo, comboGone, comboName, comboOf, COMBO_PROVIDER } from './combos.js';
 import { modelRowId } from './models.js';
 import { createPagedCollection } from './paged.js';
 
@@ -775,6 +776,7 @@ export function start() {
   const agentsRead = loadAgents();
   loadPersonas();
   loadFusions();
+  loadCombos();
   loadSSHTargets();
   void loadDockerTemplates({ quiet: true });
   void loadDockerContainers({ quiet: true });
@@ -1350,7 +1352,7 @@ export async function setPersona(r, id) {
     const now = selection(r);
     const moved = bind && (now.modelId !== before.modelId || now.agentId !== before.agentId || now.providerId !== before.providerId);
     const next = isBusy(r) ? ' from the next turn' : '';
-    const model = now.runtime === 'agent'
+    const model = comboOf(now) ? comboName(state, comboOf(now)) : now.runtime === 'agent'
       ? state.agents.items.find((x) => x.id === now.agentId)?.name || now.agentId
       : state.providers.items.find((x) => x.id === now.providerId)?.models.find((m) => m.id === now.modelId)?.name || now.modelId;
     // The pickers show the pick; only its delay needs saying.
@@ -1366,6 +1368,11 @@ export async function setPersona(r, id) {
 
 export function loadFusions(opts) {
   return loadList(state.fusions, async () => (await api.fusions()).items || [], { quiet: quietArg(opts) });
+}
+
+// loadCombos reads the model combos the pickers and their settings page share.
+export function loadCombos(opts) {
+  return loadList(state.combos, async () => (await api.combos()).items || [], { quiet: quietArg(opts) });
 }
 
 // loadSSHTargets reads the machine list the settings page and the
@@ -2070,7 +2077,12 @@ function resolveSelection(r) {
   // the running turn still uses. The kind is the server's runtime field.
   const pend = r.info?.pending;
   const info = r.info;
-  const bound = knownKind(info) === 'agent'
+  // A room on a combo runs on the combo; the model it names beside it is the
+  // member that served last, and effort belongs to each member. Once the
+  // combo is deleted, that member is what the room runs on.
+  const bound = info?.comboId && !(comboGone(state, info.comboId) && (info.modelId || info.agentId))
+    ? { runtime: 'harness', ...boundTo(info), effort: '', upstream: '' }
+    : knownKind(info) === 'agent'
     ? { runtime: 'agent', agentId: info.agentId, modelId: info.modelId }
     : knownKind(info) === 'studio'
       ? { runtime: 'studio', providerId: info.providerId, modelId: info.modelId }
@@ -2115,6 +2127,7 @@ function resolveSelection(r) {
   // draft or in the default keeps its own resolution, and a started
   // thread keeps its binding — the server owns its fallback.
   const catalogLive = (providerId, modelId) => {
+    if (providerId === COMBO_PROVIDER) return !comboGone(state, modelId);
     const prov = (state.providers.items || []).find((x) => x.id === providerId);
     return !!prov && (prov.models || []).some((m) => m.id === modelId);
   };
@@ -2805,7 +2818,7 @@ let writes = 0;
 // what a stream of refreshes does all day. A different key is a change, and
 // the record is applied.
 const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 'sandboxed', 'label', 'runtime', 'providerId', 'modelId',
-  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'sidekickId', 'sidekickOf', 'criticId', 'criticOf', 'watchOf', 'sideFusionId', 'workspace', 'environment', 'environmentTargetId', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
+  'agentId', 'studio', 'studioOptions', 'studioParams', 'effort', 'upstream', 'personaId', 'fusionId', 'comboId', 'sidekickId', 'sidekickOf', 'criticId', 'criticOf', 'watchOf', 'sideFusionId', 'workspace', 'environment', 'environmentTargetId', 'messageCount', 'activeTurnId', 'activeTurnKind', 'pending', 'turnActive', 'compacting',
   'lifecycle', 'agentClass', 'retry', 'retryAt', 'agentMessage',
   // Binding health is a fact about the room a pull can change (a provider or
   // agent deleted elsewhere): without these two, sameRecords() would call the
@@ -2873,7 +2886,7 @@ async function persistSelection(r, s, bindModel = true) {
     ? { agentId: s.agentId, ...(s.modelId ? { modelId: s.modelId } : {}) }
     : studio
       ? { ...(bindModel ? { providerId: s.providerId, modelId: s.modelId } : {}), studio: studioKind(r) }
-      : { ...(bindModel ? { providerId: s.providerId, modelId: s.modelId } : {}), effort: s.effort, upstream: s.upstream };
+      : { ...(bindModel ? { providerId: s.providerId, modelId: s.modelId } : {}), ...(comboOf(s) ? {} : { effort: s.effort, upstream: s.upstream }) };
   try {
     applyRoomInfo(await api.annotate(r.id, body));
     if (showsHeartbeat(r)) loadBoss();
@@ -2884,7 +2897,9 @@ async function persistSelection(r, s, bindModel = true) {
     // for the next turn — either way the DTO shows it, so the override goes.
     // Neither naming it means the pick was stored somewhere the record does
     // not say: keep showing it rather than snap back to the old binding.
-    const names = (x) => agent
+    const names = (x) => comboOf(s) || x?.comboId
+      ? comboOf(s) !== '' && comboOf(boundTo(x)) === comboOf(s)
+      : agent
       ? x?.runtime === 'agent' && x?.agentId === s.agentId && (s.modelId ? x?.modelId === s.modelId : true)
       : studio
         ? x?.runtime === 'studio' && x?.providerId === s.providerId && x?.modelId === s.modelId
@@ -2936,9 +2951,12 @@ function turnPayload(r, extra, resend = false) {
   } else {
     if (s.providerId && s.modelId) { p.providerId = s.providerId; p.modelId = s.modelId; }
     // Always named, "default" included: absent means "the room's own", and
-    // the picker saying default must not be read as that.
-    p.effort = s.effort;
-    if (s.upstream) p.upstream = s.upstream;
+    // the picker saying default must not be read as that. A combo's members
+    // carry their own.
+    if (!comboOf(s)) {
+      p.effort = s.effort;
+      if (s.upstream) p.upstream = s.upstream;
+    }
   }
   if (s.workspace !== (r.info?.workspace || '')) p.workspace = s.workspace;
   // The environment pick rides the turn only when it differs from the
@@ -3775,6 +3793,10 @@ onResourceChange('fusion', async ({ all }) => {
   loadAgentOptions(visible, { force: true });
 });
 onResourceChange('agent', () => { if (listLoaded(state.agents)) loadAgents({ quiet: true }); });
+// What a combo passes over follows the providers and agents it names.
+for (const kind of ['combo', 'provider', 'agent']) {
+  onResourceChange(kind, () => { if (listLoaded(state.combos)) loadCombos({ quiet: true }); });
+}
 onResourceChange('ssh-target', () => { if (listLoaded(state.sshTargets)) loadSSHTargets({ quiet: true }); });
 // The settings document carries the new-thread default; one cheap read
 // keeps the composer honest after any settings write.
@@ -4141,7 +4163,7 @@ function onActivity(f) {
   // queue acceptance, and an opened edge record nothing.
   if ((p.state === 'completed' || p.state === 'failed') && p.inputId && queuedInputs.has(p.inputId)) {
     untrackQueuedInput(p.inputId);
-    if (p.binding && claimRecentTurn(f.turnId)) recordRecentBinding(p.binding);
+    if (p.binding && claimRecentTurn(f.turnId) && !state.rooms[f.conversationId]?.info?.comboId) recordRecentBinding(p.binding);
   }
   refreshConversationsSoon();
   // A fusion peer's turn moving changes the other room's tray row. The peer
@@ -4203,8 +4225,9 @@ async function onTerminal(r, f) {
   // only moment a model becomes a recent. Queue accepts, turn.opened,
   // and terminals without a binding (refused or pre-dispatch) record
   // nothing; a replayed terminal or its activity mirror rewrites the
-  // same turn's claim, never a second record.
-  if (p.binding && claimRecentTurn(f.turnId)) recordRecentBinding(p.binding);
+  // same turn's claim, never a second record. A combo picked the model its
+  // turn ran on, not the owner.
+  if (p.binding && claimRecentTurn(f.turnId) && !r.info?.comboId) recordRecentBinding(p.binding);
   // A live session's options differ from the agent's probe, so the list the
   // controls show is read again once the turn that used it ends.
   loadAgentOptions(r, { force: true });

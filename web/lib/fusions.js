@@ -2,6 +2,8 @@
 // words, what a side saves and what it keeps when its runtime changes. Pure,
 // so the rules are testable without a page.
 
+import { comboOf } from './combos.js';
+
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 // The agent option catalogs the editor has read, by agent id: each option's
@@ -28,6 +30,7 @@ export function sideEffort(side) {
     if (!pick) return 'Default effort';
     return optionOf(pick)?.choices?.find((c) => c.value === pick.value)?.name || pick.value || 'Default effort';
   }
+  if (comboOf(side)) return 'Each model its own';
   if (side?.providerId && side.effort) return cap(side.effort);
   return 'Default effort';
 }

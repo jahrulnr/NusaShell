@@ -644,6 +644,10 @@ export const api = {
   createFusion: (body) => request('POST', '/api/fusions', { body }),
   saveFusion: (fid, body) => request('PUT', `/api/fusions/${id(fid)}`, { body }),
   deleteFusion: (fid) => request('DELETE', `/api/fusions/${id(fid)}`),
+  combos: () => request('GET', '/api/combos'),
+  createCombo: (body) => request('POST', '/api/combos', { body }),
+  saveCombo: (cid, body) => request('PUT', `/api/combos/${id(cid)}`, { body }),
+  deleteCombo: (cid) => request('DELETE', `/api/combos/${id(cid)}`),
   sshTargets: () => request('GET', '/api/ssh-targets'),
   createSSHTarget: (body) => request('POST', '/api/ssh-targets', { body }),
   // saveSSHTarget replaces the whole record: the caller sends the stored

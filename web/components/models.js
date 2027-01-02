@@ -9,6 +9,7 @@ import { searchMatches } from '../lib/search.js';
 import { readingConsent, rolePatch, offlineRolePatch, setReadingConsent, setRoleEffort, useSettingsDoc, roleValue } from '../lib/settings.js';
 import { offlineSnapshot, subscribeOffline, loadOffline } from '../lib/offline.js';
 import { applyModelSettings, loadAgentModels, loadFusions, setProviderModelOptions, navigate } from '../lib/chat.js';
+import { COMBO_PROVIDER } from '../lib/combos.js';
 import { modelPresets, presetHref } from '../lib/modelpresets.js';
 import { acceptsInput, acceptsOutput } from '../lib/studio-capabilities.js';
 import { ACP_CONTACT_DETAIL, ACP_CONTACT_RISK, ROLE_OFF } from '../lib/disclosures.js';
@@ -24,13 +25,13 @@ import { OfflineSpeech, OfflineVoice } from './offline.js';
 // someone says otherwise; every other role takes only the models typed for
 // it, so an embedding picker never offers a chat model.
 export const ROLES = [
-  { id: 'threads', tab: 'text', icon: 'plus', title: 'New threads', agents: true, effort: true, kinds: ['text', 'text-speech'], fusions: true,
+  { id: 'threads', tab: 'text', icon: 'plus', title: 'New threads', agents: true, combos: true, effort: true, kinds: ['text', 'text-speech'], fusions: true,
     desc: 'What a new thread starts on, on every device.',
     none: 'The last one picked in this browser' },
-  { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, effort: true, kinds: ['text', 'text-speech'],
+  { id: 'chat', tab: 'text', icon: 'message', title: 'Chat channels', agents: true, combos: true, effort: true, kinds: ['text', 'text-speech'],
     desc: 'Answers your WhatsApp and Telegram chats.',
     none: 'Automatic · first agent, then first provider' },
-  { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, kinds: ['text', 'text-speech'],
+  { id: 'utility', tab: 'text', icon: 'spark', title: 'Utility', agents: true, combos: true, kinds: ['text', 'text-speech'],
     desc: 'Names threads, drafts commit messages, and suggests memories. A fast, cheap model is enough.',
     none: 'Off' },
   { id: 'guard', tab: 'text', icon: 'shield', title: 'Guard', kinds: ['decision'],
@@ -218,7 +219,7 @@ function roleFits(role, m) {
   return !role.needs || (m.inputModalities || []).includes(role.needs);
 }
 
-export function rolePicker(role, providers = [], agentList = [], value = null, fusionCatalog = { status: 'ready', items: [] }, freeOnly = false) {
+export function rolePicker(role, providers = [], agentList = [], value = null, fusionCatalog = { status: 'ready', items: [] }, freeOnly = false, combos = { status: 'ready', items: [] }) {
   const cur = encode(value);
   const shown = (m) => !freeOnly || m.free === true;
   const groups = providers.filter((p) => !p.broken).map((p) => ({
@@ -234,9 +235,18 @@ export function rolePicker(role, providers = [], agentList = [], value = null, f
   // or failed offers nothing to invent.
   const fusions = !freeOnly && role.fusions && fusionCatalog.items?.length
     ? [{ label: 'Fusions', options: fusionCatalog.items.map((f) => ({ value: 'f:' + f.id, text: f.name || f.id })) }] : [];
-  const options = [{ value: '', text: role.none }, ...agents, ...fusions, ...groups];
+  // A combo is stored as the provider "combo", so it is a provider and a
+  // model to everything but this list.
+  const comboGroup = !freeOnly && role.combos && combos.items?.length
+    ? [{ label: 'Combos', options: combos.items.map((c) => ({ value: encode({ provider: COMBO_PROVIDER, model: c.id }), text: c.name })) }] : [];
+  const options = [{ value: '', text: role.none }, ...comboGroup, ...agents, ...fusions, ...groups];
   const known = options.some((o) => o.value === cur || o.options?.some((x) => x.value === cur));
   if (!cur || known) return options;
+
+  if (value.provider === COMBO_PROVIDER) {
+    const combo = combos.items?.find((c) => c.id === value.model);
+    return [...options, { value: cur, text: combo?.name || (combos.status === 'ready' ? 'Deleted combo' : value.model) }];
+  }
 
   // An assigned fusion the offered list does not hold keeps its own entry:
   // a ready catalog proves it is gone, a loading or failed one does not.
@@ -430,12 +440,13 @@ function RoleCard({ role, value, d, noProvider, onSaved }) {
 
   // Only the thread-opening roles take an effort: an agent carries its own
   // among its session options, and the app's own jobs keep the model default.
-  const takesEffort = !!role.effort;
+  const comboId = value?.provider === COMBO_PROVIDER ? value.model : '';
+  const takesEffort = !!role.effort && !comboId;
   // Agent-only installs get a shorter empty option on Chat channels: there
   // is no provider fallback to name.
   const pickerRole = noProvider && role.id === 'chat'
     ? { ...role, none: 'Automatic · first agent' } : role;
-  const options = [...rolePicker(pickerRole, s.providers.items, s.agents.items, value, s.fusions, freeOnly), ...off.options];
+  const options = [...rolePicker(pickerRole, s.providers.items, s.agents.items, value, s.fusions, freeOnly, s.combos), ...off.options];
   // What the picker actually offers, so the hint below can say which of the
   // two reasons it is: nothing to pick from, or nothing that fits this role.
   const hasProviders = s.providers.items.some((p) => !p.broken);
@@ -522,6 +533,7 @@ function RoleCard({ role, value, d, noProvider, onSaved }) {
     && s.providers.status === 'ready' && s.agents.status === 'ready'
     && !s.providers.items.some((p) => !p.broken && p.models.some((m) => roleFits(role, m)))
     && !(role.agents && s.agents.items.length)
+    && !(role.combos && s.combos.items.length)
     && !(role.fusions && (s.fusions.status !== 'ready' || s.fusions.items.length));
 
   // An agent offers its models only once it runs; ask when one is picked —
@@ -574,6 +586,7 @@ function RoleCard({ role, value, d, noProvider, onSaved }) {
       ${value.model} does not declare “${effort}”, so the provider may ignore it.
       <button type="button" class="underline" onClick=${() => saveEffort('')}>Use the provider default</button>.
     </p>`}
+    ${comboId && html`<p class="text-xs text-faint sm:pl-11">When a model in this combo cannot answer, the next one does. <a class="text-accent hover:underline" href=${'#/settings/combos/' + encodeURIComponent(comboId)}>Edit combo</a></p>`}
     ${fusionId && html`<p class="text-xs text-faint sm:pl-11">New threads start as this fusion’s lead. Its sidekick opens only when the lead first hands work off.</p>`}
     ${am?.status === 'error' && html`<p class="text-xs text-bad sm:pl-11">The agent did not list its models: ${am.error}</p>`}
     ${role.fusions && s.fusions.status === 'error' && html`<p class="text-xs text-bad sm:pl-11">Fusions could not be loaded: ${s.fusions.error}

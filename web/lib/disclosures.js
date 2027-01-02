@@ -115,6 +115,9 @@ export const AWAY_REASON = {
   // The move back to this computer rides the next message; until then the
   // stored thread is still on its machine and refuses an agent.
   ssh_move: 'Send a message on this computer first',
+  // A combo none of whose models can run: all are gone, or none is local.
+  combo_empty: 'No model left in it',
+  combo_cloud: 'No local model in it',
 };
 
 // The composer's refusal line for a fresh thread: an existing room reads

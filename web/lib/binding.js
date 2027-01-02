@@ -128,6 +128,15 @@ export function fallbackOffer(info, catalogs) {
   return name ? `Use ${name}` : '';
 }
 
+// bindingEndName names one end of a stored record: an agent with the model it
+// ran, or a provider's model.
+export function bindingEndName(end, catalogs) {
+  if (!end) return '';
+  if (!end.agentId) return modelLabel(catalogs && catalogs.providers, end.providerId, end.modelId);
+  const name = agentLabel(catalogs && catalogs.agents, end.agentId);
+  return end.modelId ? `${name} · ${end.modelId}` : name;
+}
+
 // fallbackNoticeText is the turn's own row (S7), rendered from the record —
 // never from the message text. Empty when the record is not a fallback.
 export function fallbackNoticeText(record, catalogs) {

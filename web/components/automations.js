@@ -7,6 +7,7 @@ import { useStore, toast, askConfirm, same } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { onResourceChange } from '../lib/freshness.js';
 import { navigate, loadFusions } from '../lib/chat.js';
+import { comboName, comboOf } from '../lib/combos.js';
 import { Icon } from './icons.js';
 import { cx, Button, CopyButton, Dialog, ErrorBlock, EmptyState, Field, IconButton, PageHeader, Popover, Select, Spinner, TextArea, TextInput, Toggle, relTime } from './ui.js';
 import { ReferenceMenuItem, ReferenceSource } from './reference-source.js';
@@ -135,6 +136,7 @@ function runtimeName(s, a) {
     const ag = s.agents.items.find((x) => x.id === a.agentId);
     return `${ag?.name || a.agentId}${a.modelId ? ' · ' + a.modelId : ''} (ACP)`;
   }
+  if (comboOf(a)) return `${comboName(s, comboOf(a))} (Combo)`;
   const g = s.providers.items.find((x) => x.id === a.providerId);
   const m = g?.models.find((x) => x.id === a.modelId);
   return `${m?.name || a.modelId} (API)`;
@@ -545,14 +547,14 @@ function AutomationDialog({ auto: a, automations = [], zone: serverZone, sandbox
       </div>
       ${field('Runs on', html`<div class="flex flex-col gap-1.5">
         ${(!!f.runtime || s.agents.items.length || s.providers.items.some((g) => g.models.length) || (s.fusions.status === 'ready' && s.fusions.items.length > 0))
-          ? html`<${ModelPicker} simple allowFusion placement="bottom-start" value=${f.runtime} onPick=${set('runtime')}
+          ? html`<${ModelPicker} simple allowFusion allowCombo placement="bottom-start" value=${f.runtime} onPick=${set('runtime')}
               localOnly=${!!(f.projectId && (s.projects.items || []).find((p) => p.id === f.projectId)?.localModelsOnly)} />`
           : html`<p class="text-warn text-xs">Add a provider, an agent, or a fusion first.</p>`}
         ${s.fusions.status === 'loading' && html`<div class="flex items-center gap-2 text-faint text-xs"><${Spinner} size=${12} /> Loading fusions…</div>`}
         ${s.fusions.status === 'error' && html`<div class="flex items-center gap-2 text-xs text-bad">${s.fusions.error}
           <button type="button" class="underline" onClick=${() => loadFusions()}>Retry</button></div>`}
       </div>`,
-        'The same provider, agent, and fusion list as the composer; a fusion’s sidekick joins on the first handoff — nothing is picked for you.')}
+        'The same list as the composer: providers, agents, combos, and fusions; a fusion’s sidekick joins on the first handoff — nothing is picked for you.')}
 
       <div class="flex flex-col gap-2 text-sm">
         <span class="text-muted">When</span>

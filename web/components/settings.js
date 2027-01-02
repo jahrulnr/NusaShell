@@ -39,6 +39,7 @@ import { ToolCatalog } from './toolcatalog.js';
 import { Models } from './models.js';
 import { DockerMachines } from './dockermachines.js';
 import { Llama } from './llama.js';
+import { Combos } from './combos.js';
 import { Fusions } from './fusions.js';
 import { heartbeatModel } from './boss.js';
 import { searchSettings } from './settings-index.js';
@@ -62,6 +63,7 @@ export const SECTION_GROUPS = [
     { id: 'providers', label: 'Providers', icon: 'server', desc: 'Model APIs, account sign-ins, and ACP agents', also: ['oauth', 'agents'] },
     { id: 'models', label: 'Models', icon: 'spark', desc: 'Text, image, video, audio roles' },
     { id: 'llama', label: 'llama.cpp', icon: 'chip', desc: 'Models that run on this computer' },
+    { id: 'combos', label: 'Combos', icon: 'shuffle', desc: 'Models that stand in for each other' },
     { id: 'fusions', label: 'Fusions', icon: 'link', desc: 'Lead and sidekick pairs' },
   ] },
   { label: 'Capabilities', items: [
@@ -233,6 +235,7 @@ export function SettingsView() {
         ${(section === 'providers' || section === 'oauth' || section === 'agents') && html`<${ProvidersPage} tab=${section} arg=${s.route.arg} />`}
         ${section === 'models' && html`<${Models} arg=${s.route.arg} />`}
         ${section === 'llama' && html`<${Llama} arg=${s.route.arg} />`}
+        ${section === 'combos' && html`<${Combos} arg=${s.route.arg} />`}
         ${section === 'fusions' && html`<${Fusions} arg=${s.route.arg} />`}
         ${section === 'channels' && html`<${Channels} />`}
         ${section === 'contacts' && html`<${Contacts} />`}

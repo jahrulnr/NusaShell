@@ -151,7 +151,7 @@ export function roleLeaves(role) {
 // rolePatch is what a model picker writes for its role: a provider and a
 // model, an agent for the roles that take one, a fusion for the role that
 // takes one, and an effort only for the roles that have one — an agent or a
-// fusion carries its own, and a role with no model cannot keep one.
+// fusion carries its own, a combo's models carry theirs, and a role with no model cannot keep one.
 export function rolePatch(role, next) {
   const base = rolePath(role);
   const leaves = roleLeaves(role);
@@ -159,7 +159,7 @@ export function rolePatch(role, next) {
   if (leaves.includes(`${base}.provider`)) vals[`${base}.provider`] = next.provider || '';
   if (leaves.includes(`${base}.model`)) vals[`${base}.model`] = next.model || '';
   if (leaves.includes(`${base}.agent`)) vals[`${base}.agent`] = next.agent || '';
-  if (leaves.includes(`${base}.effort`) && (next.agent || next.fusion || !next.provider || !next.model)) {
+  if (leaves.includes(`${base}.effort`) && (next.agent || next.fusion || !next.provider || !next.model || next.provider === 'combo')) {
     vals[`${base}.effort`] = '';
   }
   if (leaves.includes(`${base}.fusion`)) vals[`${base}.fusion`] = next.fusion || '';
