@@ -108,5 +108,7 @@ type PluginFiles interface {
 	// the builtin source kind.
 	ReadMarketplace(ctx context.Context, fsys fs.FS, hostDir string, source valueobject.PluginSource) (name string, entries []valueobject.PluginMarketplaceEntry, suggested []valueobject.SuggestedMarketplace, diags []string, err error)
 	StoreMarketplace(ctx context.Context, src, name string) (dir string, err error)
+	// StoreCatalog stores a catalog in NusaShell's own form as the marketplace it names.
+	StoreCatalog(ctx context.Context, catalog valueobject.PluginCatalog) (dir string, err error)
 	RemoveMarketplace(ctx context.Context, name string) error
 }

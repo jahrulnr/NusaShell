@@ -4718,7 +4718,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           $ref: "#/components/responses/Conflict"
-          description: "Already installed from another source, `git_missing`, `plugin_needs_program`, or `plugin_source_is_marketplace` when the direct source is a marketplace."
+          description: "Already installed from another source, `git_missing`, `plugin_needs_program`, `plugin_source_is_marketplace` when the direct source is a marketplace, `plugin_scan_review` (with `scan`, `version`, and `ref`) when a registry's scan is not clean and `acceptScan` is not set, or `plugin_package_changed` when the download is not what the registry lists."
         "500": { $ref: "#/components/responses/Internal" }
 
   /api/plugins/{pluginId}:
@@ -5020,6 +5020,8 @@ paths:
         - { name: uninstalled, in: query, schema: { type: boolean, default: false }, description: Leave out the plugins that are installed. }
         - { name: limit, in: query, schema: { type: integer, minimum: 0, maximum: 100, default: 50 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: kind, in: query, schema: { type: string, enum: [plugin, skill], default: plugin }, description: What to list of a registry. }
+        - { name: cursor, in: query, schema: { type: string }, description: "The `next` of a registry's page before this one." }
       responses:
         "200":
           description: One page of entries.
@@ -5030,6 +5032,39 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+        "502":
+          description: The registry could not be reached or refused.
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/plugin-releases:
+    get:
+      operationId: getPluginRelease
+      tags: [plugins]
+      summary: Look at one package of a registry before an install
+      description: "Asked at the registry now, never answered from a cache: the exact version, its security scan, and whether it can be installed."
+      parameters:
+        - { name: marketplace, in: query, required: true, schema: { type: string } }
+        - { name: ref, in: query, required: true, schema: { type: string }, description: "`@publisher/name`, or `publisher/skills/name` for a skill." }
+        - { name: version, in: query, schema: { type: string }, description: The newest without it. }
+      responses:
+        "200":
+          description: The package at that version.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PluginMarketplaceEntry" }
+                  - type: object
+                    required: [marketplace]
+                    properties:
+                      marketplace: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502":
+          description: The registry could not be reached or refused.
+        "503": { $ref: "#/components/responses/Unavailable" }
 
   /api/plugin-tools/{tool}:
     parameters:
@@ -11695,13 +11730,13 @@ components:
       required: [kind]
       description: "Install origin. `builtin` names a package inside the marketplace embedded in the binary; it is produced by the server for entries of `nusashell-recommended` and is refused (`400`) when sent by a client."
       properties:
-        kind: { type: string, enum: [path, git, npm, builtin] }
+        kind: { type: string, enum: [path, git, npm, builtin, clawhub], description: "`clawhub` is OpenClaw's registry: as a marketplace source it has only `url`. Its packages are installed by marketplace and name, never as a direct source." }
         path: { type: string, description: "Absolute package or marketplace directory for a path source; the embedded package folder for a builtin source." }
-        url: { type: string, description: Git URL for a git source. }
+        url: { type: string, description: "Git URL for a git source, or the address of a registry." }
         ref: { type: string }
-        sha: { type: string }
+        sha: { type: string, description: "Commit of a git source; for a registry's package, the digest of its files." }
         subdir: { type: string, description: Repository-relative package subdirectory. }
-        format: { type: string, enum: [agent-plugins], description: "The only package kind the source may install as; absent reads whichever the package has." }
+        format: { type: string, enum: [agent-plugins, bare], description: "The only package kind the source may install as; absent reads whichever the package has." }
         package: { type: string, description: "npm package name for an npm source; scoped names allowed." }
         version: { type: string, description: "Exact npm version for an npm source; ranges and tags are refused." }
     PluginInstallBody:
@@ -11710,7 +11745,9 @@ components:
       properties:
         source: { $ref: "#/components/schemas/PluginSource" }
         marketplace: { type: string }
-        name: { type: string }
+        name: { type: string, description: "The entry's name, or its `ref` in a registry." }
+        version: { type: string, description: "A registry's package: the version the owner read; the newest without it." }
+        acceptScan: { type: boolean, default: false, description: "The owner wants it although the registry's security scan is not clean." }
     PluginConfigBody:
       type: object
       properties:
@@ -11796,6 +11833,8 @@ components:
             updateTo: { type: string, description: The version or commit an update would install. }
             removed: { type: string, description: The catalog's reason for taking the plugin out. }
             gone: { type: boolean, description: The marketplace no longer lists the plugin. }
+            ref: { type: string, description: How a registry names the package. }
+            alert: { type: string, description: What the registry has said against the installed version since. }
         program:
           $ref: "#/components/schemas/PluginProgram"
           description: "The pinned program a builtin plugin's nusashell block declares; absent for every other plugin."
@@ -11977,6 +12016,9 @@ components:
         limit: { type: string, description: "The entry installs, and this part of it will not work in NusaShell." }
         tier: { type: string, description: "The catalog's review level, such as `official`, `verified`, or `community`." }
         notes: { type: array, items: { type: string }, description: "The catalog's own warnings about the plugin." }
+        ref: { type: string, description: "How a registry names the package: `@publisher/name`, or `publisher/skills/name` for a skill." }
+        downloads: { type: integer, description: "How often a registry's package was downloaded." }
+        scan: { $ref: "#/components/schemas/PluginScan" }
         missing:
           type: array
           description: "Requirements this machine does not meet — absent programs for git/npm sources and program needs — in plain words."
@@ -11994,6 +12036,15 @@ components:
         program:
           $ref: "#/components/schemas/PluginProgramEntry"
           description: "Builtin recommended entries only: the pinned program the package needs. The entry is `installable: false` with a reason when the manifest pins no build for this machine."
+    PluginScan:
+      type: object
+      description: "What a registry's own security scan says about one version. NusaShell passes it on and checks nothing itself."
+      required: [verdict]
+      properties:
+        verdict: { type: string, enum: [clean, review, malicious, none], description: "`review` found something to look at; `none` is no finished result." }
+        summary: { type: string }
+        url: { type: string, description: The full report at the registry. }
+        blocked: { type: boolean, description: The registry does not hand this version out. }
     PluginEntryPage:
       type: object
       required: [data, total, hidden, categories, tiers]
@@ -12012,6 +12063,16 @@ components:
         hidden: { type: integer, description: Matches left out because they cannot be installed. }
         categories: { type: object, additionalProperties: { type: integer }, description: "How many matches of `q` each category has." }
         tiers: { type: object, additionalProperties: { type: integer }, description: "How many matches of `q` each review level has." }
+        next: { type: string, description: "A registry's `cursor` of the page after this one; absent on the last." }
+        choices:
+          type: array
+          description: The categories a registry can be narrowed to.
+          items:
+            type: object
+            required: [key, title]
+            properties:
+              key: { type: string }
+              title: { type: string }
     PluginToolOffer:
       type: object
       required: [tool, title, installed, canInstall]
@@ -12034,6 +12095,7 @@ components:
           type: boolean
           description: "True for `nusashell-recommended`, the catalog embedded in the binary. It is never stored: `addedAt`/`updatedAt` are empty and add, refresh, and remove are refused with `409` code `plugin_marketplace_builtin`."
         source: { $ref: "#/components/schemas/PluginSource" }
+        live: { type: boolean, description: "A registry NusaShell asks for each page. It is not counted: `total` and `usable` are 0." }
         revision: { type: string }
         problem: { type: string }
         total: { type: integer, description: How many plugins it lists. }
@@ -12057,6 +12119,7 @@ components:
         subdir: { type: string, description: The folder of the repository the catalog is in. }
         plugins: { type: integer }
         downloadMB: { type: number }
+        live: { type: boolean, description: "A registry: add it as a source of kind `clawhub`. Nothing is downloaded and Git is not needed." }
     SkillRow:
       type: object
       required: [name, description, source, group, path, digest]

@@ -1,10 +1,14 @@
 package valueobject
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/url"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -17,6 +21,7 @@ import (
 
 var pluginIDPart = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 var npmPackageName = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$`)
+var registryVersion = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_-]{0,127}$`)
 var npmExactVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
 // DirectMarketplace is the marketplace name direct folder and git installs
@@ -64,7 +69,10 @@ func (id PluginID) String() string {
 func (id PluginID) Name() string        { return id.name }
 func (id PluginID) Marketplace() string { return id.marketplace }
 
-// PluginSource is the install origin retained for update.
+// PluginSource is the install origin retained for update. A registry's source
+// with no Package is the registry itself; with one, Version is the release and
+// SHA the sha256 over its file list (RegistryDigest). Format "bare" there is a
+// single skill.
 type PluginSource struct {
 	Kind    enum.PluginSourceKind `json:"kind"`
 	Path    string                `json:"path,omitempty"`
@@ -113,8 +121,35 @@ func (s PluginSource) Validate() error {
 		if s.URL != "" || s.Ref != "" || s.SHA != "" || s.Subdir != "" || s.Package != "" || s.Version != "" {
 			return errors.New("a builtin plugin source carries only kind and path")
 		}
+	case enum.PluginSourceClawHub:
+		u, err := url.Parse(s.URL)
+		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && (u.Scheme != "http" || !loopbackHost(u.Hostname()))) {
+			return errors.New("a clawhub plugin source needs the registry's https address")
+		}
+		if s.Path != "" || s.Ref != "" || s.Subdir != "" {
+			return errors.New("a clawhub plugin source carries only url, package, version, sha, and format")
+		}
+		if s.Package == "" {
+			if s.Version != "" || s.SHA != "" || s.Format != "" {
+				return errors.New("a clawhub plugin source with a version needs its package")
+			}
+			return nil
+		}
+		if !npmPackageName.MatchString(s.Package) || strings.Contains(s.Package, "..") {
+			return errors.New("a clawhub plugin source needs a package name")
+		}
+		if s.Version != "" && !registryVersion.MatchString(s.Version) {
+			return errors.New("a clawhub plugin source needs an exact version")
+		}
+		if s.SHA != "" && (len(s.SHA) != 64 || !isHex(s.SHA)) {
+			return errors.New("a clawhub plugin source sha is 64 hex characters")
+		}
+		if s.Format != "" && s.Format != enum.PluginFormatAgentPlugins && s.Format != enum.PluginFormatBare {
+			return errors.New("a clawhub plugin source is a plugin, an agent-plugins package, or a bare skill")
+		}
+		return nil
 	default:
-		return errors.New("plugin source kind is path, git, npm, or builtin")
+		return errors.New("plugin source kind is path, git, npm, builtin, or clawhub")
 	}
 	if s.Format != "" && s.Format != enum.PluginFormatAgentPlugins {
 		return errors.New("a plugin source names no format but agent-plugins")
@@ -139,15 +174,25 @@ func (s PluginSource) Validate() error {
 	return nil
 }
 
+// loopbackHost is this machine, the one place a registry may be reached without
+// TLS: a registry under development.
+func loopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
+}
+
 // Pinned reports whether the source names one immutable package: builtin and
-// npm-exact always do, git only at a full commit SHA, and a path never does —
-// its content can change under the same name.
+// npm-exact always do, git only at a full commit SHA, a registry release only
+// with the digest of its files, and a path never does — its content can change
+// under the same name.
 func (s PluginSource) Pinned() bool {
 	switch s.Kind {
 	case enum.PluginSourceBuiltin, enum.PluginSourceNPM:
 		return true
 	case enum.PluginSourceGit:
 		return len(s.SHA) == 40 && isHex(s.SHA)
+	case enum.PluginSourceClawHub:
+		return s.Package != "" && s.Version != "" && len(s.SHA) == 64 && isHex(s.SHA)
 	default:
 		return false
 	}
@@ -174,6 +219,9 @@ func (s PluginSource) SameOrigin(o PluginSource) bool {
 		return s.URL == o.URL && s.Subdir == o.Subdir
 	case enum.PluginSourceNPM:
 		return s.Package == o.Package
+	case enum.PluginSourceClawHub:
+		// A skill and a plugin of one publisher can share a name.
+		return s.URL == o.URL && s.Package == o.Package && (s.Format == enum.PluginFormatBare) == (o.Format == enum.PluginFormatBare)
 	case enum.PluginSourcePath, enum.PluginSourceBuiltin:
 		return s.Path == o.Path
 	default:
@@ -226,6 +274,86 @@ type PluginMarketplaceEntry struct {
 	Tier        string       `json:"tier,omitempty"`
 	Notes       []string     `json:"notes,omitempty"`
 	Removed     string       `json:"removed,omitempty"`
+	// Ref is how a registry names the package; its entries are asked for and
+	// installed by it, because Name is only what NusaShell would call it here.
+	Ref       string      `json:"ref,omitempty"`
+	Downloads int64       `json:"downloads,omitempty"`
+	Scan      *PluginScan `json:"scan,omitempty"`
+	// Alert is what the registry says today against the version that is installed.
+	Alert string `json:"alert,omitempty"`
+}
+
+// PluginScanVerdict is a registry's own answer about one release.
+type PluginScanVerdict string
+
+const (
+	PluginScanClean     PluginScanVerdict = "clean"
+	PluginScanReview    PluginScanVerdict = "review"
+	PluginScanMalicious PluginScanVerdict = "malicious"
+	// PluginScanNone is a release with no finished scan.
+	PluginScanNone PluginScanVerdict = "none"
+)
+
+// PluginScan is the security check a registry ran on one release, in its words.
+// Blocked is the registry's refusal to hand the release out.
+type PluginScan struct {
+	Verdict PluginScanVerdict `json:"verdict"`
+	Summary string            `json:"summary,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	Blocked bool              `json:"blocked,omitempty"`
+}
+
+// RegistryKind is what a registry page lists: whole plugins or single skills.
+type RegistryKind string
+
+const (
+	RegistryPlugins RegistryKind = "plugin"
+	RegistrySkills  RegistryKind = "skill"
+)
+
+// RegistryQuery is one page of a registry's list. All includes the plugins
+// made for the registry's own agent, which NusaShell cannot run.
+type RegistryQuery struct {
+	Kind     RegistryKind
+	Text     string
+	Category string
+	All      bool
+	Limit    int
+	Cursor   string
+}
+
+// RegistryCategory is one of the registry's own categories.
+type RegistryCategory struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+// RegistryPage is one page. Next asks for the page after it and is empty on the
+// last one; Hidden counts the matches on this page left out because they cannot
+// run here.
+type RegistryPage struct {
+	Entries    []PluginMarketplaceEntry
+	Next       string
+	Hidden     int
+	Categories []RegistryCategory
+}
+
+// RegistryFile is one file of a release as the registry lists it.
+type RegistryFile struct {
+	Path   string
+	SHA256 string
+}
+
+// RegistryDigest pins a release's content: a sha256 over every path and the
+// sha256 of its bytes, in path order.
+func RegistryDigest(files []RegistryFile) string {
+	files = slices.Clone(files)
+	slices.SortFunc(files, func(a, b RegistryFile) int { return strings.Compare(a.Path, b.Path) })
+	sum := sha256.New()
+	for _, file := range files {
+		_, _ = fmt.Fprintf(sum, "%s\x00%s\n", file.Path, strings.ToLower(file.SHA256))
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // PluginCatalog is a marketplace in NusaShell's own form, which a catalog kept
@@ -247,6 +375,8 @@ type SuggestedMarketplace struct {
 	Subdir      string  `json:"subdir,omitempty"`
 	Plugins     int     `json:"plugins,omitempty"`
 	DownloadMB  float64 `json:"downloadMB,omitempty"`
+	// Live marks a registry: adding it downloads nothing and needs no Git.
+	Live bool `json:"live,omitempty"`
 }
 
 // PluginMCPServer is one MCP server declaration, with values still

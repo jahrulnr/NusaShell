@@ -144,7 +144,7 @@ func TestRecommendedEndToEnd(t *testing.T) {
 	}
 
 	// Install by name@marketplace, configure, enable.
-	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "home-assistant")
+	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "home-assistant", appplugin.InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}

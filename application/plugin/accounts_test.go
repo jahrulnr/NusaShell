@@ -58,7 +58,7 @@ func accountTestFS() fstest.MapFS {
 
 func installMailacct(t *testing.T, app *App) valueobject.PluginID {
 	t.Helper()
-	v, err := app.InstallFromMarketplace(context.Background(), valueobject.RecommendedMarketplace, "mailacct")
+	v, err := app.InstallFromMarketplace(context.Background(), valueobject.RecommendedMarketplace, "mailacct", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -834,7 +834,7 @@ func TestRefreshMigratedEmail(t *testing.T) {
 	})
 	app, files, _, _ := openAppWithPrograms(t, embedded, programs, checker)
 
-	v, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "email")
+	v, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "email", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -936,7 +936,7 @@ func TestRefreshMigratedEmailNoops(t *testing.T) {
 
 	// Install the old package, then move only the row's version — the
 	// refresh must not touch a cache that is not the released 1.0.0.
-	v, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "email")
+	v, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "email", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}

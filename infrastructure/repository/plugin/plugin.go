@@ -324,6 +324,17 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string, want en
 	if !info.IsDir() {
 		return valueobject.PluginManifest{}, fmt.Errorf("%s is not a directory", dir)
 	}
+	// A registry's skill is that one skill: whatever else lies in its folder was
+	// not listed as part of it.
+	if want == enum.PluginFormatBare {
+		m := valueobject.PluginManifest{Name: fallbackName, Format: want, Components: valueobject.PluginComponents{MCPServers: map[string]valueobject.PluginMCPServer{}}}
+		if st, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil || !st.Mode().IsRegular() {
+			return valueobject.PluginManifest{}, drepo.ErrPluginFormatMissing
+		}
+		m.Components.Skills = []string{"."}
+		m.Components.SkillRoots = []valueobject.PluginSkillRoot{{Dir: ".", Single: true}}
+		return m, m.Validate()
+	}
 	format := enum.PluginFormatBare
 	manifestPath := ""
 	for _, candidate := range []struct {
@@ -1099,6 +1110,23 @@ func (r *Repository) StoreMarketplace(ctx context.Context, src, name string) (st
 	return final, nil
 }
 
+// StoreCatalog writes the catalog of a marketplace NusaShell keeps itself.
+func (r *Repository) StoreCatalog(ctx context.Context, catalog valueobject.PluginCatalog) (string, error) {
+	tmp, err := os.MkdirTemp("", "nusashell-plugin-catalog-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	body, err := json.Marshal(catalog)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, drepo.PluginCatalogFile), body, 0o600); err != nil {
+		return "", err
+	}
+	return r.StoreMarketplace(ctx, tmp, catalog.Name)
+}
+
 func (r *Repository) RemoveMarketplace(ctx context.Context, name string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1143,6 +1171,7 @@ type rawMarketplace struct {
 			Subdir      string  `json:"subdir"`
 			Plugins     int     `json:"plugins"`
 			DownloadMB  float64 `json:"downloadMB"`
+			Live        bool    `json:"live"`
 		} `json:"suggestedMarketplaces"`
 	} `json:"nusashell"`
 	Plugins []struct {
@@ -1227,7 +1256,7 @@ func (r *Repository) ReadMarketplace(ctx context.Context, fsys fs.FS, hostDir st
 				continue
 			}
 			suggested = append(suggested, valueobject.SuggestedMarketplace{Name: suggestedName, Title: item.Title,
-				Description: item.Description, URL: item.URL, Subdir: item.Subdir, Plugins: item.Plugins, DownloadMB: item.DownloadMB})
+				Description: item.Description, URL: item.URL, Subdir: item.Subdir, Plugins: item.Plugins, DownloadMB: item.DownloadMB, Live: item.Live})
 		}
 	}
 	return name, entries, suggested, diags, nil

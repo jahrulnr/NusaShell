@@ -83,7 +83,7 @@ func TestCatalogEntryKeepsItsNameAndFollowsThePin(t *testing.T) {
 	if _, err := app.AddMarketplace(ctx, catalogSource); err != nil {
 		t.Fatal(err)
 	}
-	view, err := app.InstallFromMarketplace(ctx, "hermes-agent", "touch")
+	view, err := app.InstallFromMarketplace(ctx, "hermes-agent", "touch", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestUncheckedEntryIsRefusedBeforeAnythingIsStored(t *testing.T) {
 	if _, err := app.AddMarketplace(ctx, catalogSource); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.InstallFromMarketplace(ctx, "hermes-agent", "native"); apperror.As(err).Code() != "plugin_not_portable" {
+	if _, err := app.InstallFromMarketplace(ctx, "hermes-agent", "native", InstallChoice{}); apperror.As(err).Code() != "plugin_not_portable" {
 		t.Fatalf("err = %v", err)
 	}
 	if list, err := app.List(ctx); err != nil || len(list) != 0 {

@@ -1214,7 +1214,7 @@ NusaShell record — the provider inbox is untouched.
 
 
 Marketplaces are fetched catalogs in the Claude, Codex, or Cursor marketplace
-formats, or Hermes Agent's plugin catalog (below). `marketplace add` accepts a local directory or a git URL, caches the
+formats, Hermes Agent's plugin catalog, or ClawHub (both below). `marketplace add` accepts a local directory or a git URL, caches the
 catalog under `<storage.dir>/plugins/marketplaces/<name>`, and refreshes it
 when the same source is added again. `show` lists the entries that install here;
 `--search TEXT` narrows them and `--all` adds the ones that do not, with the reason; archive, command, unknown, escaping, and marketplace-blocked
@@ -1252,6 +1252,26 @@ that does install, such as a server that needs a sign-in through the browser, an
 `note:` lines are the catalog's own warnings. `plugin update` follows the
 catalog's commit. A plugin the catalog took out keeps working and no longer
 updates; `plugin update` gives the catalog's reason.
+
+ClawHub, OpenClaw's registry, is asked over the internet each time and not
+copied:
+
+```sh
+nusashell plugin marketplace add https://clawhub.ai
+nusashell plugin marketplace show clawhub --search notes
+nusashell plugin marketplace show clawhub --skills --category research
+nusashell plugin install @publisher/name@clawhub
+nusashell plugin install publisher/skills/name@clawhub --version 1.2.0
+```
+
+`show` prints one page; `--cursor` with the value it ends on prints the next.
+`--all` adds the plugins made only for OpenClaw, which cannot run here. `install`
+prints what ClawHub's security scan says about the version, and stops when the
+scan is not clean. `--accept-scan` installs it anyway; the same goes for an update
+whose new version is not clean. A version ClawHub withholds cannot be installed.
+Each install keeps an exact version and a digest of its files, and a download that
+does not match is refused. `marketplace refresh clawhub` looks up new versions of
+what is installed and reads its scans again.
 
 Many plugins start their servers with `npx` or `uvx`. `plugin runtime node` and
 `plugin runtime uv` say whether those are there. With `--install` they list what

@@ -14,10 +14,10 @@ import { toast } from '../lib/store.js';
 import { useFreshness } from '../lib/freshness.js';
 import { newThreadIn } from '../lib/chat.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
-import { PLUGIN_MCP_PROGRAMS, PLUGIN_MCP_ADDRESSES } from '../lib/disclosures.js';
-import { Button, Dialog, ExternalLink, Spinner, TextInput, Toggle } from './ui.js';
+import { PLUGIN_MCP_PROGRAMS, PLUGIN_MCP_ADDRESSES, PLUGIN_SCAN } from '../lib/disclosures.js';
+import { cx, Button, Dialog, ErrorBlock, ExternalLink, Spinner, TextInput, Toggle } from './ui.js';
 import { PluginAccounts } from './pluginaccounts.js';
-import { CatalogLimit, CatalogNotes } from './plugincatalog.js';
+import { CatalogLimit, CatalogNotes, scanWords } from './plugincatalog.js';
 import { ToolPrompt, missingPrograms } from './plugintool.js';
 
 const arr = (x) => Array.isArray(x) ? x : [];
@@ -103,16 +103,39 @@ function ProgramStatus({ program, busy, onRetry }) {
   return null;
 }
 
+// ScanReview is what the owner reads before anything of a registry's package is
+// downloaded: which version, and what the registry's own scan says about it.
+function ScanReview({ release, error, headingRef, label, onRetry }) {
+  if (error) return html`<div><h3 ref=${headingRef} tabIndex=${-1} class="sr-only">Security scan</h3><${ErrorBlock} title="Could not read the security scan" message=${error} onRetry=${onRetry} /></div>`;
+  if (!release) return html`<div><h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">Before you install</h3>
+    <div class="mt-3 flex items-center gap-2 text-sm text-muted"><${Spinner} size=${14} /><span>Asking ClawHub for its security scan…</span></div></div>`;
+  const words = scanWords(release.scan);
+  return html`<div>
+    <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none break-words">${release.title || label} ${release.version}</h3>
+    ${release.publisher && html`<p class="text-xs text-faint mt-0.5">by ${release.publisher} on ClawHub</p>`}
+    ${!release.installable && html`<p class="mt-3 text-sm text-warn">${release.reason}</p>`}
+    ${release.scan && html`<div class="mt-3 rounded-lg border border-line bg-raised p-3">
+      <span class=${cx('inline-block text-2xs px-1.5 py-0.5 rounded', words.cls)}>${words.tag}</span>
+      <p class="mt-1.5 text-sm">ClawHub's security scan ${words.line}</p>
+      ${release.scan.summary && html`<p class="mt-1.5 text-xs text-muted whitespace-pre-line break-words max-h-60 overflow-y-auto">${release.scan.summary}</p>`}
+      ${release.scan.url && html`<p class="mt-1.5 text-xs"><${ExternalLink} href=${release.scan.url} rel="noreferrer" class="text-accent hover:underline">Read the full scan on ClawHub</${ExternalLink}></p>`}
+    </div>`}
+    ${release.installable && html`<p class="mt-3 text-sm text-muted">${PLUGIN_SCAN}</p>`}
+  </div>`;
+}
+
 export function PluginSetup({ target, onClose, onChanged }) {
   const install = target.install || null;
   const [plugin, setPlugin] = useState(target.plugin || null);
-  const [step, setStep] = useState(install ? 'install' : target.review ? 'review' : target.plugin ? firstStep(target.plugin) : 'boot');
+  const [step, setStep] = useState(install?.release ? 'scan' : install ? 'install' : target.review ? 'review' : target.plugin ? firstStep(target.plugin) : 'boot');
   const [label, setLabel] = useState(target.label || target.plugin?.name || install?.label || '');
   const [drafts, setDrafts] = useState({});
   const [cleared, setCleared] = useState({});
   const [busy, setBusy] = useState('');
   const [installError, setInstallError] = useState(null);
   const [configError, setConfigError] = useState(null);
+  const [release, setRelease] = useState(null);
+  const [releaseError, setReleaseError] = useState('');
   const [connect, setConnect] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const headingRef = useRef(null);
@@ -286,16 +309,40 @@ export function PluginSetup({ target, onClose, onChanged }) {
   // The refusal is the form's last row, below the fold on a phone.
   useEffect(() => { if (configError) configErrorRef.current?.scrollIntoView?.({ block: 'nearest' }); }, [configError]);
 
+  // readRelease asks the registry about the package. The install then names the
+  // version that was read, so what runs is what the scan was about.
+  const readRelease = async () => {
+    setRelease(null);
+    setReleaseError('');
+    try {
+      setRelease(await api.pluginRelease(install.release.marketplace, install.release.ref));
+    } catch (e) {
+      setReleaseError(errorText(e));
+    }
+  };
+
   const runInstall = async () => {
     setBusy('install');
     setInstallError(null);
+    const reviewed = release && { version: release.version, acceptScan: release.scan?.verdict !== 'clean' };
     try {
-      const view = await api.installPlugin(install.body);
+      const view = await api.installPlugin({ ...install.body, ...reviewed });
       onChanged?.();
+      if (install.update) {
+        toast(`Updated to ${view.version}.`);
+        onClose();
+        return;
+      }
       applyPlugin(view);
       setLabel((l) => l || view.name);
       setStep(stepAfterInstall(view));
     } catch (e) {
+      // The scan changed since it was read: show the new one.
+      if (e?.code === 'plugin_scan_review' && install.release) {
+        setStep('scan');
+        void readRelease();
+        return;
+      }
       setInstallError({ message: errorText(e), code: e?.code, source: install.source });
     } finally {
       setBusy('');
@@ -305,7 +352,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
   useEffect(() => {
     if (!install || installStarted.current) return;
     installStarted.current = true;
-    void runInstall();
+    void (install.release ? readRelease() : runInstall());
   }, []);
 
   const addMarket = async () => {
@@ -470,7 +517,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
     setAttempt((a) => a + 1);
   };
 
-  const title = install && step === 'install' ? `Install ${install.label || label || 'plugin'}` : `Set up ${label || plugin?.title || plugin?.name || 'plugin'}`;
+  const title = install && (step === 'install' || step === 'scan') ? `${install.update ? 'Update' : 'Install'} ${install.label || label || 'plugin'}` : `Set up ${label || plugin?.title || plugin?.name || 'plugin'}`;
   const pname = label || plugin?.title || plugin?.name || '';
   const state = connect?.state;
   // failLine words a connect failure by the runtime's errorKind; the raw
@@ -492,6 +539,11 @@ export function PluginSetup({ target, onClose, onChanged }) {
   const backStep = plugin?.accountScoped ? 'accounts' : 'settings';
 
   const footer = (() => {
+    if (step === 'scan') {
+      const clean = release?.scan?.verdict === 'clean';
+      const act = install.update ? 'Update' : 'Install';
+      return html`<${Button} key="cancel" kind="ghost" onClick=${onClose}>Cancel</${Button}>${release?.installable && html`<${Button} key="install" kind=${clean ? 'primary' : 'danger'} onClick=${() => { setStep('install'); void runInstall(); }}>${clean ? act : `${act} anyway`}</${Button}>`}`;
+    }
     if (step === 'accounts') {
       if (plugin?.enabled) {
         return html`<${Button} key="done" kind="primary" onClick=${onClose}>Done</${Button}>`;
@@ -522,6 +574,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
   })();
 
   return html`<${Dialog} open onClose=${onClose} title=${title} footer=${footer}>
+    ${step === 'scan' && html`<${ScanReview} release=${release} error=${releaseError} headingRef=${headingRef} label=${label} onRetry=${readRelease} />`}
     ${step === 'install' && html`<div>
       <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">${install?.label || label ? `Installing ${install?.label || label}` : 'Installing…'}</h3>
       <div class="mt-3 flex items-center gap-2 text-sm text-muted">${busy === 'install' && html`<${Spinner} size=${14} />`}<span>${install?.long ? LONG_COPY : `Installing ${label || 'the plugin'}…`}</span></div>

@@ -497,8 +497,9 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 	// remembers each hook's last run; the plugin view reads those runs beside
 	// the hooks a package ships (ADR-0023 §9).
 	hookRunner := servicehook.New(commandEnv, workloads)
+	pluginFetcher := serviceplugin.NewFetcher(pluginassets.Recommended())
 	pluginApp := appplugin.New(appplugin.Deps{Plugins: pluginFiles, Marketplaces: repoplugin.NewMarketplaceRepository(pluginFiles), Files: pluginFiles,
-		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: secrets, Accounts: pluginFiles,
+		Fetcher: pluginFetcher, Registry: pluginFetcher, Secrets: secrets, Accounts: pluginFiles,
 		Recommended: pluginassets.Recommended(), LookPath: system.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(dir, "plugins", "programs")),
 		Checker:  serviceplugin.NewChecker(), Runs: hookRunner, Environment: commandEnv, Tools: toolinstall.New()})
