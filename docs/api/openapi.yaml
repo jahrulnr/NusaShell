@@ -5005,6 +5005,74 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/plugin-entries:
+    get:
+      operationId: listPluginEntries
+      tags: [plugins]
+      summary: Page through the plugins of the marketplaces
+      description: "Best matches first with `q`, by title without it. Entries that cannot be installed are left out and counted in `hidden` unless `all` is true."
+      parameters:
+        - { name: marketplace, in: query, schema: { type: string }, description: "One marketplace; absent searches every one, `nusashell-recommended` included." }
+        - { name: q, in: query, schema: { type: string }, description: Every word must match. }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: tier, in: query, schema: { type: string } }
+        - { name: all, in: query, schema: { type: boolean, default: false }, description: Include the entries that cannot be installed. }
+        - { name: uninstalled, in: query, schema: { type: boolean, default: false }, description: Leave out the plugins that are installed. }
+        - { name: limit, in: query, schema: { type: integer, minimum: 0, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: One page of entries.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginEntryPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /api/plugin-tools/{tool}:
+    parameters:
+      - { name: tool, in: path, required: true, schema: { type: string, enum: [node, uv] } }
+    get:
+      operationId: getPluginTool
+      tags: [plugins]
+      summary: Look at a runtime plugin servers start with
+      description: Reports whether it is there and what installing it would change. Changes nothing.
+      responses:
+        "200":
+          description: The offer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginToolOffer" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/plugin-tools/{tool}/install:
+    parameters:
+      - { name: tool, in: path, required: true, schema: { type: string, enum: [node, uv] } }
+    post:
+      operationId: installPluginTool
+      tags: [plugins]
+      summary: Install a runtime for the owner's own user
+      description: "The owner's yes to the offer's `steps`. Runs to its end when the client leaves, leaves a tool that is there as it is, and starts the plugin servers that waited for it."
+      responses:
+        "200":
+          description: The offer as it is after the install.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginToolOffer" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "Code `tool_install_running` while another install runs, or `tool_install_manual` where NusaShell cannot install it; `detail` is then the guide."
+        "502":
+          description: The installer failed; `detail` is the reason.
+        "503": { $ref: "#/components/responses/Unavailable" }
+
   /api/plugin-marketplaces:
     get:
       operationId: listPluginMarketplaces
@@ -5058,7 +5126,7 @@ paths:
     get:
       operationId: getPluginMarketplace
       tags: [plugins]
-      summary: Get one plugin marketplace and its entries
+      summary: Get one plugin marketplace
       responses:
         "200":
           description: The marketplace.
@@ -11633,6 +11701,7 @@ components:
         ref: { type: string }
         sha: { type: string }
         subdir: { type: string, description: Repository-relative package subdirectory. }
+        format: { type: string, enum: [agent-plugins], description: "The only package kind the source may install as; absent reads whichever the package has." }
         package: { type: string, description: "npm package name for an npm source; scoped names allowed." }
         version: { type: string, description: "Exact npm version for an npm source; ranges and tags are refused." }
     PluginInstallBody:
@@ -11681,6 +11750,13 @@ components:
         threadEnv:
           type: string
           description: "stdio servers only: the environment variable that carries the conversation id — one process per room. A variable name, not a template; omitted when the declaration does not opt in."
+        needs:
+          type: object
+          description: The program this machine lacks to start the server.
+          required: [command]
+          properties:
+            command: { type: string }
+            tool: { type: string, enum: [node, uv], description: "The runtime NusaShell can offer to install (`/api/plugin-tools`); absent for any other program." }
     PluginComponents:
       type: object
       properties:
@@ -11701,7 +11777,7 @@ components:
       properties:
         id: { type: string, description: "name@marketplace" }
         name: { type: string }
-        title: { type: string, description: "The recommended catalog's display name; present only for plugins from the built-in recommended marketplace." }
+        title: { type: string, description: "The display name its marketplace gives it, when there is one." }
         marketplace: { type: string }
         version: { type: string }
         format: { type: string, enum: [claude, codex, cursor, agent-plugins, bare] }
@@ -11711,6 +11787,15 @@ components:
         problem: { type: string }
         components: { $ref: "#/components/schemas/PluginComponents" }
         config: { type: array, items: { $ref: "#/components/schemas/PluginConfigRow" } }
+        catalog:
+          type: object
+          description: What the added marketplace a plugin came from says about it now.
+          properties:
+            limit: { type: string, description: What of the plugin will not work in NusaShell. }
+            notes: { type: array, items: { type: string }, description: The catalog's own warnings. }
+            updateTo: { type: string, description: The version or commit an update would install. }
+            removed: { type: string, description: The catalog's reason for taking the plugin out. }
+            gone: { type: boolean, description: The marketplace no longer lists the plugin. }
         program:
           $ref: "#/components/schemas/PluginProgram"
           description: "The pinned program a builtin plugin's nusashell block declares; absent for every other plugin."
@@ -11888,6 +11973,10 @@ components:
         installable: { type: boolean }
         reason: { type: string, description: "Why the entry cannot install on this machine, e.g. `Not available on Windows.` or missing programs."
         }
+        unchecked: { type: boolean, description: "Nobody knows yet whether the package runs here; the install looks before anything is stored." }
+        limit: { type: string, description: "The entry installs, and this part of it will not work in NusaShell." }
+        tier: { type: string, description: "The catalog's review level, such as `official`, `verified`, or `community`." }
+        notes: { type: array, items: { type: string }, description: "The catalog's own warnings about the plugin." }
         missing:
           type: array
           description: "Requirements this machine does not meet — absent programs for git/npm sources and program needs — in plain words."
@@ -11897,7 +11986,7 @@ components:
         enabled: { type: boolean }
         updateAvailable:
           type: boolean
-          description: "Recommended entries only: installed, the stored source is the same origin as the entry's, and the entry pins a different version."
+          description: "Installed, the stored source is the same origin as the entry's, and the entry pins a different version (recommended entries) or commit (any other marketplace)."
         otherInstalls:
           type: array
           description: "Plugin ids of the same plugin name installed under other marketplaces, e.g. `demo@direct`."
@@ -11905,9 +11994,40 @@ components:
         program:
           $ref: "#/components/schemas/PluginProgramEntry"
           description: "Builtin recommended entries only: the pinned program the package needs. The entry is `installable: false` with a reason when the manifest pins no build for this machine."
+    PluginEntryPage:
+      type: object
+      required: [data, total, hidden, categories, tiers]
+      properties:
+        data:
+          type: array
+          items:
+            allOf:
+              - { $ref: "#/components/schemas/PluginMarketplaceEntry" }
+              - type: object
+                required: [marketplace]
+                properties:
+                  marketplace: { type: string }
+                  builtin: { type: boolean }
+        total: { type: integer, description: Every match that is listed. }
+        hidden: { type: integer, description: Matches left out because they cannot be installed. }
+        categories: { type: object, additionalProperties: { type: integer }, description: "How many matches of `q` each category has." }
+        tiers: { type: object, additionalProperties: { type: integer }, description: "How many matches of `q` each review level has." }
+    PluginToolOffer:
+      type: object
+      required: [tool, title, installed, canInstall]
+      properties:
+        tool: { type: string, enum: [node, uv] }
+        title: { type: string }
+        installed: { type: boolean }
+        version: { type: string }
+        canInstall: { type: boolean }
+        method: { type: string, description: "What installs it, such as `nvm` or `winget`." }
+        steps: { type: array, items: { type: string }, description: "The changes an install makes, in order, in plain words." }
+        guide: { type: string, description: What to do on a machine NusaShell cannot install on. }
+        guideUrl: { type: string }
     PluginMarketplace:
       type: object
-      required: [name, source, entries]
+      required: [name, source, total, usable]
       properties:
         name: { type: string }
         builtin:
@@ -11916,7 +12036,13 @@ components:
         source: { $ref: "#/components/schemas/PluginSource" }
         revision: { type: string }
         problem: { type: string }
-        entries: { type: array, items: { $ref: "#/components/schemas/PluginMarketplaceEntry" } }
+        total: { type: integer, description: How many plugins it lists. }
+        usable: { type: integer, description: How many of them can be installed here. }
+        limited: { type: integer, description: "How many usable ones carry a `limit`." }
+        entries:
+          type: array
+          description: "The embedded catalog only. An added marketplace is paged through `/api/plugin-entries`."
+          items: { $ref: "#/components/schemas/PluginMarketplaceEntry" }
         addedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     SuggestedMarketplace:
@@ -11928,6 +12054,7 @@ components:
         title: { type: string }
         description: { type: string }
         url: { type: string }
+        subdir: { type: string, description: The folder of the repository the catalog is in. }
         plugins: { type: integer }
         downloadMB: { type: number }
     SkillRow:

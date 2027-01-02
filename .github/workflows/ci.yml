@@ -232,6 +232,40 @@ jobs:
           Stop-Process -Id $server.Id -Force
           # The uninstalled script calls schtasks for a task that is not there.
           exit 0
+      # The runtimes a plugin may need, on a computer that has neither.
+      - name: Install Node.js and uv for plugins
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          for name in node npm npx uv uvx; do
+            while found=$(command -v "$name"); do sudo rm -f "$found"; hash -r; done
+          done
+          nusashell="$RUNNER_TEMP/mirror/jahrulnr/NusaShell/releases/latest/download/nusashell-$(go env GOOS)-$(go env GOARCH)"
+          chmod +x "$nusashell"
+          HOME=$(mktemp -d); export HOME SHELL=/bin/zsh
+          touch "$HOME/.zshrc"
+          for tool in node uv; do
+            "$nusashell" plugin runtime "$tool" --install --yes
+            "$nusashell" plugin runtime "$tool" | grep 'is installed'
+          done
+          env -i HOME="$HOME" TERM=dumb PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/zsh -l -i -c 'nvm current && node --version'
+      - name: Install Node.js and uv for plugins
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          foreach ($name in 'node', 'npx', 'uv') {
+            while ($found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1) {
+              Remove-Item (Split-Path $found.Source) -Recurse -Force
+            }
+          }
+          $nusashell = Join-Path $env:RUNNER_TEMP 'mirror\jahrulnr\NusaShell\releases\latest\download\nusashell-windows-amd64.exe'
+          foreach ($tool in 'node', 'uv') {
+            & $nusashell plugin runtime $tool --install --yes
+            if ($LASTEXITCODE) { throw "$tool was not installed" }
+            $now = & $nusashell plugin runtime $tool
+            "$now"
+            if ("$now" -notmatch 'is installed') { throw "a new start does not find $tool" }
+          }
 
   documentation:
     name: Build documentation

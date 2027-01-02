@@ -1147,7 +1147,7 @@ and global entries are not served there.
 ```sh
 nusashell plugin marketplace add <dir|git-url> [--ref R] [--path subdir]
 nusashell plugin marketplace list
-nusashell plugin marketplace show <name>
+nusashell plugin marketplace show <name> [--search TEXT] [--all] [--json]
 nusashell plugin marketplace refresh <name>
 nusashell plugin marketplace remove <name>
 nusashell plugin install <dir|git-url> [--ref R] [--sha S] [--path subdir]
@@ -1162,6 +1162,7 @@ nusashell plugin update <name@direct>
 nusashell plugin hooks allow <name@direct> [--yes]
 nusashell plugin hooks block <name@direct>
 nusashell plugin program <name@marketplace> [--json]
+nusashell plugin runtime <node|uv> [--install] [--yes] [--json]
 nusashell plugin account list [--query Q] [--offset N] [--limit N] [--json]
 nusashell plugin account add <account> KEY=VALUE… [--password-stdin] [--json]
 nusashell plugin account edit <account> KEY=VALUE… [--password-stdin] [--json]
@@ -1213,10 +1214,10 @@ NusaShell record — the provider inbox is untouched.
 
 
 Marketplaces are fetched catalogs in the Claude, Codex, or Cursor marketplace
-formats. `marketplace add` accepts a local directory or a git URL, caches the
+formats, or Hermes Agent's plugin catalog (below). `marketplace add` accepts a local directory or a git URL, caches the
 catalog under `<storage.dir>/plugins/marketplaces/<name>`, and refreshes it
-when the same source is added again. `show` lists each entry and whether it is
-installable; archive, command, unknown, escaping, and marketplace-blocked
+when the same source is added again. `show` lists the entries that install here;
+`--search TEXT` narrows them and `--all` adds the ones that do not, with the reason; archive, command, unknown, escaping, and marketplace-blocked
 entries stay visible with their reason. An `npm` entry installs when it pins an
 exact version: the host `npm pack` fetches that version from the npm registry,
 its bundled runtime is used as published, and no install script runs. `remove`
@@ -1234,6 +1235,32 @@ drops keeps the installed copy working and refuses further updates.
 embedded marketplace recommends but you have not added, with the
 `marketplace add` command to fetch it.
 
+Hermes Agent's catalog lists thousands of plugins, each pinned to a commit its
+maintainers reviewed:
+
+```sh
+nusashell plugin marketplace add https://github.com/NousResearch/hermes-agent --path plugin-catalog
+nusashell plugin marketplace show hermes-agent --search sqlite
+```
+
+Most of them are Python for Hermes Agent itself and cannot run in NusaShell. The
+catalog does not say which, so adding or refreshing it looks at each plugin's
+pinned commit on GitHub, for entries whose commit has not been looked at before.
+One that gets no answer is listed as not checked yet, and its install looks
+before anything is stored. A `limit:` line names what will not work in an entry
+that does install, such as a server that needs a sign-in through the browser, and
+`note:` lines are the catalog's own warnings. `plugin update` follows the
+catalog's commit. A plugin the catalog took out keeps working and no longer
+updates; `plugin update` gives the catalog's reason.
+
+Many plugins start their servers with `npx` or `uvx`. `plugin runtime node` and
+`plugin runtime uv` say whether those are there. With `--install` they list what
+will change, ask, and install for your user only: Node.js through nvm (its
+long-term version; a default version you chose stays), uv through its own
+installer, and both through winget on Windows, where nvm-windows can ask for
+administrator permission. `--yes` skips the question in scripts. An nvm or
+Node.js you already have is used as it is.
+
 `plugin install <name>@<marketplace>` resolves an entry from a known
 marketplace. Relative plugin paths in a git marketplace install from the
 marketplace repository at the marketplace's revision/ref and subdirectory. A
@@ -1243,7 +1270,7 @@ and no plugin manifest — is refused with "… is a marketplace … add it unde
 Marketplaces instead"; run `plugin marketplace add` with the same source and
 install its entries. `plugin show` lists any component path the manifest
 declares but the package lacks (for example `skills: ./skills` in a Git
-checkout whose skills exist only in the published npm package). `plugin update` uses the plugin's stored source — except for `nusashell-recommended` entries, which follow the catalog's pin as described above; if another marketplace
+checkout whose skills exist only in the published npm package). `plugin update` uses the plugin's stored source — except for entries whose marketplace pins them, which follow the catalog's pin as described above; if a marketplace
 moves a plugin to another source, refresh the marketplace, uninstall the plugin,
 and install the entry again to pick up the move.
 

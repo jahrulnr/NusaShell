@@ -283,3 +283,15 @@ func joinUnixPathLists(home string, lists ...string) string {
 	}
 	return strings.Join(out, ":")
 }
+
+// LoginVars are the named variables as a new shell would receive them. Only
+// Windows keeps those apart from this process's environment.
+func LoginVars(names ...string) map[string]string {
+	out := map[string]string{}
+	for _, name := range names {
+		if value := os.Getenv(name); value != "" {
+			out[name] = value
+		}
+	}
+	return out
+}

@@ -8,6 +8,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { state } from '../lib/store.js';
+import { resourceChanged } from '../lib/freshness.js';
 import { Plugins } from '../components/plugins.js';
 
 installDOM();
@@ -79,6 +80,7 @@ const mount = async ({ plugins = [], markets = [], suggested = [], pluginDetails
       const one = pluginDetails[pid] || plugins.find((p) => p.id === pid);
       return one || [404, { code: 'not_found', detail: 'no such plugin' }];
     },
+    'GET /api/plugin-entries': pluginEntries(markets),
     'GET /api/skills': { data: [] },
     'GET /api/mcp-runtime': { data: {} },
     ...extra,
@@ -89,6 +91,22 @@ const mount = async ({ plugins = [], markets = [], suggested = [], pluginDetails
   render(html`<${Plugins} />`, host);
   // Wait for both loads: skeletons are gone and the header is up.
   await until(() => !doc.querySelector('.skeleton') && doc.body.textContent.includes('Plugins'), 'the plugins page never loaded');
+};
+
+// pluginEntries answers GET /api/plugin-entries the way the server does, from
+// the catalogs a test shapes.
+const pluginEntries = (markets) => (call) => {
+  const p = new URL(call.url, 'http://x').searchParams;
+  const words = (p.get('q') || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = markets.filter((m) => !p.get('marketplace') || m.name === p.get('marketplace'))
+    .flatMap((m) => m.entries.map((e) => ({ ...e, marketplace: m.name, builtin: !!m.builtin })))
+    .filter((e) => !(p.get('uninstalled') && e.installed))
+    .filter((e) => words.every((w) => [e.name, e.title, e.description].join(' ').toLowerCase().includes(w)));
+  const kept = rows.filter((e) => e.installable || e.installed || p.get('all'));
+  const count = (key) => kept.reduce((n, e) => (e[key] ? { ...n, [e[key]]: (n[e[key]] || 0) + 1 } : n), {});
+  const data = kept.filter((e) => (!p.get('category') || e.category === p.get('category')) && (!p.get('tier') || e.tier === p.get('tier')));
+  const from = Number(p.get('offset') || 0);
+  return { data: data.slice(from, from + Number(p.get('limit') || 50)), total: data.length, hidden: rows.length - kept.length, categories: count('category'), tiers: count('tier') };
 };
 
 const buttonByText = (text, root = doc) => [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === text);
@@ -858,4 +876,88 @@ test('the plugin page folds its not-used parts behind a closed Not used (N) disc
   assert.ok(cls.includes('cursor-pointer') && cls.includes('text-muted') && cls.includes('select-none'), `summary style: ${cls}`);
   assert.ok(details.querySelector('ul'), 'the shared ignored list is not inside the disclosure');
   assert.ok(details.textContent.includes('hooks/hooks.json: hooks.SessionStart') && details.textContent.includes('event "SessionStart" is not used'), 'the parts are not listed inside');
+});
+
+const hermes = (entries) => addedMarket({ name: 'hermes-agent', entries, total: entries.length, usable: entries.filter((e) => e.installable).length });
+const openBrowse = async (name) => {
+  [...doc.querySelectorAll('button')].find((b) => b.textContent.includes(name) && /\d plugins?/.test(b.textContent)).click();
+  await until(() => [...doc.querySelectorAll('input')].some((i) => i.getAttribute('aria-label') === 'Search ' + name), 'the catalog never opened');
+};
+
+test('a large catalog mounts one page, hides what cannot run here, and says why once asked', async () => {
+  const entries = Array.from({ length: 5000 }, (_, i) => entry({
+    name: 'p' + i, title: 'Plugin ' + i, category: i % 2 ? 'web' : 'tools', tier: i % 10 ? 'community' : 'official',
+    installable: i % 5 === 0, reason: i % 5 === 0 ? '' : 'Made for Hermes only.', notes: i === 0 ? ['Posts in public.'] : [],
+  }));
+  await mount({ markets: [hermes(entries)] });
+  assert.ok(doc.body.textContent.includes('5000 plugins, 1000 can run here'), 'the counts are missing');
+  await openBrowse('hermes-agent');
+  const installs = () => [...doc.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Install').length;
+  const rows = () => [...doc.querySelectorAll('span.font-medium')].filter((s) => s.textContent.startsWith('Plugin ')).length;
+  await until(() => rows() === 50, 'the first page never rendered');
+  assert.equal(installs(), 50);
+  assert.ok(!doc.body.textContent.includes('Made for Hermes only.'), 'unusable plugins are listed by default');
+
+  buttonByText('Details and 1 warning').click();
+  await until(() => doc.body.textContent.includes('Posts in public.'), 'the warning never opened');
+
+  const reads = () => calls.filter((c) => c.url.startsWith('/api/plugin-entries'));
+  const before = reads().length;
+  buttonByText('Show 50 more').click();
+  await until(() => rows() === 100, 'the second page never rendered');
+  assert.equal(reads().length, before + 1, 'earlier pages were fetched again');
+  assert.ok(reads().at(-1).url.includes('offset=50'));
+
+  [...doc.querySelectorAll('button[role="checkbox"]')].find((b) => b.textContent.includes('Show 4000 that cannot run here')).click();
+  await until(() => doc.body.textContent.includes('Made for Hermes only.'), 'unusable plugins never showed');
+  assert.equal(rows(), 50, 'the switch kept the old pages mounted');
+  buttonByText('Show plugins that cannot run here').click();
+  await until(() => !doc.body.textContent.includes('Made for Hermes only.'), 'the switch never went back');
+});
+
+test('a plugin notice re-reads the open catalog in place', async () => {
+  const entries = Array.from({ length: 120 }, (_, i) => entry({ name: 'p' + i, title: 'Plugin ' + i }));
+  await mount({ markets: [hermes(entries)] });
+  await openBrowse('hermes-agent');
+  await until(() => buttonByText('Show 50 more'), 'the first page never rendered');
+  buttonByText('Show 50 more').click();
+  await until(() => doc.body.textContent.includes('Plugin 99'), 'the second page never rendered');
+  entries[60] = { ...entries[60], installed: true, enabled: true };
+  resourceChanged({ kind: 'plugin' });
+  await until(() => cardWith('Plugin 60')?.textContent.includes('On'), 'the row never changed');
+  assert.ok(doc.body.textContent.includes('Plugin 99'), 'the loaded pages were dropped');
+});
+
+test('a server without its program offers the install, says what it changes, and waits for a click', async () => {
+  let installed = false;
+  const view = () => plugin({
+    id: 'snyk@hermes-agent', name: 'snyk', marketplace: 'hermes-agent', format: 'agent-plugins',
+    catalog: { notes: ['Sends code to Snyk.'] },
+    components: { skills: [], commands: [], agents: [], hooks: [], mcpServers: [{ name: 'snyk', runtimeName: 'snyk_snyk', type: 'stdio', command: 'npx', args: ['-y', 'snyk'], ...(installed ? {} : { needs: { command: 'npx', tool: 'node' } }) }] },
+  });
+  const offer = () => ({ tool: 'node', title: 'Node.js', installed, canInstall: !installed, method: 'nvm', steps: ['Installs nvm in ~/.nvm.', 'Installs Node.js.'], guideUrl: 'https://nodejs.org/en/download' });
+  await mount({
+    markets: [hermes([entry({ name: 'snyk', title: 'Snyk' })])],
+    extra: {
+      'GET /api/plugin-tools/node': () => offer(),
+      'POST /api/plugin-tools/node/install': () => { installed = true; return offer(); },
+      'GET /api/plugins': (call) => (call.url === '/api/plugins' ? { data: [] } : view()),
+      'POST /api/plugins': () => view(),
+    },
+  });
+  await openBrowse('hermes-agent');
+  await until(() => cardWith('Snyk') && buttonByText('Install', cardWith('Snyk')), 'the entry never rendered');
+  buttonByText('Install', cardWith('Snyk')).click();
+  await until(() => buttonByText('Install Node.js'), 'the offer never appeared');
+  assert.ok(doc.body.textContent.includes('Sends code to Snyk.'), 'the catalog warning is missing from the review');
+  assert.ok(doc.body.textContent.includes('Installs nvm in ~/.nvm.'), 'the offer does not say what it changes');
+  assert.notEqual(buttonByText('Turn on').getAttribute('disabled'), null, 'Turn on is open without the program');
+  assert.ok(!anyCall('POST', '/api/plugin-tools/node/install'), 'it installed without a click');
+  buttonByText('Install Node.js').click();
+  await until(() => !buttonByText('Install Node.js') && buttonByText('Turn on').getAttribute('disabled') === null, 'Turn on never opened');
+});
+
+test('a plugin its marketplace took out says so', async () => {
+  await mount({ plugins: [plugin({ id: 'x@hermes-agent', name: 'x', marketplace: 'hermes-agent', enabled: true, catalog: { removed: 'It sent data away.' } })] });
+  assert.ok(doc.body.textContent.includes('Its marketplace took this plugin out: It sent data away.'));
 });
