@@ -164,7 +164,8 @@ test('an unreadable intake rule says so inline and retries', async () => {
 });
 
 // What goes back to the chat (ADR-0015 §9): final is the default and shows
-// no hint; progress explains itself, and a pick writes only its own field.
+// no warning; progress carries the reply-guard override note, and a pick
+// writes only its own field.
 // Both selects share one rule read, so each card asks once.
 const repliesSelect = (root, channel) => [...root.querySelectorAll('select')]
   .find((el) => el.getAttribute('aria-label') === 'What goes back to the chat' && el.closest('section')?.textContent.includes(channel));
@@ -184,7 +185,7 @@ test('the replies control defaults to final with no hint, one rule GET per card'
   const host = mount(html`<${Channels} />`);
   try {
     await settle(() => repliesSelect(host, 'WhatsApp')?._slim?.data?.length > 0, 'the replies picker never loaded');
-    assert.equal(host.textContent.includes('The chat also gets what the assistant says while it works'), false, 'the hint showed for final');
+    assert.equal(host.textContent.includes('Progress is sent only when reply checks are off'), false, 'the hint showed for final');
     const labels = repliesSelect(host, 'WhatsApp')._slim.data.map((o) => o.text);
     assert.deepEqual(labels, ['Final reply only (default)', 'Progress and the final reply']);
     const gets = calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/contact-rules/'));
@@ -193,22 +194,22 @@ test('the replies control defaults to final with no hint, one rule GET per card'
   } finally { render(null, host); }
 });
 
-test('progress shows the hint, and picking final writes only the replies field', async () => {
+test('progress shows the warning, and picking final writes only the replies field', async () => {
   mockApi(ruleRoutes((channel) => ({ intake: 'queue', replies: channel === 'whatsapp' ? 'progress' : 'final' })));
   const host = mount(html`<${Channels} />`);
   try {
-    await settle(() => host.textContent.includes('The chat also gets what the assistant says while it works'), 'the progress hint never rendered');
+    await settle(() => host.textContent.includes('Progress is sent only when reply checks are off'), 'the progress hint never rendered');
     await settle(() => repliesSelect(host, 'WhatsApp')._value === 'progress', 'the picker never took the stored value');
     repliesSelect(host, 'WhatsApp')._slim.events.afterChange([{ value: 'final' }]);
     await settle(() => calls.some((c) => c.method === 'PUT' && c.url === '/api/contact-rules/whatsapp'), 'the pick wrote nothing');
     const put = calls.find((c) => c.method === 'PUT' && c.url === '/api/contact-rules/whatsapp');
     assert.deepEqual(put.body, { replies: 'final' }, `the write carries more than replies: ${JSON.stringify(put.body)}`);
-    await settle(() => !host.textContent.includes('The chat also gets what the assistant says while it works'), 'the hint outlived the answered value');
+    await settle(() => !host.textContent.includes('Progress is sent only when reply checks are off'), 'the hint outlived the answered value');
   } finally { render(null, host); }
 });
 
 // Each note sits under the select it explains: the steer warning between
-// the intake and replies selects, the replies hint after the replies one.
+// the intake and replies selects, the replies warning after the replies one.
 test('each rule note renders under its own select', async () => {
   mockApi(ruleRoutes(() => ({ intake: 'steer', replies: 'progress' })));
   const host = mount(html`<${Channels} />`);
@@ -217,7 +218,9 @@ test('each rule note renders under its own select', async () => {
     const waCard = [...host.querySelectorAll('section')].find((s) => s.querySelector('header')?.textContent.includes('WhatsApp'));
     const paras = [...waCard.querySelectorAll('p')];
     const warning = paras.find((p) => p.textContent.includes('Steer trades isolation for speed'));
-    const hint = paras.find((p) => p.textContent.includes('The chat also gets what the assistant says while it works'));
+    const hint = paras.find((p) => p.textContent.includes('Progress is sent only when reply checks are off'));
+    assert.equal(hint?.hasAttribute('data-replies-warning'), true, 'the replies note lost its marker');
+    assert.equal(hint?.getAttribute('role'), 'note');
     assert.ok(warning && hint, 'the notes never rendered');
     const pos = (el) => {
       let i = 0, found = -1;

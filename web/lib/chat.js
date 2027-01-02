@@ -2,7 +2,7 @@
 // Components read `state` and call these functions; nothing else talks to
 // the socket.
 import { state, emit, toast, dismissToast, askConfirm, setPref, same } from './store.js';
-import { api, errorText, ApiError, placeFileURL } from './api.js';
+import { api, errorText, ApiError, placeFileURL, uploadPreviewURL } from './api.js';
 import { TurnSocket, newRequestId } from './socket.js';
 import { newTurn, applyFrame, snapshotSegments, isPrompt, STEER_INPUT, COMPACTING, provenance, userLayout } from './turn.js';
 import { roomSubjects, shortHandle } from './tool-view/room.js';
@@ -3539,17 +3539,36 @@ export function queuedEditable(item) {
   return !userLayout(provenance(item)).foreign && !(item.chat?.channel && !item.chat.owner);
 }
 
-// editQueuedInput is the tray row's ↩: recall, then put the item's stored
-// input back into the draft — text, references, attachments and
+// editQueuedInput is the tray row's ↩: the row is re-read first — what the
+// list showed may be stale — then recalled, and the fresh row's stored
+// input goes back into the draft: text, references, attachments and
 // annotation screenshots as file chips, annotation marks as note lines.
 // The server resolved what still exists; what it could not restore is
-// named in input.missing and said, not dropped.
+// named in input.missing and said, not dropped. A read that fails, a row
+// already gone, a payload that is not an input, or a row this owner may
+// not edit all leave the draft exactly as it is.
 export async function editQueuedInput(r, item) {
-  if (!queuedEditable(item)) return false;
+  let fresh;
+  try {
+    const res = await api.conversationInputs(r.id);
+    fresh = (Array.isArray(res?.data) ? res.data : []).find((x) => x?.inputId === item.inputId);
+  } catch (err) {
+    toast(errorText(err), 'error');
+    return false;
+  }
+  if (!fresh) {
+    toast('That message already started.', 'info');
+    return false;
+  }
+  const input = fresh.input;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    toast('That message cannot be restored.', 'error');
+    return false;
+  }
+  if (!queuedEditable(fresh)) return false;
   if (!await recallQueuedInput(r, item)) return false;
-  const input = item.input || {};
   const notes = (Array.isArray(input.notes) ? input.notes : []).map((n) => n?.text).filter(Boolean);
-  const text = [item.text, ...notes].filter(Boolean).join('\n');
+  const text = [fresh.text, ...notes].filter(Boolean).join('\n');
   restoreDraft(r, text, input.references, queuedFileChips(item.inputId, input));
   const missing = (Array.isArray(input.missing) ? input.missing : []).filter(Boolean);
   if (missing.length) toast(`Some parts couldn't be restored: ${missing.join(', ')}`, 'info');
@@ -3560,12 +3579,14 @@ export async function editQueuedInput(r, item) {
 // queuedFileChips rebuilds draft file chips from a stored input's
 // resolved fields: attachments and each note's screenshot are already
 // live upload refs — the server dropped what no longer exists into
-// input.missing, so every ref here can be sent again as uploads.
+// input.missing, so every ref here can be sent again as uploads. The
+// chip's preview is the upload's own endpoint, so a same-name pair keeps
+// two distinct thumbnails and nothing blob-shaped has to persist.
 function queuedFileChips(inputId, input) {
   const files = [];
   const push = (prefix, ref, i) => {
     if (!ref?.id) return;
-    files.push({ key: prefix + inputId + i, id: ref.id, name: ref.name || 'attachment', mediaType: ref.mediaType || '', size: ref.size || 0, status: 'ready' });
+    files.push({ key: prefix + inputId + i, id: ref.id, name: ref.name || 'attachment', mediaType: ref.mediaType || '', size: ref.size || 0, status: 'ready', preview: uploadPreviewURL(ref.id) });
   };
   (Array.isArray(input.attachments) ? input.attachments : []).forEach((a, i) => push('q', a, i));
   (Array.isArray(input.notes) ? input.notes : []).forEach((n, i) => { if (n?.screenshot) push('qs', n.screenshot, i); });

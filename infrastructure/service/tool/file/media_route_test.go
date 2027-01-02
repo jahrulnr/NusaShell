@@ -476,7 +476,7 @@ func TestRoutedPayloadComesFromTheOpenHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 	tool := h.readFileTool(t).(*FileReadTool)
-	res, err := tool.route.attachOrReadOpen(h.ctx("c1", enum.ModalityText, enum.ModalityImage), tc, path, "file://"+path, f, info, prefix[:n])
+	res, err := tool.route.attachOrReadOpen(h.ctx("c1", enum.ModalityText, enum.ModalityImage), tc, path, "file://"+path, f, info.Size(), prefix[:n])
 	if err != nil {
 		t.Fatalf("a payload read from the open handle was refused: %v", err)
 	}

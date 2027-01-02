@@ -23,6 +23,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // Job is a unit of scheduled work. Execute runs on the worker's own
@@ -376,7 +377,11 @@ func (w *Worker) signal() {
 // safeCall runs a lifecycle hook — a hook panic must not kill the loop
 // goroutine, or every job queued behind it is orphaned.
 func safeCall(f func()) {
-	defer func() { _ = recover() }()
+	defer func() {
+		if r := recover(); r != nil {
+			serverlog.ReportPanic("worker.safeCall", r)
+		}
+	}()
 	f()
 }
 
@@ -423,6 +428,7 @@ func (w *Worker) loop() {
 			err := func() (err error) {
 				defer func() {
 					if r := recover(); r != nil {
+						serverlog.ReportPanic("worker.loop", r)
 						err = fmt.Errorf("job panicked: %v", r)
 					}
 				}()

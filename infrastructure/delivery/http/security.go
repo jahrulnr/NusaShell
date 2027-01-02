@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // guard is the contract's security envelope: Host and Origin checks keep
@@ -68,6 +69,7 @@ func recoverProblem() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if rec := recover(); rec != nil {
+				serverlog.ReportPanic("http.recoverProblem", rec)
 				transport.WriteProblem(c, http.StatusInternalServerError, "internal", "internal error")
 			}
 		}()

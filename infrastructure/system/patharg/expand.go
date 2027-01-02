@@ -105,7 +105,9 @@ func processHost() hostPaths {
 // fileURLPath answers the local path a file: URL names. A host other than
 // empty or localhost is refused — these tools open this machine. The slash
 // before a drive letter (file:///C:/…) is Windows-only syntax: on any other
-// host "/C:/…" is a real, odd path and is left alone.
+// host "/C:/…" is a real, odd path and is left alone. So is the bare-drive
+// authority form (file://C:\…) the upload store writes on Windows: there
+// the "host" seat holds the drive itself, and the path follows it.
 func fileURLPath(goos, path string) (string, bool, error) {
 	if len(path) < len("file:") || !strings.EqualFold(path[:len("file:")], "file:") {
 		return path, false, nil
@@ -117,10 +119,17 @@ func fileURLPath(goos, path string) (string, bool, error) {
 		if cut < 0 {
 			return "", true, fmt.Errorf("file URL %q names no path", path)
 		}
-		if authority := rest[:cut]; authority != "" && !strings.EqualFold(authority, "localhost") {
-			return "", true, fmt.Errorf("file URL %q is not a local path", path)
+		authority, tail := rest[:cut], rest[cut:]
+		if authority != "" && !strings.EqualFold(authority, "localhost") {
+			// file://C:\… names a local drive on Windows only; anywhere
+			// else a named authority is a remote host and stays refused.
+			if goos != "windows" || !isDriveAuthority(authority) {
+				return "", true, fmt.Errorf("file URL %q is not a local path", path)
+			}
+			rest = authority + tail
+		} else {
+			rest = tail
 		}
-		rest = rest[cut:]
 	}
 	if rest == "" {
 		return "", true, fmt.Errorf("file URL %q names no path", path)
@@ -194,3 +203,9 @@ func envName(name string) bool {
 }
 
 func isASCIILetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+// isDriveAuthority reports whether an authority seat holds a bare Windows
+// drive — "C:" — the form file://C:\… puts there.
+func isDriveAuthority(authority string) bool {
+	return len(authority) == 2 && isASCIILetter(authority[0]) && authority[1] == ':'
+}

@@ -1,6 +1,7 @@
 package toolfile
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -70,25 +71,53 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 	if err := json.Unmarshal([]byte(call.Input()), &input); err != nil {
 		return service.ToolResult{}, fmt.Errorf("invalid read_file input: %w", err)
 	}
-	// placeOf answers the folder and the relative name inside its root.
-	_, rel, root, err := placeOf(ctx, tool.store, tool.dir, input.Path)
+	// A room attachment the turn's reader recognizes answers from memory:
+	// its bytes were verified by the provider, so no workspace session is
+	// opened for them. An unmatched or relative path falls through to the
+	// ordinary route unchanged.
+	paths := tool.store.Paths()
+	expanded, err := paths.Expand(ctx, input.Path)
 	if err != nil {
 		return service.ToolResult{}, err
 	}
-	defer func() {
-		if closeErr := root.Close(); retErr == nil {
-			retErr = closeErr
+	var f io.Reader
+	var size int64
+	var uri string
+	if paths.IsAbs(expanded) {
+		if reader, ok := service.RoomAttachmentReaderFrom(ctx); ok {
+			data, attachmentURI, matched, err := reader.ReadRoomAttachment(ctx, expanded)
+			if err != nil {
+				return service.ToolResult{}, err
+			}
+			if matched {
+				f = bytes.NewReader(data)
+				size = int64(len(data))
+				uri = attachmentURI
+			}
 		}
-	}()
-	f, info, err := root.OpenRegular(rel)
-	if err != nil {
-		return service.ToolResult{}, err
 	}
-	defer func() {
-		if closeErr := f.Close(); retErr == nil {
-			retErr = closeErr
+	if f == nil {
+		// placeOf answers the folder and the relative name inside its root.
+		_, rel, root, err := placeOf(ctx, tool.store, tool.dir, input.Path)
+		if err != nil {
+			return service.ToolResult{}, err
 		}
-	}()
+		defer func() {
+			if closeErr := root.Close(); retErr == nil {
+				retErr = closeErr
+			}
+		}()
+		opened, info, err := root.OpenRegular(rel)
+		if err != nil {
+			return service.ToolResult{}, err
+		}
+		defer func() {
+			if closeErr := opened.Close(); retErr == nil {
+				retErr = closeErr
+			}
+		}()
+		f, size, uri = opened, info.Size(), root.AttachmentURI(rel)
+	}
 	// Sniff the same window read_media uses before loading the rest: a
 	// payload that is not text belongs to the media route whatever its size
 	// (its caps differ per modality), and read_file owes the caller the same
@@ -103,10 +132,10 @@ func (tool *FileReadTool) Execute(ctx context.Context, call entity.ToolCall, _ s
 		// The payload is routed from the handle already open and sniffed here:
 		// one read decides and hands over, so a path is never resolved twice and
 		// the bytes judged are the bytes served.
-		return tool.route.attachOrReadOpen(ctx, call, input.Path, root.AttachmentURI(rel), f, info, prefix)
+		return tool.route.attachOrReadOpen(ctx, call, input.Path, uri, f, size, prefix)
 	}
-	if info.Size() > readFileMax {
-		return service.ToolResult{}, fmt.Errorf("%q is too large to page through (%d bytes > %d MiB) — read parts of it with exec (sed -n, head, tail)", input.Path, info.Size(), readFileMax>>20)
+	if size > readFileMax {
+		return service.ToolResult{}, fmt.Errorf("%q is too large to page through (%d bytes > %d MiB) — read parts of it with exec (sed -n, head, tail)", input.Path, size, readFileMax>>20)
 	}
 	rest, err := io.ReadAll(io.LimitReader(f, readFileMax+1-int64(len(prefix))))
 	if err != nil {

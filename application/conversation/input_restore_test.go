@@ -1,6 +1,8 @@
 package appconversation
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/application/job"
@@ -80,6 +82,49 @@ func TestInputRestoreResolvesUploadsNotesAndMissing(t *testing.T) {
 		if !wantMissing[m] {
 			t.Fatalf("unexpected missing entry %q in %v", m, out.Missing)
 		}
+	}
+}
+
+// A stored upload whose payload no longer matches its recorded digest
+// fails the same verified read the preview serves: it is named missing
+// while a sibling upload that still verifies restores normally.
+func TestInputRestoreSkipsTamperedUpload(t *testing.T) {
+	uploads, err := repoupload.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &ConversationApp{}
+	WithUploads(uploads, nil)(app)
+
+	_, goodAtt, err := uploads.Save(t.Context(), "good.png", "image/png", []byte("good bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, badAtt, err := uploads.Save(t.Context(), "bad.png", "image/png", []byte("original bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPath := strings.TrimPrefix(badAtt.URI(), "file://")
+	if err := os.WriteFile(badPath, []byte("tampered bytes!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	doc := job.InputDoc{
+		Kind: "send",
+		Attachments: []job.InputAttachment{
+			{URI: goodAtt.URI(), MediaType: goodAtt.MediaType(), Name: goodAtt.Name()},
+			{URI: badAtt.URI(), MediaType: badAtt.MediaType(), Name: badAtt.Name()},
+		},
+	}
+	out, err := app.InputRestore(t.Context(), "c_q", doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Attachments) != 1 || out.Attachments[0].Name != "good.png" {
+		t.Fatalf("attachments = %+v", out.Attachments)
+	}
+	if len(out.Missing) != 1 || out.Missing[0] != "bad.png" {
+		t.Fatalf("missing = %v", out.Missing)
 	}
 }
 

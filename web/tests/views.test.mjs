@@ -40,12 +40,17 @@ test('a view keeps only what another page could send', () => {
 });
 
 test('a kept view fills an untouched room, and what the owner did here wins', () => {
-  const doc = { draft: 'half a thought', quotes: [{ key: 'q', text: 'x', reply: '' }], files: [{ key: 'f', id: 'up_2', name: 'n' }], pane: 'terminal', lastPane: 'files' };
+  const doc = { draft: 'half a thought', quotes: [{ key: 'q', text: 'x', reply: '' }], files: [
+    { key: 'f', id: 'up_2', name: 'n' },
+    { key: 'p', pickId: 'pk_1', marker: 1, comment: '', screenshot: { id: 'up_9', name: 'shot.png' }, kind: 'element', label: '<a>', name: '[1] <a>' },
+  ], pane: 'terminal', lastPane: 'files' };
   const empty = room('c_fill');
   applyView(empty, doc);
   assert.equal(empty.draft, 'half a thought');
   assert.equal(empty.caret, 'half a thought'.length);
   assert.equal(empty.files[0].status, 'ready');
+  assert.equal(empty.files[0].preview, '/api/uploads/up_2', 'a restored upload previews through its endpoint');
+  assert.equal(empty.files[1].preview, undefined, 'a pick entry is not given a file preview');
   assert.equal(empty.pane, 'terminal');
   assert.equal(empty.paneLast, 'files');
 
@@ -63,6 +68,21 @@ test('a kept view fills an untouched room, and what the owner did here wins', ()
   assert.equal(viewOf(phone).pane, 'terminal', 'but keeps it for the wide screen that left it open');
   phone.pane = null;
   assert.equal(viewOf(phone).pane, undefined, 'closing it on purpose forgets it');
+});
+
+// The view document never stores a preview url — a blob would not survive
+// a reload anyway — so applyView rebuilds it from the upload id. That is
+// what makes Edit → save view → reload hand the chips their thumbnails
+// back.
+test('a saved view round-trips upload previews without persisting urls', () => {
+  const r = room('c_rt');
+  r.draft = 'x';
+  r.files = [{ key: 'f1', status: 'ready', id: 'up_1', name: 'a.png', size: 3, mediaType: 'image/png', preview: '/api/uploads/up_1' }];
+  const doc = viewOf(r);
+  assert.equal(doc.files[0].preview, undefined, 'the kept document carries no preview url');
+  const back = room('c_rt2');
+  applyView(back, doc);
+  assert.equal(back.files[0].preview, '/api/uploads/up_1', 'the restored chip previews by upload id again');
 });
 
 test('changes are saved after a pause, and only once the kept view was read', async () => {

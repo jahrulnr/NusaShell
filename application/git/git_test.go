@@ -187,10 +187,13 @@ func (f *fakeGit) Push(_ context.Context, root string) (string, error) {
 type fakePlaces struct {
 	roots []string
 	err   error
+	// container and projectID make the place a container's when set.
+	container string
+	projectID string
 }
 
 func (f *fakePlaces) OwnerPlace(context.Context, appconversation.Place) (appconversation.OwnerPlace, error) {
-	return appconversation.OwnerPlace{Folders: f.roots}, f.err
+	return appconversation.OwnerPlace{Container: f.container, ProjectID: f.projectID, Folders: f.roots}, f.err
 }
 
 // fakeText is the utility model: one canned answer, and what it was asked.

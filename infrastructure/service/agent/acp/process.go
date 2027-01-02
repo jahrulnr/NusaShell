@@ -19,6 +19,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/service/workload"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 var (
@@ -380,6 +381,7 @@ func (p *Process) handleResponse(msg rpcMessage, seq uint64) {
 func (p *Process) handleRequest(msg rpcMessage) {
 	defer func() {
 		if r := recover(); r != nil {
+			serverlog.ReportPanic("acp.Process.handleRequest", r)
 			p.log.Error("panic handling agent request", "method", msg.Method, "panic", r)
 			p.respond(msg.ID, nil, &RPCError{Code: CodeInternalError, Message: "internal client error"})
 		}
@@ -435,6 +437,7 @@ func (p *Process) notificationLoop() {
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
+						serverlog.ReportPanic("acp.Process.notificationLoop", r)
 						p.log.Error("panic in notification handler", "panic", r)
 					}
 				}()
@@ -450,7 +453,11 @@ func (p *Process) notificationLoop() {
 						continue
 					}
 					func() {
-						defer func() { _ = recover() }()
+						defer func() {
+							if r := recover(); r != nil {
+								serverlog.ReportPanic("acp.Process.notificationLoop.drain", r)
+							}
+						}()
 						p.handler.OnNotification(n.method, n.sessionID, n.update, n.seq)
 					}()
 				default:
