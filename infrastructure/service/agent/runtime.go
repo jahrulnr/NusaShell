@@ -2876,17 +2876,11 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 	if err := json.Unmarshal(raw, &u); err != nil {
 		return
 	}
-	if seq < s.replaySeq && agentUpdateKind(u.SessionUpdate) {
-		// session/load replays the retained conversation before answering.
-		// That restoration stream is not agent-started work: dropping it here
-		// keeps it out of held runs while control updates still apply in
-		// wire order.
-		return
-	}
 	if agentUpdateKind(u.SessionUpdate) || u.SessionUpdate == "user_message_chunk" {
 		// Some agents answer session/load first and replay after it, or go on
 		// replaying. Nothing on the wire marks the end, so the replay lasts
-		// until the agent falls quiet.
+		// until the agent falls quiet. Updates from before the answer count
+		// too: handling them can lag behind it.
 		now := time.Now()
 		s.mu.Lock()
 		replaying := now.Before(s.replayUntil)
@@ -2900,6 +2894,13 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 		if replaying {
 			return
 		}
+	}
+	if seq < s.replaySeq && agentUpdateKind(u.SessionUpdate) {
+		// session/load replays the retained conversation before answering.
+		// That restoration stream is not agent-started work: dropping it here
+		// keeps it out of held runs while control updates still apply in
+		// wire order.
+		return
 	}
 	switch u.SessionUpdate {
 	case "config_option_update":
