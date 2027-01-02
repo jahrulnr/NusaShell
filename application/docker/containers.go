@@ -735,11 +735,13 @@ func (a *App) stopLeftovers() {
 		return
 	}
 	// Side by side, so a host that is off holds up nobody.
+	var wg sync.WaitGroup
 	for _, c := range list {
 		if c.Made() {
-			a.wg.Go(func() { a.stopLeftover(c) })
+			wg.Go(func() { a.stopLeftover(c) })
 		}
 	}
+	wg.Wait()
 }
 
 func (a *App) stopLeftover(c aggregate.DockerContainer) {
