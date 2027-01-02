@@ -42,7 +42,7 @@ Pick the machine in the composer's workspace menu, for a new thread or an existi
 
 Machines are for threads outside a project: a project is a set of folders on this computer, so its threads work there and do not offer a machine. A thread on a machine cannot be moved into a project until you bring it back to this computer.
 
-If the machines are greyed out, the thread runs an agent or a fusion that uses one. Pick a provider model first.
+If the machines are greyed out, the thread runs an agent or a fusion that uses one. Pick a provider model first, or a [model combo](combos.md) that has one.
 
 What the assistant remembers about a machine stays with that machine: a path or service it noted on the build server does not show up in a thread on this computer, and the other way round. Your preferences are shared everywhere. **Settings → Memory** shows which machine a memory is about and can filter by it. Removing a machine also forgets what was remembered about it; you can restore that for 30 days.
 

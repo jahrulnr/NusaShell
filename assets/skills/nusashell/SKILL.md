@@ -21,13 +21,14 @@ nusashell serve status
 nusashell config path
 nusashell provider list
 nusashell agent list
+nusashell combo list
 nusashell fusion list
 nusashell channel list
 nusashell automation list
 nusashell browser status
 ```
 
-`channel`, `automation`, `model`, `conversations`, `describe`, `embedding`, `rerank`, and `create` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `fusion`, `ssh`, `config`, `browser`, `backup`, and `serve` read or write local state directly; persona/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
+`channel`, `automation`, `model`, `conversations`, `describe`, `embedding`, `rerank`, and `create` talk to the running server over its loopback API; they need the server up. `provider`, `agent`, `persona`, `combo`, `fusion`, `ssh`, `config`, `browser`, `backup`, and `serve` read or write local state directly; persona/combo/fusion writes still work without a server, but setting custom agent options asks the server for a validation catalog unless `--no-options-check` is passed. `--addr HOST:PORT` selects the server, else `$NUSASHELL_ADDR`, else the configured port. Where a command accepts `--json`, prefer it when you need to parse the result.
 
 Never print API keys, bot tokens, or other secret values. Provider and agent records store references (`env:NAME` or a vault reference), not the key itself.
 
@@ -93,6 +94,20 @@ The agent CLI must be installed and signed in for the same user that runs NusaSh
 The runtime verbs `probe`, `status`, `models`, `options`, `catalog`, `restart`, `authenticate`, and `logout` call the running server. `probe <id>` proves a stored agent with its stored environment, and `probe --command <cli> --arg ...` proves a candidate before `agent add`. A probe exits 0 only when the agent is usable. `restart` stops the process, and the next turn starts it again. `authenticate` without `--method` lists the agent's sign-in methods. A method that runs in a terminal is refused there: sign in with it from Settings → Agents. While `authenticate` waits, the command polls the agent's status and, the first time the agent reports a sign-in page — a URL elicitation such as Codex's device code — prints `open: <url>` and the agent's message once, then keeps waiting.
 
 Agent updates are in the web UI only: Settings → Providers → ACP agents, open the agent, **Updates**. NusaShell can install them on Linux or macOS for the Claude and Codex ACP adapters installed with `npm install -g`, and for Cursor, Devin, OpenCode, and Antigravity, which run their own updater. It waits until the agent is idle first. Every other agent is updated with its own command.
+
+## Model combos
+
+```sh
+nusashell combo list
+nusashell combo show <id|name>
+nusashell combo create --name <n> --member <provider>/<model> [--effort <e>] --member agent:<id>[/<model>] [--option key=value]
+nusashell combo edit <id|name> [flags]
+nusashell combo delete <id|name> --yes
+```
+
+A combo is a list of models that stand in for each other: when one is out of quota, rate-limited, down, or deleted, the next one goes on with the same turn. Every turn starts again from the model the mode picks: `--mode ordered` (the default) the first, `round_robin` the next one each turn, `random` any; the last two lose the prompt cache. `--effort` and `--option` belong to the `--member` before them, and on `edit` any `--member` replaces the whole list. To run something on a combo, name the provider `combo` and the combo's id: `nusashell model <thread> combo/<id>`, or `nusashell config set models.chat.provider combo` and then `models.chat.model <id>` (also `threads` and `utility`, and takes effect on the next start). Agents run on this computer only, so an SSH or container thread passes them over. A combo holds no other combo and no fusion. Use models from different providers, because one account's limit stops all of its models.
+
+When the thread says a turn went on with you from a combo, continue from the work already above and do not repeat a finished step.
 
 ## Fusions
 

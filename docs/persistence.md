@@ -190,6 +190,8 @@ counters `Info` serves, so inspection never has to scan message files:
 | `effort`, `upstream` | the reasoning effort and the aggregator backend the owner picked for the room, applied to every turn that does not name its own; absent = the model's configured effort / the provider decides |
 | `environment`, `workspace` | execution-driver identity and that driver's bound workspace path; both survive resume |
 | `agentId`, `agentSession` | bound external agent and its session handle; absent on provider rooms |
+| `comboId` | the model combo the room's turns run on; `providerId`, `modelId`, and `agentId` are then the member that served last. Absent on a room with one model |
+| `agentReadThrough`, `parkedAgentSessions` | on a combo with agents: the last message the bound agent's session has seen, absent when it saw them all; and, by agent id, the sessions `{id, readThrough}` of the combo's other agents, kept for their next turn |
 | `fusionId`, `sidekickOf`, `criticOf` | the fusion a lead room runs, or the lead room id a fusion sidekick or critic belongs to; absent on ordinary rooms |
 | `sidekickPrepared` | optional internal boolean marking a side room (sidekick or critic) an ACP fusion lead reserved before its first handoff; cleared in the same metadata write that accepts that handoff |
 | `sidekickDetachedAt` | optional UTC timestamp marking a side room (sidekick or critic) detached by a fusion change/delete; present only after detachment and never cleared by later room saves |
@@ -278,7 +280,7 @@ A `message` line's `data` is a `messageRecord`:
 | `userType` | `origin` (real user input), `system` (harness-injected), `compaction`, `relay` (another thread's words), `event` (a system event), `dispatch` (a prompt an automation or the project board sent), or `harness` (machine context the harness writes itself — an auto-continue nudge, the typed `owner_question_resolution` record a settled non-blocking `ask_owner` question injects, or a `<system-reminder>` context note announcing a change to standing context) |
 | `origin` | where a user line's words came from: `web`, `channel`, `automation`, `conversation`, `board`, or `event` — the input's origin when it differs from the turn's own. Absent on records written before the field existed, and an unrecognized stored value reads as absent: both mean unknown, never the owner's own chat |
 | `relay`, `event`, `handoff`, `dispatch`, `chat` | provenance records, each its own object and never text inside `content`: who relayed the prompt `{id, label, title}`; the system event `{key, source, severity, title}`; a fusion lead's brief `{kind, id, label, title}` (`first`/`next`/`update`, and the lead thread; the last three absent on older lines); the automation or board ticket `{source, id, name, ref, projectId, by}` (`source` is `automation` or `board`; empty fields omitted); the linked chat that delivered the line `{channel, sender, owner, quote, lost}`. The head or frame a model reads is rendered from them at request time |
-| `bindingFallback` | a fallback turn's routing provenance `{reason, role, from, to}` on its own system line — the notice clients draw from the record, never by parsing `content` |
+| `bindingFallback` | a fallback turn's routing provenance `{reason, role, from, to}` on its own system line, or `{from, to, combo: {id, name, passed: [{agentId?, providerId?, modelId?, reason}]}}` when a model combo moved on — the notice clients draw from the record, never by parsing `content` |
 | `guard` | a guard denial (ADR-0015 §4) on its own system line: `{decisionId?, checkpoint, verdict, reason, confidence?, withheld, misconfigured?, checkFailed?, messageId?}`. `content` is the feedback a model reads; a client draws the line from this record. `messageId` names the message judged — the contact's input line (`input`) or the withheld reply (`reply`) — and `verdict` is always `deny`; a record with any other checkpoint or verdict fails the load. `misconfigured` marks a deny that is a configuration gap, not a judgment: no guard model is assigned, so every checkpoint denies (fail-closed). `checkFailed` marks a deny where the guard could not return a judgment — its model call failed, its answer was unreadable, or it refused to judge; the verdict stays `deny` and it is never true together with `misconfigured` |
 | `inputId` | on a line a client request submitted: the submitting request id (`turn.steer`'s requestId, or the durable acceptance id), or the line's own id when it was written at acceptance. It names the submission — never a join key, and never a claim the line was steered. Absent on a queued line |
 | `author` | on an assistant reply: `agentId` or `providerId`, plus `modelId` — the runtime that wrote it; absent = not recorded |
@@ -926,6 +928,10 @@ named `ssh/<target id>/password`, `.../private_key`, and `.../passphrase`.
 The `ssh_targets` row holds only which way the machine signs in (`auth`,
 migration `0078`); the entries it no longer uses are deleted with the edit
 that stops using them, or with the machine.
+
+Model combos are rows of `combos` (migration `0094`): the name, the mode, and
+`members`, a JSON array in order. Which member a *taking turns* combo starts
+with next is counted in memory and starts over with the process.
 
 A Docker template's secrets are entries named `docker/<template id>/env/<name>`
 (`docker_templates`, `docker_containers`, and `docker_state`, migration

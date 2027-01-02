@@ -22,6 +22,7 @@ Follow these short tutorials in order. You will install NusaShell, connect one r
 
 - Keep related conversations and working folders together with [projects](tutorials/projects-and-folders.md).
 - Let a lead model plan and review while a sidekick does the work, in a [fusion](tutorials/fusions.md).
+- Keep an answer coming when a model is out of quota or down, with a [model combo](tutorials/combos.md).
 - Run models on your own computer with [llama.cpp](tutorials/local-models.md).
 - Generate media directly in a [studio room](tutorials/studio.md).
 - Continue work from [WhatsApp or Telegram](tutorials/chat-channels.md).

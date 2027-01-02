@@ -922,6 +922,45 @@ block the nightly memory pass keeps reaches this persona's section. Only
 the flag given moves; a new persona defaults to off and a built-in reset
 returns the shipped value (`on` for `default`, off for the rest).
 
+## Managing model combos: `nusashell combo`
+
+A *combo* is a list of models that stand in for each other: a turn starts at
+the model the mode picks, and the next one goes on when it cannot answer.
+Like `fusion`, these commands work on local storage directly; no server needs
+to run. See [Keep an answer coming with a model combo](tutorials/combos.md).
+
+```text
+nusashell combo list [--json]             every combo: id, name, mode, models
+nusashell combo show <id|name> [--json]   one combo in full, with where a model is passed over
+nusashell combo create --name <n> --member <selector> [flags]
+nusashell combo edit <id|name> [flags]    change fields; only the flags given move
+nusashell combo delete <id|name> --yes    remove a combo
+```
+
+| Flag | Meaning |
+|---|---|
+| `--name NAME`, `--description TEXT` | what the pickers show |
+| `--mode MODE` | `ordered` (the default), `round_robin`, or `random` |
+| `--member SELECTOR` | a model, repeatable, in the order they take over: `<provider>/<model>`, or `agent:<id>[/<model>]` |
+| `--effort E` | reasoning effort of the `--member` before it — provider models only |
+| `--option key=value` | session option of the `--member` before it, repeatable — agents only |
+
+On `edit`, naming any `--member` replaces the whole list, and `--updated-at`
+carries the RFC3339 version the edit is based on (a stale one answers `409`).
+`--addr`, `--require-options`, and `--no-options-check` work as on
+[fusions](#custom-agent-option-checks).
+
+A place runs on a combo when it names the provider `combo` and the combo's id:
+
+```sh
+nusashell model <thread> combo/<id>
+nusashell config set models.chat.provider combo
+nusashell config set models.chat.model <id>
+```
+
+`delete` refuses a combo that a Settings → Models role runs on, and names the
+role. A thread on a deleted combo stays on the model that answered last.
+
 ## Managing fusions: `nusashell fusion`
 
 Configure the per-Fusion sidekick wait in **Settings → Fusions**; the CLI shows these values and preserves them on edits but has no wait-setting flags. The target defaults to 5 minutes (270 seconds after the 30-second margin). Targets under 5 minutes keep the full minute count. Progress-capable clients may wait without periodic releases by default; the setting can be disabled. External timeouts and cache retention are not guaranteed. See [Pair two runtimes in a fusion](tutorials/fusions.md#configure-the-wait).
