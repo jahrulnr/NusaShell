@@ -35,7 +35,7 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			if apperror.As(err).StatusCode() != apperror.StatusNotFound {
 				return stats, err
 			}
-		} else if combo := valueobject.ComboOf(providerID, modelID); combo != "" && combo == conv.ComboID() && conv.ProviderID()+conv.AgentID() != "" {
+		} else if combo := valueobject.ComboOf(providerID, modelID); combo != "" && combo == conv.ComboID() && (conv.ProviderID() != "" || !conv.Runtime().HarnessOwnsContext()) {
 			// The room's own combo: what it last ran on is what it holds.
 			return app.ContextFooterStats(ctx, convID, "", "")
 		} else if !conv.Runtime().HarnessOwnsContext() && providerID == "" {
