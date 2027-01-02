@@ -129,7 +129,7 @@ func (app *ConversationApp) ImportAgentSession(ctx context.Context, agentID, ses
 	}
 	ctx, cancel := context.WithTimeout(ctx, sessionReadTimeout)
 	defer cancel()
-	session, messages, err := deps.AgentRuntime.SessionHistory(ctx, agent, sessionID)
+	session, messages, err := deps.AgentRuntime.SessionHistory(ctx, agent, sessionID, "")
 	if err != nil {
 		return SessionImport{}, err
 	}

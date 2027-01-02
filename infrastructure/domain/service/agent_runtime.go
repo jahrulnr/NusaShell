@@ -388,10 +388,12 @@ type AgentRuntime interface {
 	// Sessions lists the sessions the agent keeps, whichever client opened
 	// them, newest first.
 	Sessions(ctx context.Context, agent *aggregate.Agent) (AgentSessionList, error)
-	// SessionHistory reads one of those sessions whole and leaves it as it
-	// is: nothing is prompted and no thread is bound to it. The messages
-	// carry no times of their own.
-	SessionHistory(ctx context.Context, agent *aggregate.Agent, sessionID string) (AgentSession, []entity.Message, error)
+	// SessionHistory reads one session whole and leaves it as it is: nothing
+	// is prompted and no thread is bound to it. The messages carry no times
+	// of their own. folder is where the session works; "" looks it up in the
+	// agent's list. An agent that cannot hand a session over answers
+	// ErrAgentHistoryUnsupported.
+	SessionHistory(ctx context.Context, agent *aggregate.Agent, sessionID, folder string) (AgentSession, []entity.Message, error)
 	// Options lists the agent's session options for a room: its live
 	// session's when one runs, else the best fallback evidence available. State
 	// says what the answer means and source says where it came from.
