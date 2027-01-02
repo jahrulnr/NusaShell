@@ -129,6 +129,7 @@ const PAGE_FILES = {
   computer: ['computer.js'],
   llama: ['llama.js', 'llama-runtime.js', '../lib/llama.js'],
   ssh: ['sshmachines.js'],
+  docker: ['dockermachines.js'],
   channels: ['channels.js'],
   contacts: ['contacts.js'],
   profile: ['settings.js'],

@@ -37,6 +37,10 @@ type scanFolder struct {
 func (l Local) Discover(ctx context.Context, root string) (dservice.GitDiscovery, error) {
 	walkCtx, cancel := context.WithTimeout(ctx, discoverBudget)
 	defer cancel()
+	if l.elsewhere != nil {
+		repos, cut, err := l.elsewhere.Repositories(ctx, root, discoverRepos)
+		return dservice.GitDiscovery{Repos: repos, Truncated: cut}, err
+	}
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return dservice.GitDiscovery{}, &dservice.GitUnavailable{Reason: dservice.GitMissingDir, Detail: err.Error()}

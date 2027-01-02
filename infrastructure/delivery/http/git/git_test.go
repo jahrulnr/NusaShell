@@ -129,8 +129,8 @@ func (f *fakeGit) Push(_ context.Context, root string) (string, error) {
 // fakePlaces answers the folders of the place.
 type fakePlaces struct{ roots []string }
 
-func (f fakePlaces) HostRoots(context.Context, appconversation.Place) ([]string, error) {
-	return f.roots, nil
+func (f fakePlaces) OwnerPlace(context.Context, appconversation.Place) (appconversation.OwnerPlace, error) {
+	return appconversation.OwnerPlace{Folders: f.roots}, nil
 }
 
 // fakeText is the utility model's one answer.

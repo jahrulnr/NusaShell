@@ -183,7 +183,7 @@ func (d Deps) headSections(ctx context.Context, conv *aggregate.Conversation, dr
 	dir := dservice.WorkspaceDir(ctx)
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() || (dir != "" && rules.AllowsTool(valueobject.AccessReadWorkspace)) {
-		sections = append(sections, headSection{headWorkspace, workspaceSectionText(dir, dservice.Machine(ctx), driver.MachineSystem(), dservice.ExtraFolders(ctx)), nil})
+		sections = append(sections, headSection{headWorkspace, workspaceSectionText(dir, dservice.Machine(ctx), driver.Contained(), driver.MachineSystem(), dservice.ExtraFolders(ctx)), nil})
 	}
 	sections = append(sections, records...)
 	if text := mcpInventoryText(ctx, conv); text != "" {
@@ -270,13 +270,20 @@ func headSkillsVisible(ctx context.Context, driver EnvironmentDriver) bool {
 // included. It names the workspace OS when known. A room on another machine
 // also sees which shell its commands use there and what stays on the owner's
 // computer, out of its reach. The SSH system is "" until a connection learns it.
-func workspaceSectionText(dir, machine, system string, extra []string) string {
+func workspaceSectionText(dir, machine string, container bool, system string, extra []string) string {
 	shown := dir
 	if shown == "" {
 		shown = "(unset)"
 	}
 	if len(extra) > 0 {
 		shown += "; also reachable by absolute path: " + strings.Join(extra, ", ")
+	}
+	if container {
+		runs := "It is a Linux container: commands run in /bin/sh."
+		if system != "" {
+			runs = "It is a Linux container (" + system + "): commands run in /bin/sh."
+		}
+		return "workspace changed to " + shown + " in the container " + strconv.Quote(machine) + ".\nFile tools and exec work inside it, and ~ is its user's home. " + runs + " Installing programs with its package manager is fine. Files in the workspace folder are kept; anything else is gone if the container is made again, so note in the workspace what was installed. The container has no access to the owner's computer: no files, no browser, no MCP servers, no Git credentials, no Docker. Cloning a public repository over https works. A server started here is reached by the owner only after they open its port in Settings → Docker machines. Files NusaShell saves for this thread (the owner's attachments, generated media, the full output of a long command) stay on the owner's computer: the file tools read them at the paths they are given with, read-only, and exec does not see them. Threads spawned from here work in this container too."
 	}
 	if machine != "" {
 		shell := "The remote OS and command shell are not known yet; confirm them before using platform-specific commands."

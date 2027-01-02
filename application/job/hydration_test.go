@@ -1404,7 +1404,7 @@ func TestBundleToolContextsExtraFoldersReachTheHead(t *testing.T) {
 		t.Fatalf("context input = %+v, want the full pin shape", contexts)
 	}
 	// The section the head commits names the same reach in prose.
-	if got := workspaceSectionText("/ws", "", "", []string{"/ws/other"}); got != "workspace changed to /ws; also reachable by absolute path: /ws/other" {
+	if got := workspaceSectionText("/ws", "", false, "", []string{"/ws/other"}); got != "workspace changed to /ws; also reachable by absolute path: /ws/other" {
 		t.Fatalf("workspace section = %q", got)
 	}
 	// A committed room's boundary re-renders the records — a canceled

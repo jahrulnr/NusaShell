@@ -24,6 +24,7 @@ import { recordRecentBinding } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
 import { computerInstallFrame } from './computer.js';
 import { llamaFrame } from './llama.js';
+import { dockerFrame, loadDockerContainers, loadDockerTemplates, offComputer } from './docker.js';
 import { rememberOptionCatalog, fusionHasAgent, SIDES, sideRole, parentField, parentOf, sidePicked } from './fusions.js';
 import { modelRowId } from './models.js';
 import { createPagedCollection } from './paged.js';
@@ -775,6 +776,8 @@ export function start() {
   loadPersonas();
   loadFusions();
   loadSSHTargets();
+  void loadDockerTemplates({ quiet: true });
+  void loadDockerContainers({ quiet: true });
   loadProjects();
   loadChannelRooms();
   loadAutomationRooms();
@@ -1295,7 +1298,7 @@ export async function setPersona(r, id) {
   // server, which keeps the model the same way; a draft never stages the
   // bind, so its staged machine pick is untouched.
   const agentOnSSH = bind?.runtime === 'agent'
-    && (r.id ? r.info?.environment === 'ssh' : selection(r).environment === 'ssh');
+    && offComputer(r.id ? r.info?.environment : selection(r).environment);
   const stays = `${p.name} suggests an agent, which runs on this computer only. The model stays.`;
   if (!r.id) {
     r.sel = { ...r.sel, personaId: id };
@@ -2138,16 +2141,17 @@ function resolveSelection(r) {
   const fusionId = r.sel.fusionId ?? pend?.fusionId ?? info?.fusionId ?? (!r.id && t?.fusion ? t.fusion : '');
   const selFusion = fusionId ? state.fusions.items.find((x) => x.id === fusionId) : null;
   // hereOnly marks the threads that can only ever run on this computer: a
-  // studio, an agent — picked directly or carried by the fusion — a project
-  // thread, a sandboxed room, and NusaBoss's. A staged machine pick on one
+  // studio, an agent — picked directly or carried by the fusion — a
+  // sandboxed room, and NusaBoss's; a project thread runs here or in a
+  // container, never on an SSH machine. A staged machine pick on one
   // resolves to the room's own place instead, staying staged for the pick
   // that can use it again; a staged "This computer" and a staged workspace
   // without a staged ssh are honoured as ever.
   const hereOnly = studio || agent || fusionHasAgent(selFusion)
-    || (r.id ? !!info?.projectId : !!state.newProjectId)
     || !!info?.sandboxed
     || isBossRoom({ id: r.id, ...(info || {}) });
-  const stagedSSH = hereOnly && r.sel.environment === 'ssh';
+  const inProject = r.id ? !!info?.projectId : !!state.newProjectId;
+  const stagedAway = (hereOnly && offComputer(r.sel.environment)) || (inProject && r.sel.environment === 'ssh');
   const sel = {
     runtime: agent ? 'agent' : base.runtime === 'harness' ? 'harness' : base.runtime === 'studio' ? 'studio' : '',
     agentId: agent ? (base.agentId || '') : '',
@@ -2155,11 +2159,11 @@ function resolveSelection(r) {
     modelId: base.modelId || '',
     effort: stalePick ? (base.effort || 'default') : r.sel.effort ?? (stored ? stored.effort || 'default' : fallback ? (fallback.effort || 'default') : p.effort) ?? 'default',
     upstream: stalePick ? '' : r.sel.upstream ?? (stored ? stored.upstream || '' : fallback ? '' : p.upstream) ?? '',
-    workspace: stagedSSH ? (r.info?.workspace ?? '') : (r.sel.workspace ?? r.info?.workspace ?? ''),
+    workspace: stagedAway ? (r.info?.workspace ?? '') : (r.sel.workspace ?? r.info?.workspace ?? ''),
     // Where the next turn runs: a staged pick, else the room's binding.
     // 'local' when nothing named an environment — the server's default.
-    environment: stagedSSH ? (r.info?.environment ?? 'local') : (r.sel.environment ?? r.info?.environment ?? 'local'),
-    environmentTargetId: stagedSSH ? (r.info?.environmentTargetId ?? '') : (r.sel.environmentTargetId ?? r.info?.environmentTargetId ?? ''),
+    environment: stagedAway ? (r.info?.environment ?? 'local') : (r.sel.environment ?? r.info?.environment ?? 'local'),
+    environmentTargetId: stagedAway ? (r.info?.environmentTargetId ?? '') : (r.sel.environmentTargetId ?? r.info?.environmentTargetId ?? ''),
     // The persona: a switch in flight, else one parked for the next turn,
     // else the room's own; a thread not started yet takes the last one the
     // owner picked.
@@ -2939,7 +2943,7 @@ function turnPayload(r, extra, resend = false) {
   if (s.workspace !== (r.info?.workspace || '')) p.workspace = s.workspace;
   // The environment pick rides the turn only when it differs from the
   // room's binding — absent keeps it, like workspace. A target pairs with
-  // ssh alone: sending one on a non-ssh environment is a 400, so "This
+  // ssh and docker: sending one for this computer is a 400, so "This
   // computer" never carries the id the room stored for its old machine.
   // An edit (resend) never re-homes the room — the contract refuses both
   // fields there, so they stay off its payload entirely. A here-only room
@@ -2949,8 +2953,8 @@ function turnPayload(r, extra, resend = false) {
     const env = s.environment;
     const tgt = s.environmentTargetId;
     if (env !== (r.info?.environment || 'local')) p.environment = env;
-    if (env === 'ssh' && tgt !== '' && tgt !== (r.info?.environmentTargetId || '')) {
-      p.environment = 'ssh';
+    if (offComputer(env) && tgt !== '' && tgt !== (r.info?.environmentTargetId || '')) {
+      p.environment = env;
       p.environmentTargetId = tgt;
     }
   }
@@ -3819,6 +3823,7 @@ function onFrame(f) {
     case 'computer.install': return computerInstallFrame(f.payload);
     // So does everything that happens to the local models.
     case 'llama.update': return llamaFrame(f.payload);
+    case 'docker.update': return dockerFrame(f.payload);
     case 'turn.opened': return onOpened(f);
     case 'error': return onError(f);
     case 'conversation.activity': return onActivity(f);
@@ -4855,10 +4860,10 @@ export function startSideChat(origin, text, reply = '') {
     ? { runtime: 'agent', agentId: s.agentId, modelId: s.modelId || undefined }
     : { runtime: 'harness', providerId: s.providerId, modelId: s.modelId, effort: s.effort, upstream: s.upstream };
   // A project thread works in the project's folders; a plain one in its own.
-  // A room on a machine keeps its machine — the side chat runs there too.
+  // A room on a machine or in a container keeps it — the side chat runs there too.
   if (!projectId && s.workspace) home.sel.workspace = s.workspace;
-  if (s.environment === 'ssh' && s.environmentTargetId) {
-    home.sel.environment = 'ssh';
+  if (offComputer(s.environment) && s.environmentTargetId) {
+    home.sel.environment = s.environment;
     home.sel.environmentTargetId = s.environmentTargetId;
   }
   state.newProjectId = projectId;

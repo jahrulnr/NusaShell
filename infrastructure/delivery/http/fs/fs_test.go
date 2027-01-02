@@ -10,12 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/jahrulnr/nusashell/application/filemanager"
+	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repocodeworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/codeworkspace"
 	repofiletree "github.com/jahrulnr/nusashell/infrastructure/repository/filetree"
 )
@@ -29,7 +32,7 @@ func newMux(t *testing.T, protected ...string) (*gin.Engine, string) {
 	fm := repofiletree.NewLocal()
 	files := filemanager.New(fm, protected, runtime.GOOS, repocodeworkspace.Codec{})
 	r := gin.New()
-	Register(r.Group("/api"), fm, files, nil)
+	Register(r.Group("/api"), fm, files, nil, nil)
 	return r, root
 }
 
@@ -75,7 +78,7 @@ func TestBrowseTruncated(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil)
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil, nil)
 
 	req := httptest.NewRequest("GET", "/api/fs/browse?path="+url.QueryEscape(root), nil)
 	rec := httptest.NewRecorder()
@@ -112,7 +115,7 @@ func TestBrowseUnreadableDirUsesCatalogCode(t *testing.T) {
 	defer func() { _ = os.Chmod(locked, 0o700) }() // let TempDir clean up
 
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil)
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil, nil)
 	req := httptest.NewRequest("GET", "/api/fs/browse?path="+url.QueryEscape(locked), nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -143,7 +146,7 @@ func TestBrowseUnreadableDirUsesCatalogCode(t *testing.T) {
 func TestBrowseStatPermissionIsNotNotFound(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	Register(r.Group("/api"), permTree{}, nil, nil)
+	Register(r.Group("/api"), permTree{}, nil, nil, nil)
 	req := httptest.NewRequest("GET", "/api/fs/browse?path=/locked", nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -205,7 +208,7 @@ func TestMeaningConsentEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fc := &fakeConsent{}
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal(), nil, fc)
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil, fc)
 
 	// GET missing row → enabled false
 	req := httptest.NewRequest("GET", "/api/fs/meaning-consent?path=/tmp", nil)
@@ -248,7 +251,7 @@ func TestMeaningConsentBadRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fc := &fakeConsent{}
 	r := gin.New()
-	Register(r.Group("/api"), repofiletree.NewLocal(), nil, fc)
+	Register(r.Group("/api"), repofiletree.NewLocal(), nil, nil, fc)
 
 	req := httptest.NewRequest("PUT", "/api/fs/meaning-consent", strings.NewReader("not json"))
 	rec := httptest.NewRecorder()
@@ -259,7 +262,7 @@ func TestMeaningConsentBadRequests(t *testing.T) {
 
 	// nil consent → routes unregistered
 	r2 := gin.New()
-	Register(r2.Group("/api"), repofiletree.NewLocal(), nil, nil)
+	Register(r2.Group("/api"), repofiletree.NewLocal(), nil, nil, nil)
 	req = httptest.NewRequest("GET", "/api/fs/meaning-consent?path=/tmp", nil)
 	rec = httptest.NewRecorder()
 	r2.ServeHTTP(rec, req)
@@ -952,4 +955,46 @@ func TestCodeWorkspaceHTTPConfirmedOverwriteOfMalformedFileLeavesBytes(t *testin
 func strconvQuote(s string) string {
 	data, _ := json.Marshal(s)
 	return string(data)
+}
+
+// A container named in the query is where the action happens, and this
+// computer's own files are never the answer for one that is gone.
+func TestContainerQueryNeverReachesThisComputer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	here, there := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(here, "mine.txt"), "mine")
+	write(t, filepath.Join(there, "theirs.txt"), "theirs")
+	local := repofiletree.NewLocal()
+	inside := func(_ context.Context, id string) (*filemanager.App, drepo.FileTree, error) {
+		if id != "dkr_1" {
+			return nil, nil, apperror.NewCoded(404, "docker_container_missing", "no such container", nil)
+		}
+		return filemanager.New(local, nil, runtime.GOOS, nil), local, nil
+	}
+	r := gin.New()
+	Register(r.Group("/api"), local, filemanager.New(local, nil, runtime.GOOS, nil), inside, nil)
+	mine, folder := filepath.Join(here, "mine.txt"), strconv.Quote(here)
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/api/fs/list?path=" + url.QueryEscape(here), ""},
+		{"POST", "/api/fs/entries?", `{"parent":` + folder + `,"name":"a","kind":"file"}`},
+		{"POST", "/api/fs/rename?", `{"path":` + strconv.Quote(mine) + `,"name":"b"}`},
+		{"POST", "/api/fs/transfer?", `{"paths":[` + strconv.Quote(mine) + `],"to":` + folder + `,"op":"copy"}`},
+		{"POST", "/api/fs/delete?", `{"paths":[` + strconv.Quote(mine) + `],"permanent":true}`},
+		{"PUT", "/api/fs/upload?name=up.txt&parent=" + url.QueryEscape(here), "x"},
+		{"GET", "/api/fs/text?path=" + url.QueryEscape(mine), ""},
+		{"PUT", "/api/fs/text?path=" + url.QueryEscape(mine), "x"},
+	} {
+		if status, code := problem(t, do(r, tc.method, tc.path+"&container=dkr_gone", tc.body)); status != 404 || code != "docker_container_missing" {
+			t.Errorf("%s %s = %d %s", tc.method, tc.path, status, code)
+		}
+	}
+	if data, err := os.ReadFile(mine); err != nil || string(data) != "mine" {
+		t.Errorf("mine.txt = %q, %v", data, err)
+	}
+	if left, _ := os.ReadDir(here); len(left) != 1 {
+		t.Errorf("this computer's folder = %v", left)
+	}
+	if w := do(r, "GET", "/api/fs/list?container=dkr_1&path="+url.QueryEscape(there), ""); w.Code != 200 || !strings.Contains(w.Body.String(), "theirs.txt") {
+		t.Errorf("list = %d %s", w.Code, w.Body)
+	}
 }

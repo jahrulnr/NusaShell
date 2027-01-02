@@ -1,6 +1,6 @@
 //go:build linux
 
-package reposshworkspace_test
+package reporemoteworkspace_test
 
 import (
 	"context"
@@ -20,8 +20,8 @@ import (
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	reporemoteworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/remoteworkspace"
 	reposshkeys "github.com/jahrulnr/nusashell/infrastructure/repository/sshkeys"
-	reposshworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/sshworkspace"
 	repoworkspace "github.com/jahrulnr/nusashell/infrastructure/repository/workspace"
 	"github.com/jahrulnr/nusashell/infrastructure/service/ssh"
 	"github.com/jahrulnr/nusashell/infrastructure/service/ssh/sshtest"
@@ -29,7 +29,7 @@ import (
 
 // remote serves this machine's files through a loopback SSH host, so the
 // local workspace answers what the remote one must.
-func remote(t *testing.T) (*sshtest.Server, reposshworkspace.Remote) {
+func remote(t *testing.T) (*sshtest.Server, reporemoteworkspace.Remote) {
 	t.Helper()
 	s := sshtest.Start(t)
 	t.Setenv("HOME", t.TempDir())
@@ -46,8 +46,12 @@ func remote(t *testing.T) (*sshtest.Server, reposshworkspace.Remote) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, reposshworkspace.Remote{Target: target.ID(), Connect: func(ctx context.Context) (reposshworkspace.Connection, error) {
-		return pool.Conn(ctx, target)
+	return s, reporemoteworkspace.Remote{Scheme: "ssh", Target: target.ID(), Connect: func(ctx context.Context) (reporemoteworkspace.Connection, error) {
+		conn, err := pool.Conn(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		return reporemoteworkspace.OverSSH(conn), nil
 	}}
 }
 
@@ -327,7 +331,7 @@ func TestOwnerFiles(t *testing.T) {
 	owned, other := t.TempDir(), t.TempDir()
 	write(t, owned, map[string]string{"up/pic": "mine"})
 	write(t, other, map[string]string{"f": "x"})
-	ws := reposshworkspace.WithOwnerFiles(r, repoworkspace.NewLocal(), owned)
+	ws := reporemoteworkspace.WithOwnerFiles(r, repoworkspace.NewLocal(), owned)
 	s, rel, err := ws.OpenAnchor(t.Context(), filepath.Join(owned, "up/pic"))
 	if err != nil {
 		t.Fatal(err)

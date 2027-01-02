@@ -493,6 +493,35 @@ export const api = {
   llamaUseVersion: (vid) => request('POST', `/api/llama/runtime/versions/${id(vid)}/use`, { timeout: 2 * 60_000 }),
   llamaRemoveVersion: (vid) => request('DELETE', `/api/llama/runtime/versions/${id(vid)}`, { timeout: 2 * 60_000 }),
   llamaStopJob: (jid) => request('DELETE', `/api/llama/jobs/${id(jid)}`),
+  // Docker machines. An installation and a build are jobs; their progress
+  // rides the docker.update socket frame.
+  docker: () => request('GET', '/api/docker', { timeout: 60_000 }),
+  chooseDocker: (endpoint) => request('PUT', '/api/docker/endpoint', { body: { endpoint }, timeout: 60_000 }),
+  setupDocker: (action, acceptTerms) => request('POST', '/api/docker/setup', { body: { action, acceptTerms }, timeout: 60_000 }),
+  stopDockerJob: (jid) => request('DELETE', `/api/docker/jobs/${id(jid)}`),
+  // Measuring what Docker keeps on disk can take minutes.
+  dockerUsage: () => request('GET', '/api/docker/usage', { timeout: LONG_TIMEOUT_MS }),
+  dockerRegistries: () => request('GET', '/api/docker/registries', { timeout: 60_000 }),
+  signInDockerRegistry: (body) => request('POST', '/api/docker/registries', { body, timeout: 2 * 60_000 }),
+  signOutDockerRegistry: (host) => request('DELETE', '/api/docker/registries' + q({ host }), { timeout: 60_000 }),
+  dockerTemplates: () => request('GET', '/api/docker/templates'),
+  createDockerTemplate: (body) => request('POST', '/api/docker/templates', { body }),
+  updateDockerTemplate: (tid, body) => request('PUT', `/api/docker/templates/${id(tid)}`, { body }),
+  deleteDockerTemplate: (tid) => request('DELETE', `/api/docker/templates/${id(tid)}`),
+  buildDockerTemplate: (tid) => request('POST', `/api/docker/templates/${id(tid)}/build`),
+  importDockerTemplate: (name, text) => request('POST', '/api/docker/templates/import', { body: { name, text } }),
+  dockerTemplateFile: (tid) => `/api/docker/templates/${id(tid)}/export`,
+  dockerContainers: () => request('GET', '/api/docker/containers', { timeout: 60_000 }),
+  createDockerContainer: (templateId) => request('POST', '/api/docker/containers', { body: { templateId }, timeout: 60_000 }),
+  renameDockerContainer: (cid, name) => request('PATCH', `/api/docker/containers/${id(cid)}`, { body: { name }, timeout: 60_000 }),
+  // forget takes a container off the list though its Docker does not answer.
+  deleteDockerContainer: (cid, forget) => request('DELETE', `/api/docker/containers/${id(cid)}` + q({ forget: forget ? 'true' : '' }), { timeout: 2 * 60_000 }),
+  stopDockerContainer: (cid) => request('POST', `/api/docker/containers/${id(cid)}/stop`, { timeout: 2 * 60_000 }),
+  setupDockerContainer: (cid) => request('POST', `/api/docker/containers/${id(cid)}/setup`, { timeout: 2 * 60_000 }),
+  dockerContainerFiles: (cid) => `/api/docker/containers/${id(cid)}/files`,
+  dockerPorts: (cid) => request('GET', `/api/docker/containers/${id(cid)}/ports`, { timeout: 60_000 }),
+  openDockerPort: (cid, port) => request('PUT', `/api/docker/containers/${id(cid)}/ports/${port}`, { timeout: 2 * 60_000 }),
+  closeDockerPort: (cid, port) => request('DELETE', `/api/docker/containers/${id(cid)}/ports/${port}`),
   computerStatus: () => request('GET', '/api/computer', { timeout: 30_000 }),
   computerInstall: () => request('POST', '/api/computer/install'),
   computerRemove: () => request('DELETE', '/api/computer'),
@@ -649,36 +678,38 @@ export const api = {
   browse: (path, { workspaceFiles = false } = {}) => request('GET', '/api/fs/browse' + q({ path, workspaceFiles: workspaceFiles ? 'true' : undefined })),
   readCodeWorkspace: (path) => request('GET', '/api/fs/code-workspace' + q({ path })),
   writeCodeWorkspace: (body) => request('PUT', '/api/fs/code-workspace', { body }),
+  // The Files pane's calls take a container's id to work in it instead of on
+  // this computer.
   // list answers one page of a directory for the Files pane: q and hidden
   // are server filters, offset/limit the page (the server caps limit at
   // 1000). A caller checking that a path still lists passes limit 1.
-  list: (path, { q: query = '', hidden, offset = 0, limit = 500, signal } = {}) =>
-    request('GET', '/api/fs/list' + q({ path, q: query, hidden: hidden ? 1 : undefined, offset, limit }), { signal }),
+  list: (path, { q: query = '', hidden, offset = 0, limit = 500, signal, container } = {}) =>
+    request('GET', '/api/fs/list' + q({ container, path, q: query, hidden: hidden ? 1 : undefined, offset, limit }), { signal }),
   // The file actions. createEntry/renameEntry answer one entry; transfer
   // and delete answer { done, failed } and run long on big trees, so they
   // get the long budget. uploadEntry streams raw bytes through XHR — the
   // fetch wrapper has no upload progress and aborts by timeout, which an
   // upload must not have.
-  createEntry: (dir, name, kind) => request('POST', '/api/fs/entries', { body: { dir, name, kind } }),
-  renameEntry: (path, name) => request('POST', '/api/fs/rename', { body: { path, name } }),
+  createEntry: (dir, name, kind, container) => request('POST', '/api/fs/entries' + q({ container }), { body: { dir, name, kind } }),
+  renameEntry: (path, name, container) => request('POST', '/api/fs/rename' + q({ container }), { body: { path, name } }),
   // Transfer and delete have no client timeout — a large tree can take
   // longer than any fixed budget; the caller's AbortController behind a
   // Cancel button is the only stop.
-  transferEntries: (action, paths, dir, onConflict, { signal } = {}) => request('POST', '/api/fs/transfer',
+  transferEntries: (action, paths, dir, onConflict, { signal, container } = {}) => request('POST', '/api/fs/transfer' + q({ container }),
     { body: { action, paths, dir, onConflict }, signal, timeout: null }),
-  deleteEntries: (paths, permanent = false, { signal } = {}) => request('POST', '/api/fs/delete',
+  deleteEntries: (paths, permanent = false, { signal, container } = {}) => request('POST', '/api/fs/delete' + q({ container }),
     { body: { paths, permanent }, signal, timeout: null }),
   // readText/writeText are the editor's pair: write carries the digest
   // readText answered, and the server refuses with file_changed when the
   // file moved on disk.
-  readText: (path) => request('GET', '/api/fs/text' + q({ path })),
-  writeText: (path, text, digest) => request('PUT', '/api/fs/text', { body: { path, text, digest } }),
-  uploadEntry: (dir, name, onConflict, file, { onProgress, signal } = {}) => new Promise((resolve, reject) => {
+  readText: (path, container) => request('GET', '/api/fs/text' + q({ container, path })),
+  writeText: (path, text, digest, container) => request('PUT', '/api/fs/text' + q({ container }), { body: { path, text, digest } }),
+  uploadEntry: (dir, name, onConflict, file, { onProgress, signal, container } = {}) => new Promise((resolve, reject) => {
     // A signal already aborted — a cancel that landed while a question
     // was open — must not send the file anyway.
     if (signal?.aborted) { reject(new DOMException('The upload was cancelled.', 'AbortError')); return; }
     const xhr = new XMLHttpRequest();
-    xhr.open('PUT', '/api/fs/upload' + q({ dir, name, onConflict }));
+    xhr.open('PUT', '/api/fs/upload' + q({ container, dir, name, onConflict }));
     if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
     const onAbort = () => xhr.abort();
     signal?.addEventListener('abort', onAbort, { once: true });

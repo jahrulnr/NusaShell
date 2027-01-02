@@ -905,7 +905,8 @@ only on it. `check`, `trust`, and `add` end with the state: `ready`,
 `unknown_host`, `changed_host`, `auth_failed`, `unreachable`, or
 `unsupported`; `check` and `trust` exit 1 when it is not `ready`.
 
-See [Run a thread on another machine](tutorials/ssh-machines.md).
+See [Run a thread on another machine](tutorials/ssh-machines.md). Containers are
+managed in the WebUI: [Run a thread in a container](tutorials/docker-machines.md).
 
 ## Managing personas: `nusashell persona`
 

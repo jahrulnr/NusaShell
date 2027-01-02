@@ -149,6 +149,8 @@ type Deps struct {
 	// SSH answers the environment of one saved SSH target; not found, with
 	// a stable error identity, when the target does not exist.
 	SSH func(ctx context.Context, targetID string) (EnvironmentDriver, error)
+	// Docker answers the environment of one container, the same way.
+	Docker func(ctx context.Context, containerID string) (EnvironmentDriver, error)
 	// Media is the explicit-model generation surface studio rooms use; nil
 	// means studio rooms are unavailable in this build.
 	Media StudioMedia

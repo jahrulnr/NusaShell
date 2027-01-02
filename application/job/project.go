@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -19,6 +20,9 @@ func (d Deps) applyProject(ctx context.Context, conv *aggregate.Conversation) (e
 		return nil, nil
 	}
 	primary, extra, missing, err := projectFolders(ctx, d.Projects, conv.ProjectID())
+	if err == nil && !missing && conv.Environment() != enum.EnvironmentLocal {
+		return nil, nil // a container has a folder of its own
+	}
 	if missing {
 		_ = conv.SetProject("")
 		return nil, nil
@@ -104,9 +108,10 @@ func projectFolders(ctx context.Context, projects drepo.Project, id string) (pri
 }
 
 // ResolveTurnWorkspace answers the primary working directory a turn in this
-// room would use, without mutating the room.
+// room would use, without mutating the room. A project room in a container
+// works in the container's folder, not in the project's.
 func ResolveTurnWorkspace(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, projects drepo.Project) (string, error) {
-	if conv.ProjectID() == "" || projects == nil {
+	if conv.ProjectID() == "" || projects == nil || conv.Environment() != enum.EnvironmentLocal {
 		return TurnWorkspace(conv, driver), nil
 	}
 	primary, _, missing, err := projectFolders(ctx, projects, conv.ProjectID())

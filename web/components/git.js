@@ -17,7 +17,7 @@ import { cx, Button, IconButton, Spinner, ErrorBlock, Dialog, Popover } from './
 import { RootPicker } from './pickers.js';
 import { Player } from './player.js';
 import { fileCandidate } from '../lib/references.js';
-import { remotePlace } from '../lib/place.js';
+import { placeContainer, remotePlace } from '../lib/place.js';
 import { ReferenceSource, ReferenceMenuItem } from './reference-source.js';
 import { GitInstallScreen } from './gitinstall.js';
 
@@ -264,6 +264,10 @@ export function GitPane({ place, room: r, roots }) {
   if (repos.status === 'error') {
     return html`<div class="p-3"><${ErrorBlock} title="Could not check this thread's folders" message=${repos.error} onRetry=${repos.reload} /></div>`;
   }
+  if (hasMissingGit(repos.roots) && r && placeContainer(r)) return html`<div class="p-4 text-sm text-muted">
+    <p>Git is not installed in this container.</p>
+    <p class="mt-2">Ask the thread to install it, or add it to the template’s Dockerfile in <a class="text-accent hover:underline" href="#/settings/docker">Docker machines</a> for new containers.</p>
+  </div>`;
   if (hasMissingGit(repos.roots)) return html`<${GitInstallScreen} onInstalled=${repos.reload} />`;
   if (!available.length) {
     if (repos.status === 'idle' || repos.status === 'loading') {

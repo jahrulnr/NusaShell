@@ -37,6 +37,7 @@ import { McpServers, BrowserSetup, BrowserAgentPages, BrowserLogins } from './mc
 import { BrowserProfiles } from './browserprofiles.js';
 import { ToolCatalog } from './toolcatalog.js';
 import { Models } from './models.js';
+import { DockerMachines } from './dockermachines.js';
 import { Llama } from './llama.js';
 import { Fusions } from './fusions.js';
 import { heartbeatModel } from './boss.js';
@@ -72,6 +73,7 @@ export const SECTION_GROUPS = [
     { id: 'hooks', label: 'Hooks', icon: 'terminal', desc: 'Commands run at fixed points of a turn' },
     { id: 'computer', label: 'Computer use', icon: 'fit', desc: 'See the screen, click, and type' },
     { id: 'ssh', label: 'SSH machines', icon: 'server', desc: 'Where threads can work over SSH' },
+    { id: 'docker', label: 'Docker machines', icon: 'box', desc: 'Containers threads can work in' },
   ] },
   { label: 'Reach', items: [
     { id: 'channels', label: 'Channels', icon: 'message', desc: 'WhatsApp, Telegram' },
@@ -241,6 +243,7 @@ export function SettingsView() {
         ${section === 'hooks' && html`<${Hooks} />`}
         ${section === 'computer' && html`<${Computer} />`}
         ${section === 'ssh' && html`<${SSHMachines} />`}
+        ${section === 'docker' && html`<${DockerMachines} />`}
         ${section === 'web' && html`<${WebSearch} />`}
         ${(section === 'general' || section === 'notifications' || section === 'conversation' || section === 'server') && html`<${General} tab=${section} />`}
         ${section === 'boss' && html`<${BossSettings} />`}

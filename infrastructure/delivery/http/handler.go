@@ -25,6 +25,7 @@ import (
 	httpcombo "github.com/jahrulnr/nusashell/infrastructure/delivery/http/combo"
 	httpcontact "github.com/jahrulnr/nusashell/infrastructure/delivery/http/contact"
 	httpdesktop "github.com/jahrulnr/nusashell/infrastructure/delivery/http/desktop"
+	httpdocker "github.com/jahrulnr/nusashell/infrastructure/delivery/http/docker"
 	httpfusion "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fusion"
 	httppersona "github.com/jahrulnr/nusashell/infrastructure/delivery/http/persona"
 	httpprofile "github.com/jahrulnr/nusashell/infrastructure/delivery/http/profile"
@@ -140,6 +141,8 @@ type Deps struct {
 	// SSHTargets manages the machines threads run on over SSH; nil registers
 	// nothing.
 	SSHTargets httpsshtarget.Service
+	// Docker manages the containers threads work in; nil registers nothing.
+	Docker httpdocker.Service
 	// Personas manages personas; nil registers nothing.
 	Personas httppersona.Service
 	// Contacts manages who may talk to the assistant on a chat channel;
@@ -228,6 +231,8 @@ type Deps struct {
 	// rename, transfer, delete, upload, text; nil leaves them
 	// unregistered while browse and consent still answer.
 	FileManager *filemanager.App
+	// ContainerFiles is the same for a container; nil serves none.
+	ContainerFiles fsboundary.Inside
 	// FileConsent serves GET/PUT /api/fs/meaning-consent; nil leaves them
 	// unregistered.
 	FileConsent fsboundary.ConsentService
@@ -332,6 +337,7 @@ func NewHandler(d Deps) *gin.Engine {
 	}
 	httppersona.Register(api, d.Personas)
 	httpsshtarget.Register(api, d.SSHTargets)
+	httpdocker.Register(api, d.Docker)
 	httpcontact.Register(api, d.Contacts)
 	httpcontact.RegisterGuard(api, d.Guard)
 	httptelemetry.Register(api, d.Telemetry)
@@ -365,7 +371,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httpplugin.Register(api, d.Plugins)
 	httplifecyclehooks.Register(api, d.LifecycleHooks)
 	if d.FileTree != nil {
-		fsboundary.Register(api, d.FileTree, d.FileManager, d.FileConsent)
+		fsboundary.Register(api, d.FileTree, d.FileManager, d.ContainerFiles, d.FileConsent)
 	}
 	httpgit.Register(api, d.Git)
 	enhance.Register(api, d.Enhance)

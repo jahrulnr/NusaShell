@@ -1215,12 +1215,13 @@ func TestSendSelectsEnvironmentPerConversationAndResume(t *testing.T) {
 			Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: environmentService{label: "local"}},
 			Tools:    map[string]dservice.Tool{"echo": environmentTool{label: "local"}},
 		},
-		enum.EnvironmentDocker: appjob.EnvironmentBundle{
+	}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}), WithDockerEnvironments(func(context.Context, string) (appjob.EnvironmentDriver, error) {
+		return appjob.EnvironmentBundle{
 			WorkspaceStore: virtualWorkspace{},
 			Services:       map[enum.Style]dservice.TextModelService{enum.StyleCompletion: environmentService{label: "docker"}},
 			Tools:          map[string]dservice.Tool{"echo": environmentTool{label: "docker"}, toolsummary.ToolName: mustSummaryTool(t)},
-		},
-	}, config.NewConfig(), nil, "", nil, nil, WithCredentials(testCredentials{}))
+		}, nil
+	}))
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 
 	for _, tc := range []struct {
@@ -1229,7 +1230,7 @@ func TestSendSelectsEnvironmentPerConversationAndResume(t *testing.T) {
 		want string
 	}{
 		{"local-room", appjob.SendOptions{}, "local:local"},
-		{"docker-room", appjob.SendOptions{Environment: enum.EnvironmentDocker, Workspace: "/remote/project"}, "docker:docker"},
+		{"docker-room", appjob.SendOptions{Environment: enum.EnvironmentDocker, EnvironmentTargetID: "dkr_1", Workspace: "/remote/project"}, "docker:docker"},
 		{"docker-room", appjob.SendOptions{}, "docker:docker"},
 		{"local-room", appjob.SendOptions{}, "local:local"},
 	} {
@@ -1256,7 +1257,7 @@ func TestSendSelectsEnvironmentPerConversationAndResume(t *testing.T) {
 		t.Fatalf("docker tool catalog = %v, %v", dockerSchemas, err)
 	}
 	if _, err := app.Send(t.Context(), "bad-workspace", "gw1", "m1", "hi", nil,
-		appjob.SendOptions{Environment: enum.EnvironmentDocker, Workspace: "/unknown"}, nil); apperror.As(err).StatusCode() != 400 {
+		appjob.SendOptions{Environment: enum.EnvironmentDocker, EnvironmentTargetID: "dkr_1", Workspace: "/unknown"}, nil); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("driver must reject an unknown workspace before persistence: %v", err)
 	}
 	if _, err := convs.Load(t.Context(), "bad-workspace"); apperror.As(err).StatusCode() != 404 {

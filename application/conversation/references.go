@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -28,6 +30,9 @@ type Place struct {
 	// TargetID is the SSH target a draft will run on, "" for this machine.
 	// A room's own binding wins.
 	TargetID string
+	// Environment says what TargetID names, an SSH target or a container.
+	// A target alone is an SSH one.
+	Environment enum.Environment
 	// BrowserID is the browser a draft opened before its thread exists — the
 	// conversation id its first send will carry. Only the browser tab
 	// candidates read it; a room's own id wins.
@@ -47,12 +52,15 @@ type binding struct {
 // reference candidates share it, so both see the same machine and project.
 func placeBinding(ctx context.Context, deps appjob.Deps, p Place) (binding, error) {
 	if p.ConversationID == "" {
-		if p.ProjectID != "" && p.TargetID != "" {
-			return binding{}, appjob.RoomMoveError(aggregate.ErrProjectNeedsLocal, "")
-		}
-		b := binding{environment: enum.EnvironmentLocal, targetID: p.TargetID, projectID: p.ProjectID}
-		if p.TargetID != "" {
+		b := binding{environment: p.Environment, targetID: p.TargetID, projectID: p.ProjectID}
+		switch {
+		case p.TargetID == "":
+			b.environment = enum.EnvironmentLocal
+		case p.Environment == "":
 			b.environment = enum.EnvironmentSSH
+		}
+		if p.ProjectID != "" && !b.environment.InProject() {
+			return binding{}, appjob.RoomMoveError(aggregate.ErrProjectNeedsLocal, "")
 		}
 		return b, nil
 	}
@@ -76,27 +84,53 @@ func (app *ConversationApp) Roots(ctx context.Context, p Place) (drepo.Workspace
 	return ws, roots, err
 }
 
-// HostRoots is Roots for what works on this machine's own disk — the Git
-// tab, the owner's terminal. A place on another machine is refused: the
-// same path here is another folder.
-func (app *ConversationApp) HostRoots(ctx context.Context, p Place) ([]string, error) {
-	roots, _, err := app.hostPlace(ctx, p)
-	return roots, err
+// OwnerPlace is where the owner's own tools work — the Git tab, their
+// terminal: folders on this computer, or in the container Container names.
+type OwnerPlace struct {
+	Container string
+	Folders   []string
+	// ProjectID is the project the place resolves to, "" for none.
+	ProjectID string
 }
 
-// hostPlace is HostRoots keeping the project the place resolves to: the
-// owner's terminal keys its command history by it.
-func (app *ConversationApp) hostPlace(ctx context.Context, p Place) ([]string, *aggregate.Project, error) {
+// Clean puts a path in the spelling of the place's machine.
+func (p OwnerPlace) Clean(name string) string {
+	if p.Container != "" {
+		return path.Clean(name)
+	}
+	return filepath.Clean(name)
+}
+
+// Within reports whether name lies under folder, by its spelling.
+func (p OwnerPlace) Within(folder, name string) bool {
+	sep := p.Clean("/")
+	folder, name = p.Clean(folder), p.Clean(name)
+	return name != folder && strings.HasPrefix(name, strings.TrimSuffix(folder, sep)+sep)
+}
+
+// OwnerPlace resolves the place for the owner's tools. An SSH machine is
+// refused: they cannot work there, and the same path here is another folder.
+func (app *ConversationApp) OwnerPlace(ctx context.Context, p Place) (OwnerPlace, error) {
 	deps := app.depsSnapshot()
 	b, err := placeBinding(ctx, deps, p)
 	if err != nil {
-		return nil, nil, err
+		return OwnerPlace{}, err
 	}
-	if b.environment != enum.EnvironmentLocal {
-		return nil, nil, apperror.NewCoded(400, "remote_thread", "this thread works on another machine", nil)
+	out := OwnerPlace{}
+	switch b.environment {
+	case enum.EnvironmentLocal:
+	case enum.EnvironmentDocker:
+		if out.Container = b.targetID; out.Container == "" {
+			return OwnerPlace{}, apperror.NewCoded(409, "docker_container_missing", "this thread has no container", nil)
+		}
+	default:
+		return OwnerPlace{}, apperror.NewCoded(400, "remote_thread", "this thread works on another machine", nil)
 	}
 	_, roots, proj, err := placeRoots(ctx, deps, p, b)
-	return roots, proj, err
+	if out.Folders = roots; proj != nil {
+		out.ProjectID = proj.ID()
+	}
+	return out, err
 }
 
 // placeRoots is the folder half of Roots over an already-bound place: the
@@ -121,7 +155,7 @@ func placeRoots(ctx context.Context, deps appjob.Deps, p Place, b binding) (drep
 	}
 	var roots []string
 	switch {
-	case b.projectID != "":
+	case b.projectID != "" && b.environment == enum.EnvironmentLocal:
 		if proj != nil {
 			roots = proj.Folders()
 		}

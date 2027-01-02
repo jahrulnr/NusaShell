@@ -1341,25 +1341,25 @@ var ErrAgentNeedsLocal = errors.New("agents run only in the local environment")
 // resident assistant's folder is its own.
 var ErrRoomNeedsLocal = errors.New("this room runs only on this machine")
 
-// ErrProjectNeedsLocal keeps a project's threads on this machine: a project
-// is a set of folders here, and they mean nothing on another one.
+// ErrProjectNeedsLocal keeps SSH threads out of projects: a project is a set
+// of folders here, and they mean nothing on another machine.
 var ErrProjectNeedsLocal = errors.New("a project thread works in the project's folders on this computer; a thread on an SSH machine cannot be in a project")
 
-// SetEnvironment binds this room to one execution environment and,
-// for SSH, the stored target it runs against. A registered driver is
-// checked by the application before work starts; the domain only
-// validates the known identity. An environment target is only valid for
-// SSH; an empty SSH target is legal in storage for preexisting or
-// imported unbound records, which are not eligible for execution until
-// a target is bound. A changed pair clears the bound workspace — a cwd
+// SetEnvironment binds this room to one execution environment and, for SSH
+// and Docker, the stored machine or container it runs in. A registered
+// driver is checked by the application before work starts; the domain only
+// validates the known identity. The local environment has no target; an
+// empty one elsewhere is legal in storage for preexisting or imported
+// unbound records, which are not eligible for execution until a target is
+// bound. A changed pair clears the bound workspace — a cwd
 // chosen for one environment or target means nothing under another.
 func (c *Conversation) SetEnvironment(environment enum.Environment, targetID string) error {
 	if _, ok := enum.ParseEnvironment(environment.String()); !ok {
 		return fmt.Errorf("unknown environment %q", environment)
 	}
 	if targetID != "" {
-		if environment != enum.EnvironmentSSH {
-			return errors.New("an environment target is only valid for SSH")
+		if !environment.HasTarget() {
+			return errors.New("only an SSH machine or a container is an environment target")
 		}
 		if err := valueobject.ValidID(targetID); err != nil {
 			return fmt.Errorf("environment target id: %w", err)
@@ -1368,7 +1368,7 @@ func (c *Conversation) SetEnvironment(environment enum.Environment, targetID str
 	if environment != enum.EnvironmentLocal && c.marks.LocalOnly() {
 		return ErrRoomNeedsLocal
 	}
-	if environment != enum.EnvironmentLocal && c.projectID != "" {
+	if !environment.InProject() && c.projectID != "" {
 		return ErrProjectNeedsLocal
 	}
 	if environment != c.environment || targetID != c.environmentTargetID {
@@ -1533,7 +1533,7 @@ func (c *Conversation) SetProject(projectID string) error {
 		return ErrResidentNoProject
 	}
 	if projectID != "" {
-		if c.environment != enum.EnvironmentLocal {
+		if !c.environment.InProject() {
 			return ErrProjectNeedsLocal
 		}
 		if err := valueobject.ValidID(projectID); err != nil {

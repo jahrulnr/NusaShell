@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
-	"github.com/jahrulnr/nusashell/infrastructure/service/ssh"
+	"github.com/jahrulnr/nusashell/infrastructure/service/remote"
 )
 
 // remoteEnv is scrubEnv for another machine: its locale stays, since the
@@ -23,14 +23,22 @@ var remoteEnv = map[string]string{
 
 // errRemoteSandbox refuses what cannot be confined: the sandbox is this
 // machine's kernel.
-var errRemoteSandbox = errors.New("a sandboxed thread cannot run commands on an SSH machine")
+var errRemoteSandbox = errors.New("a sandboxed thread cannot run commands on another machine")
 
-// Remote runs commands on an SSH target. Its sessions live in the store
-// every other session lives in, so ending a thread or the server ends them
-// all the same way.
+// Remote runs commands on an SSH machine or in a container. Its sessions
+// live in the store every other session lives in, so ending a thread or the
+// server ends them all the same way.
 type Remote struct {
-	Connect func(ctx context.Context) (*ssh.Conn, error)
-	Store   *SessionStore
+	Start remote.Starter
+	Store *SessionStore
+	// Via names what carries the commands, for the owner: "SSH", "Docker".
+	Via string
+}
+
+// unconfirmed is what a result says when nobody knows whether the command
+// still runs.
+func (r Remote) unconfirmed() string {
+	return "Remote process may still be running; " + r.Via + " could not confirm it stopped.\n"
 }
 
 var _ dservice.CommandRunner = Remote{}
@@ -39,16 +47,12 @@ func (r Remote) Run(ctx context.Context, command, workspace string, stdin io.Rea
 	if _, sandboxed := dservice.SandboxFrom(ctx); sandboxed {
 		return dservice.ProcessExit{}, errRemoteSandbox
 	}
-	conn, err := r.Connect(ctx)
+	p, err := r.Start(ctx, remote.Command{Script: command, Dir: workspace, Stdin: stdin})
 	if err != nil {
-		return dservice.ProcessExit{}, err
-	}
-	p, err := conn.Start(ctx, ssh.Command{Script: command, Dir: workspace, Stdin: stdin})
-	if err != nil {
-		if errors.Is(err, ssh.ErrStopUnconfirmed) {
+		if errors.Is(err, remote.ErrStopUnconfirmed) {
 			// The exec was accepted but the process never reported:
 			// the remote end is unknown even though no Process exists.
-			_, _ = io.WriteString(output, "Remote process may still be running; SSH could not confirm it stopped.\n")
+			_, _ = io.WriteString(output, r.unconfirmed())
 		}
 		return dservice.ProcessExit{}, err
 	}
@@ -57,13 +61,13 @@ func (r Remote) Run(ctx context.Context, command, workspace string, stdin io.Rea
 	probe := &lastWriter{w: output}
 	exit := p.Drain(probe)
 	if ctx.Err() != nil {
-		if errors.Is(exit.Err, ssh.ErrConnectionLost) || errors.Is(exit.Err, ssh.ErrStopUnconfirmed) {
+		if errors.Is(exit.Err, remote.ErrConnectionLost) || errors.Is(exit.Err, remote.ErrStopUnconfirmed) {
 			// The remote end is unknown — the transport died or the stop
 			// could not be confirmed — and the caller must hear it.
 			if probe.midline() {
 				_, _ = io.WriteString(output, "\n")
 			}
-			_, _ = io.WriteString(output, "Remote process may still be running; SSH could not confirm it stopped.\n")
+			_, _ = io.WriteString(output, r.unconfirmed())
 		}
 		if exit.Err == nil && exit.Code == 0 {
 			return dservice.ProcessExit{Signal: exit.Signal, Err: ctx.Err()}, nil
@@ -111,11 +115,7 @@ func (s remoteSessions) Open(ctx context.Context, convID string, req dservice.Te
 		return nil, errRemoteSandbox
 	}
 	return s.open(ctx, convID, req, true, func() (child, error) {
-		conn, err := s.remote.Connect(ctx)
-		if err != nil {
-			return nil, err
-		}
-		p, err := conn.Start(ctx, ssh.Command{Script: req.Command, Dir: req.Dir, TTY: req.TTY, Env: remoteEnv})
+		p, err := s.remote.Start(ctx, remote.Command{Script: req.Command, Dir: req.Dir, TTY: req.TTY, Env: remoteEnv})
 		if err != nil {
 			return nil, err
 		}
@@ -123,7 +123,7 @@ func (s remoteSessions) Open(ctx context.Context, convID string, req dservice.Te
 	})
 }
 
-type remoteChild struct{ *ssh.Process }
+type remoteChild struct{ remote.Process }
 
 func (c remoteChild) Wait() dservice.ProcessExit {
 	exit := c.Process.Wait()

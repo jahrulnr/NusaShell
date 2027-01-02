@@ -132,6 +132,8 @@ tags:
     description: The owner's profile — user.md and soul.md, read by every thread.
   - name: ssh-target
     description: The machines threads can run on over SSH.
+  - name: docker
+    description: Docker machines — the containers threads can work in.
   - name: persona
     description: Personas — how a thread's assistant works, picked per thread.
   - name: contacts
@@ -1739,6 +1741,8 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/fs/list:
+    parameters:
+      - { $ref: "#/components/parameters/InContainer" }
     get:
       operationId: listFilesystem
       tags: [fs]
@@ -1767,6 +1771,8 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/fs/entries:
+    parameters:
+      - { $ref: "#/components/parameters/InContainer" }
     post:
       operationId: createFileEntry
       tags: [fs]
@@ -1807,6 +1813,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
 
   /api/fs/rename:
+    parameters:
+      - { $ref: "#/components/parameters/InContainer" }
     post:
       operationId: renameFileEntry
       tags: [fs]
@@ -1841,6 +1849,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
 
   /api/fs/transfer:
+    parameters:
+      - { $ref: "#/components/parameters/InContainer" }
     post:
       operationId: transferFileEntries
       tags: [fs]
@@ -1884,6 +1894,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
 
   /api/fs/delete:
+    parameters:
+      - { $ref: "#/components/parameters/InContainer" }
     post:
       operationId: deleteFileEntries
       tags: [fs]
@@ -1916,6 +1928,8 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/fs/upload:
+    parameters:
+      - { $ref: "#/components/parameters/InContainer" }
     put:
       operationId: uploadFileEntry
       tags: [fs]
@@ -1958,6 +1972,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
 
   /api/fs/text:
+    parameters:
+      - { $ref: "#/components/parameters/InContainer" }
     get:
       operationId: readTextFile
       tags: [fs]
@@ -6045,6 +6061,419 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/docker:
+    get:
+      operationId: getDocker
+      tags: [docker]
+      summary: The Docker on this computer, and what is missing for it to work
+      description: 'Docker is asked on every read. One that does not work is a `200` whose `state` says why, with `setup` as the next step and `guide` as the written way.'
+      responses:
+        "200":
+          description: The state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Docker" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/docker/endpoint:
+    put:
+      operationId: chooseDocker
+      tags: [docker]
+      summary: Choose which Docker new images and containers go to
+      description: 'A context (`context/<name>`), an address (`unix:///…`, `ssh://…`), or empty for the one the `docker` command uses. Containers that exist stay where they are.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [endpoint], properties: { endpoint: { type: string } } }
+      responses:
+        "200":
+          description: The state of the chosen Docker.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Docker" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/docker/setup:
+    post:
+      operationId: setupDocker
+      tags: [docker]
+      summary: Take the step `setup` offers
+      description: 'Installs Docker, starts it, gives this user access, or switches it to Linux containers. Progress rides the WebSocket as `docker.update` with the job `setup`. A step that is not on offer, or cannot be taken from here, is `409`; terms that were not accepted are `400`.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [action], properties: { action: { type: string, enum: [install, start, join, linux] }, acceptTerms: { type: boolean, description: The owner accepted `setup.terms`. } } }
+      responses:
+        "202":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerJob" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/docker/jobs/{jobId}:
+    parameters:
+      - { name: jobId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    delete:
+      operationId: stopDockerJob
+      tags: [docker]
+      summary: Stop a build, or the installation
+      description: '`jobId` is a template id, or `setup`.'
+      responses:
+        "204": { description: Stopping. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/usage:
+    get:
+      operationId: getDockerUsage
+      tags: [docker]
+      summary: The disk our images and containers take
+      description: 'Docker measures on every read, which can take a while.'
+      responses:
+        "200":
+          description: Bytes by id.
+          content:
+            application/json:
+              schema: { type: object, required: [templates, containers, cache], properties: { templates: { type: object, additionalProperties: { type: integer } }, containers: { type: object, additionalProperties: { type: integer } }, cache: { type: integer, description: The build cache, shared with other builds. } } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/docker/registries:
+    get:
+      operationId: listDockerRegistries
+      tags: [docker]
+      summary: Where Docker is signed in
+      responses:
+        "200":
+          description: The sign-ins.
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/DockerRegistry" } } } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: signInDockerRegistry
+      tags: [docker]
+      summary: Sign in to a registry
+      description: 'Hands the password to `docker login` and keeps no copy. Docker keeps it where it keeps its own.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [host, username, password], properties: { host: { type: string, description: "`docker.io` is Docker Hub." }, username: { type: string }, password: { type: string, writeOnly: true } } }
+      responses:
+        "200":
+          description: The sign-ins.
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/DockerRegistry" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    delete:
+      operationId: signOutDockerRegistry
+      tags: [docker]
+      summary: Sign out of a registry
+      parameters:
+        - { name: host, in: query, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Signed out. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/docker/templates:
+    get:
+      operationId: listDockerTemplates
+      tags: [docker]
+      summary: The templates, and the ones to start from
+      responses:
+        "200":
+          description: The templates.
+          content:
+            application/json:
+              schema: { type: object, required: [items, starters], properties: { items: { type: array, items: { $ref: "#/components/schemas/DockerTemplate" } }, starters: { type: array, items: { $ref: "#/components/schemas/DockerStarter" } } } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createDockerTemplate
+      tags: [docker]
+      summary: Keep a template and build it
+      description: 'The text is kept first; the build is a job with the id of the template.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DockerTemplateInput" }
+      responses:
+        "201":
+          description: The template.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerTemplate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/docker/templates/import:
+    post:
+      operationId: importDockerTemplate
+      tags: [docker]
+      summary: Read a file as a template
+      description: 'Answers what the file describes and keeps nothing: the owner looks first. Any Dockerfile works; one that `export` wrote also brings its name and settings, and the names of its secrets.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [name, text], properties: { name: { type: string, description: The name of the file. }, text: { type: string } } }
+      responses:
+        "200":
+          description: The template it describes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerTemplateInput" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/docker/templates/{templateId}:
+    parameters:
+      - { name: templateId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: updateDockerTemplate
+      tags: [docker]
+      summary: Edit a template
+      description: 'Builds again when what the image is made from changed. Containers that exist keep what they were made with. A stale `updatedAt` is `409`.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DockerTemplateInput" }
+      responses:
+        "200":
+          description: The template.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerTemplate" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      operationId: deleteDockerTemplate
+      tags: [docker]
+      summary: Delete a template, its secrets, and its image
+      description: 'Containers made from it stay.'
+      responses:
+        "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/templates/{templateId}/build:
+    parameters:
+      - { name: templateId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: buildDockerTemplate
+      tags: [docker]
+      summary: Build the image again
+      description: 'For updates in what it is based on. One that builds already is answered as it is.'
+      responses:
+        "202":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerJob" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/templates/{templateId}/export:
+    parameters:
+      - { name: templateId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: exportDockerTemplate
+      tags: [docker]
+      summary: The template as one file
+      description: 'A Dockerfile that works without NusaShell, with the settings in a comment at its end. Secrets go by name only.'
+      responses:
+        "200":
+          description: The file.
+          content:
+            text/plain:
+              schema: { type: string }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/containers:
+    get:
+      operationId: listDockerContainers
+      tags: [docker]
+      summary: The containers threads work in
+      responses:
+        "200":
+          description: The containers.
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/DockerContainer" } } } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createDockerContainer
+      tags: [docker]
+      summary: Make a container of a template
+      description: 'Docker makes it when a thread first works in it. A template with no image in the chosen Docker is `409 docker_not_built`.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [templateId], properties: { templateId: { type: string }, name: { type: string, description: Empty picks one. } } }
+      responses:
+        "201":
+          description: The container.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerContainer" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/docker/containers/{containerId}:
+    parameters:
+      - { name: containerId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: getDockerContainer
+      tags: [docker]
+      summary: One container
+      responses:
+        "200":
+          description: The container.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerContainer" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: renameDockerContainer
+      tags: [docker]
+      summary: Rename a container
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string } } }
+      responses:
+        "200":
+          description: The container.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerContainer" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      operationId: deleteDockerContainer
+      tags: [docker]
+      summary: Delete a container and its files
+      description: 'Its threads stay and need another place. While its Docker does not answer this is `503 docker_unavailable`; `forget=true` then takes it off the list and leaves what is there.'
+      parameters:
+        - { name: forget, in: query, schema: { type: boolean } }
+      responses:
+        "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/containers/{containerId}/stop:
+    parameters:
+      - { name: containerId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: stopDockerContainer
+      tags: [docker]
+      summary: Stop a container
+      description: 'What runs in it ends; its files stay. The next use starts it again.'
+      responses:
+        "200":
+          description: The container.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerContainer" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/containers/{containerId}/setup:
+    parameters:
+      - { name: containerId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: setupDockerContainer
+      tags: [docker]
+      summary: Run its setup command again
+      responses:
+        "202":
+          description: The container.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerContainer" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/containers/{containerId}/files:
+    parameters:
+      - { name: containerId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: downloadDockerContainer
+      tags: [docker]
+      summary: Its working folder as a tar
+      responses:
+        "200":
+          description: The archive.
+          content:
+            application/x-tar:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/containers/{containerId}/ports:
+    parameters:
+      - { name: containerId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: listDockerPorts
+      tags: [docker]
+      summary: What listens in a running container
+      responses:
+        "200":
+          description: The ports.
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/DockerPort" } } } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/docker/containers/{containerId}/ports/{port}:
+    parameters:
+      - { name: containerId, in: path, required: true, schema: { type: string, minLength: 1 } }
+      - { name: port, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: openDockerPort
+      tags: [docker]
+      summary: Make a port reachable on this computer only
+      description: 'On the same number of `127.0.0.1` when it is free, else on another. Starts the container.'
+      responses:
+        "200":
+          description: The port.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerPort" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      operationId: closeDockerPort
+      tags: [docker]
+      summary: Take a port back
+      responses:
+        "204": { description: Closed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/ssh-targets:
     get:
       operationId: listSSHTargets
@@ -7263,6 +7692,7 @@ paths:
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
         - $ref: "#/components/parameters/PlaceTarget"
+        - $ref: "#/components/parameters/PlaceEnvironment"
         - { name: browserId, in: query, schema: { type: string }, description: "The browser a thread not started yet opened: the conversation id its first send will carry. Only browser_tab rows read it; conversationId wins." }
       responses:
         "200":
@@ -7289,6 +7719,7 @@ paths:
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
         - $ref: "#/components/parameters/PlaceTarget"
+        - $ref: "#/components/parameters/PlaceEnvironment"
       responses:
         "200":
           description: The roots.
@@ -7332,6 +7763,7 @@ paths:
         - $ref: "#/components/parameters/PlaceProject"
         - $ref: "#/components/parameters/PlaceWorkspace"
         - $ref: "#/components/parameters/PlaceTarget"
+        - $ref: "#/components/parameters/PlaceEnvironment"
       responses:
         "200":
           description: The file's bytes; Range requests are honored where the file can seek. With `resolve=1`, the linked path's `{kind, path}`.
@@ -10959,7 +11391,17 @@ components:
       name: environmentTargetId
       in: query
       schema: { type: string }
-      description: The saved SSH machine the folder is on, before any thread exists. A thread's own binding wins.
+      description: The saved SSH machine the folder is on, or with `environment=docker` the container, before any thread exists. A thread's own binding wins.
+    PlaceEnvironment:
+      name: environment
+      in: query
+      schema: { type: string, enum: [ssh, docker] }
+      description: What `environmentTargetId` names; absent is an SSH machine.
+    InContainer:
+      name: container
+      in: query
+      schema: { type: string }
+      description: Work in this container instead of on this computer. A container has no trash, so a delete there is `permanent` or answers `trash_unavailable`.
 
   schemas:
     GitInstallOffer:
@@ -12723,6 +13165,140 @@ components:
         id: { $ref: "#/components/schemas/AccessPolicyId" }
         builtIn: { type: boolean }
         rules: { $ref: "#/components/schemas/AccessRules" }
+    Docker:
+      type: object
+      required: [state, endpoint, chosen, choices, rootless, remote, group, limits, needsLogin, guide]
+      properties:
+        state: { type: string, enum: [ready, missing, stopped, no_access, relogin, windows_containers, error], description: 'Anything but `ready` comes with `setup`.' }
+        message: { type: string, description: What Docker said. }
+        endpoint: { $ref: "#/components/schemas/DockerEndpoint" }
+        chosen: { type: string, description: 'The Docker the owner chose; empty follows the `docker` command.' }
+        choices: { type: array, items: { $ref: "#/components/schemas/DockerEndpoint" } }
+        version: { type: string }
+        product: { type: string }
+        arch: { type: string }
+        rootless: { type: boolean }
+        remote: { type: boolean, description: 'It runs on another computer, and containers with it.' }
+        group: { type: boolean, description: 'Access comes from the `docker` group, which is as good as root on this computer.' }
+        limits: { type: object, properties: { memory: { type: boolean }, cpu: { type: boolean } }, description: The limits this Docker enforces. }
+        cpus: { type: integer }
+        memory: { type: integer }
+        needsLogin: { type: boolean, description: 'A container with internet could use this API without a login, so it does not start (`docker_needs_login`) until `server.auth` asks for one.' }
+        setup:
+          type: object
+          required: [action, canRun, title, text]
+          properties:
+            action: { type: string, enum: [install, start, join, linux, ""] }
+            canRun: { type: boolean, description: '`POST /api/docker/setup` can take the step.' }
+            title: { type: string }
+            text: { type: string }
+            steps: { type: array, items: { type: string } }
+            notes: { type: array, items: { type: string }, description: 'Said before the click: a password window, a restart, a sign-out.' }
+            commands: { type: array, items: { type: string }, description: The same by hand. }
+            terms: { type: object, properties: { text: { type: string }, url: { type: string } } }
+        guide:
+          type: object
+          required: [system, sections]
+          properties:
+            system: { type: string }
+            sections: { type: array, items: { type: object, properties: { title: { type: string }, text: { type: string }, commands: { type: array, items: { type: string } }, linkText: { type: string }, linkUrl: { type: string } } } }
+        job: { $ref: "#/components/schemas/DockerJob" }
+    DockerEndpoint:
+      type: object
+      required: [id, name, host]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        host: { type: string }
+    DockerJob:
+      type: object
+      required: [id, phase, log, startedAt]
+      properties:
+        id: { type: string, description: 'A template id, or `setup`.' }
+        phase: { type: string, enum: [running, done, failed, stopped] }
+        step: { type: string, description: What it does now. }
+        log: { type: string, description: The end of what Docker printed. }
+        error: { type: string }
+        code: { type: string, description: 'Why it failed, when that is known: `docker_sign_in`, `docker_certificate`, `docker_disk_full`, `docker_no_network`, `docker_no_shell`, `docker_architecture`, `docker_build_context`, `docker_restart_computer`, `docker_restart_session`.' }
+        startedAt: { type: string, format: date-time }
+    DockerSettings:
+      type: object
+      required: [folder, memoryMb, cpus, internet, setup, env, secrets, idleMinutes]
+      properties:
+        folder: { type: string, description: The working folder; its files outlive the container. }
+        memoryMb: { type: integer, description: 0 is no limit. }
+        cpus: { type: number, description: 0 is no limit. }
+        internet: { type: boolean }
+        setup: { type: string, description: A command that runs once in each new container. }
+        env: { type: object, additionalProperties: { type: string } }
+        secrets: { type: array, items: { type: string }, description: 'Names only. Commands get the values as variables; the values are in the encrypted vault and are never returned.' }
+        idleMinutes: { type: integer, description: '0 stops an unused container after 30 minutes, -1 never.' }
+    DockerTemplate:
+      type: object
+      required: [id, name, dockerfile, image, settings, state, git, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        dockerfile: { type: string, description: Empty for a template of an image. }
+        image: { type: string }
+        settings: { $ref: "#/components/schemas/DockerSettings" }
+        state: { type: string, enum: [ready, outdated, not_built], description: '`outdated`: an older image serves, the newest text was not built.' }
+        git: { type: boolean }
+        arch: { type: string }
+        builtAt: { type: string, format: date-time }
+        error: { type: string, description: Why the newest text could not be built. }
+        code: { type: string }
+        job: { $ref: "#/components/schemas/DockerJob" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    DockerTemplateInput:
+      type: object
+      required: [name, settings]
+      properties:
+        name: { type: string }
+        dockerfile: { type: string, description: 'Either this or `image`. There is no build context, so `COPY` and `ADD` find no files.' }
+        image: { type: string }
+        settings: { $ref: "#/components/schemas/DockerSettings" }
+        secretValues: { type: [object, "null"], writeOnly: true, additionalProperties: { type: string }, description: A secret left out keeps its value. }
+        updatedAt: { type: string, format: date-time, description: The version the edit was based on. }
+    DockerStarter:
+      type: object
+      required: [id, name, description, template]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        template: { $ref: "#/components/schemas/DockerTemplateInput" }
+    DockerContainer:
+      type: object
+      required: [id, name, templateId, state, busy, settings, setup, threads, ports, createdAt, usedAt]
+      properties:
+        id: { type: string, description: What a thread's `environmentTargetId` names. }
+        name: { type: string }
+        templateId: { type: string }
+        templateName: { type: string, description: Absent when the template was deleted. }
+        state: { type: string, enum: [running, stopped, new, missing, unknown], description: '`new` was not made in Docker yet; `missing` was deleted outside NusaShell and is made again on use; `unknown`: its Docker does not answer.' }
+        busy: { type: boolean }
+        settings: { $ref: "#/components/schemas/DockerSettings" }
+        setup: { type: string, enum: ["", "running", "done", "failed"] }
+        setupLog: { type: string }
+        threads: { type: array, items: { type: object, properties: { id: { type: string }, title: { type: string } } } }
+        ports: { type: array, items: { $ref: "#/components/schemas/DockerPort" } }
+        endpoint: { type: string, description: Its Docker when that is not the one in use. }
+        createdAt: { type: string, format: date-time }
+        usedAt: { type: string, format: date-time }
+    DockerPort:
+      type: object
+      required: [port]
+      properties:
+        port: { type: integer }
+        local: { type: integer, description: 'The port on `127.0.0.1` that leads to it; absent while closed.' }
+    DockerRegistry:
+      type: object
+      required: [host]
+      properties:
+        host: { type: string }
+        username: { type: string }
     SSHTarget:
       type: object
       required: [id, name, host, port, username, auth, identityFile, knownHostsFile, workspace, createdAt, updatedAt]

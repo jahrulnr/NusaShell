@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -105,7 +106,23 @@ type App struct {
 	caseFold  bool
 	goos      string
 	codec     CodeWorkspaceCodec
+	paths     paths
 }
+
+// paths is the path language of the machine the files are on.
+type paths struct {
+	Join             func(elem ...string) string
+	Dir, Base, Clean func(name string) string
+	IsAbs            func(name string) bool
+}
+
+var (
+	hostPaths  = paths{Join: filepath.Join, Dir: filepath.Dir, Base: filepath.Base, Clean: filepath.Clean, IsAbs: filepath.IsAbs}
+	posixPaths = paths{Join: path.Join, Dir: path.Dir, Base: path.Base, Clean: path.Clean, IsAbs: path.IsAbs}
+)
+
+// sep is the separator Clean leaves in a path.
+func (a *App) sep() string { return a.paths.Clean("/") }
 
 // protectedRoot keeps every spelling a protected path answers to — the
 // cleaned input and the resolved one.
@@ -114,9 +131,18 @@ type protectedRoot struct{ forms []string }
 // New wires the use case. protected paths are resolved once here so a
 // link in one cannot smuggle an action past the check later.
 func New(fm drepo.FileManager, protected []string, goos string, codec CodeWorkspaceCodec) *App {
-	a := &App{fm: fm, goos: goos, caseFold: goos == "windows" || goos == "darwin", codec: codec}
+	return build(hostPaths, fm, protected, goos, codec)
+}
+
+// NewContainer wires the use case over the files of a Linux container.
+func NewContainer(fm drepo.FileManager, protected []string, codec CodeWorkspaceCodec) *App {
+	return build(posixPaths, fm, protected, "linux", codec)
+}
+
+func build(language paths, fm drepo.FileManager, protected []string, goos string, codec CodeWorkspaceCodec) *App {
+	a := &App{fm: fm, goos: goos, caseFold: goos == "windows" || goos == "darwin", codec: codec, paths: language}
 	for _, p := range protected {
-		forms := []string{filepath.Clean(p)}
+		forms := []string{a.paths.Clean(p)}
 		if r, err := fm.Resolve(p); err == nil {
 			forms = append(forms, r)
 		}
@@ -163,7 +189,7 @@ func (a *App) List(ctx context.Context, path, q string, hidden bool, offset, lim
 		if !ok {
 			continue
 		}
-		items = append(items, item{name: name, path: filepath.Join(dir, name), isDir: kind == KindFolder, info: info})
+		items = append(items, item{name: name, path: a.paths.Join(dir, name), isDir: kind == KindFolder, info: info})
 	}
 
 	sort.Slice(items, func(i, j int) bool {
@@ -188,7 +214,7 @@ func (a *App) List(ctx context.Context, path, q string, hidden bool, offset, lim
 	l := Listing{Path: dir, Entries: entries, Total: total, Offset: offset, Limit: limit}
 	l.HasMore = offset+limit < total
 	if !isFSRoot(dir) {
-		l.Parent = filepath.Dir(dir)
+		l.Parent = a.paths.Dir(dir)
 	}
 	return l, nil
 }
@@ -197,8 +223,10 @@ func (a *App) List(ctx context.Context, path, q string, hidden bool, offset, lim
 // type bits already answer — links are followed, and a type the
 // filesystem could not report (^FileMode(0)) falls back to Stat.
 func (a *App) classify(dir string, e fs.DirEntry) (EntryKind, fs.FileInfo, bool) {
-	p := filepath.Join(dir, e.Name())
+	p := a.paths.Join(dir, e.Name())
 	typ := e.Type()
+	// Another machine's listing already brought each entry's stat.
+	known, _ := e.(fs.FileInfo)
 	if typ == ^fs.FileMode(0) {
 		info, err := a.fm.Stat(p)
 		if err != nil {
@@ -216,9 +244,9 @@ func (a *App) classify(dir string, e fs.DirEntry) (EntryKind, fs.FileInfo, bool)
 		k := kindOf(info)
 		return k, info, k != ""
 	case typ.IsDir():
-		return KindFolder, nil, true
+		return KindFolder, known, true
 	case typ.IsRegular():
-		return KindFile, nil, true
+		return KindFile, known, true
 	default:
 		return "", nil, false
 	}
@@ -283,7 +311,7 @@ func (a *App) Create(ctx context.Context, dir, name, kind string) (Entry, error)
 	default:
 		return Entry{}, invalidArg("kind must be folder or file")
 	}
-	target := filepath.Join(d, fn.String())
+	target := a.paths.Join(d, fn.String())
 	if _, err := a.fm.Lstat(target); err == nil {
 		return Entry{}, nameExists(target)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -323,7 +351,7 @@ func (a *App) Rename(ctx context.Context, path, name string) (Entry, error) {
 	if err != nil {
 		return Entry{}, invalidName(name, err)
 	}
-	target := filepath.Join(filepath.Dir(p), fn.String())
+	target := a.paths.Join(a.paths.Dir(p), fn.String())
 	if a.protectedPath(target) {
 		return Entry{}, protectedPathErr(target)
 	}
@@ -341,7 +369,7 @@ func (a *App) Rename(ctx context.Context, path, name string) (Entry, error) {
 		// and the names must differ by case alone.
 		same, serr := sameFile(a.fm, p, target)
 		if serr == nil && same &&
-			strings.EqualFold(filepath.Base(p), filepath.Base(target)) {
+			strings.EqualFold(a.paths.Base(p), a.paths.Base(target)) {
 			if rerr := a.fm.Rename(p, target); rerr != nil {
 				return Entry{}, a.renameErr(rerr, target)
 			}
@@ -418,7 +446,7 @@ func (a *App) Transfer(ctx context.Context, action string, paths []string, dir, 
 		if r, rerr := a.fm.Resolve(p); rerr == nil {
 			s.resolved = r
 		} else {
-			s.resolved = filepath.Clean(p)
+			s.resolved = a.paths.Clean(p)
 		}
 		srcs = append(srcs, s)
 	}
@@ -428,7 +456,7 @@ func (a *App) Transfer(ctx context.Context, action string, paths []string, dir, 
 	// smuggle it past.
 	dirResolved, err := a.fm.Resolve(d)
 	if err != nil {
-		dirResolved = filepath.Clean(d)
+		dirResolved = a.paths.Clean(d)
 	}
 	for _, s := range srcs {
 		if s.linfo == nil || !s.linfo.IsDir() {
@@ -447,17 +475,17 @@ func (a *App) Transfer(ctx context.Context, action string, paths []string, dir, 
 	// move, not a no-op.
 	for i := range srcs {
 		s := &srcs[i]
-		dst0 := filepath.Join(d, filepath.Base(s.path))
+		dst0 := a.paths.Join(d, a.paths.Base(s.path))
 		s.dst0 = dst0
 		if s.linfo == nil {
 			continue
 		}
-		parent, err := a.fm.Resolve(filepath.Dir(s.path))
+		parent, err := a.fm.Resolve(a.paths.Dir(s.path))
 		if err != nil {
-			parent = filepath.Dir(s.path)
+			parent = a.paths.Dir(s.path)
 		}
-		s.self = a.fold(filepath.Join(parent, filepath.Base(s.path))) ==
-			a.fold(filepath.Join(dirResolved, filepath.Base(s.path)))
+		s.self = a.fold(a.paths.Join(parent, a.paths.Base(s.path))) ==
+			a.fold(a.paths.Join(dirResolved, a.paths.Base(s.path)))
 	}
 
 	if err := a.precheck(act, conflict, d, srcs); err != nil {
@@ -468,8 +496,8 @@ func (a *App) Transfer(ctx context.Context, action string, paths []string, dir, 
 	// the inner entry lands before its parent moves or copies away.
 	ordered := slices.Clone(srcs)
 	sort.SliceStable(ordered, func(i, j int) bool {
-		return strings.Count(ordered[i].path, string(filepath.Separator)) >
-			strings.Count(ordered[j].path, string(filepath.Separator))
+		return strings.Count(ordered[i].path, a.sep()) >
+			strings.Count(ordered[j].path, a.sep())
 	})
 
 	res := Result{Done: []Entry{}}
@@ -551,12 +579,12 @@ func (a *App) precheck(act transferAction, conflict conflictMode, dir string, sr
 		if s.self && act == actionMove {
 			continue
 		}
-		name := filepath.Base(s.path)
+		name := a.paths.Base(s.path)
 		if s.self {
 			// The forced keep-both name is the first free "(n)".
 			name = a.keepBothName(dir, name, s.linfo.IsDir())
 		}
-		dst := filepath.Join(dir, name)
+		dst := a.paths.Join(dir, name)
 		if planned[dst] {
 			taken = append(taken, name)
 			continue
@@ -592,7 +620,7 @@ func (a *App) transferOne(ctx context.Context, act transferAction, s srcRef, dir
 			return Entry{}, err
 		}
 	case conflictKeepBoth:
-		dst = filepath.Join(dir, a.freeName(dir, filepath.Base(s.path), srcIsDir))
+		dst = a.paths.Join(dir, a.freeName(dir, a.paths.Base(s.path), srcIsDir))
 	default: // replace
 		dst = s.dst0
 		commitReplace = true
@@ -602,7 +630,7 @@ func (a *App) transferOne(ctx context.Context, act transferAction, s srcRef, dir
 		// self-pointing link in its place.
 		if _, err := a.fm.Lstat(dst); err == nil {
 			if same, serr := sameFileStat(a.fm, s.path, dst); serr == nil && same {
-				dst = filepath.Join(dir, a.freeName(dir, filepath.Base(s.path), srcIsDir))
+				dst = a.paths.Join(dir, a.freeName(dir, a.paths.Base(s.path), srcIsDir))
 				commitReplace = false
 			}
 		}
@@ -658,7 +686,7 @@ var errSourceKept = errors.New("source kept")
 // the listing does, and a path whose target is gone (a relative link
 // left dangling by a move) still answers from its Lstat.
 func (a *App) entryOf(path string) Entry {
-	base := filepath.Base(path)
+	base := a.paths.Base(path)
 	e := Entry{Name: base, Path: path, Hidden: strings.HasPrefix(base, ".")}
 	info, err := a.fm.Stat(path)
 	if err != nil {
@@ -710,8 +738,8 @@ func (a *App) Delete(ctx context.Context, paths []string, permanent bool) (Resul
 	// something inside it both make it.
 	ordered := slices.Clone(cleaned)
 	sort.SliceStable(ordered, func(i, j int) bool {
-		return strings.Count(ordered[i], string(filepath.Separator)) >
-			strings.Count(ordered[j], string(filepath.Separator))
+		return strings.Count(ordered[i], a.sep()) >
+			strings.Count(ordered[j], a.sep())
 	})
 
 	res := Result{Done: []Entry{}}
@@ -758,7 +786,7 @@ func (a *App) Upload(ctx context.Context, dir, name, onConflict string, body io.
 		return Entry{}, err
 	}
 
-	dst := filepath.Join(d, fn.String())
+	dst := a.paths.Join(d, fn.String())
 	switch conflict {
 	case conflictFail:
 		if _, err := a.fm.Lstat(dst); err == nil {
@@ -767,7 +795,7 @@ func (a *App) Upload(ctx context.Context, dir, name, onConflict string, body io.
 			return Entry{}, a.ioErr(err, dst, "read")
 		}
 	case conflictKeepBoth:
-		dst = filepath.Join(d, a.freeName(d, fn.String(), false))
+		dst = a.paths.Join(d, a.freeName(d, fn.String(), false))
 	case conflictReplace:
 		// Stat follows links — a link to a folder is a folder here.
 		if li, err := a.fm.Stat(dst); err == nil {
@@ -970,7 +998,7 @@ func (a *App) WriteCodeWorkspace(ctx context.Context, in CodeWorkspaceSave) (str
 		}
 	}
 
-	target := filepath.Join(dir, fn.String())
+	target := a.paths.Join(dir, fn.String())
 	if in.Digest == "" {
 		data, err := a.codec.Serialize(nil, target, roots, in.Project)
 		if err != nil {
@@ -982,7 +1010,7 @@ func (a *App) WriteCodeWorkspace(ctx context.Context, in CodeWorkspaceSave) (str
 		if _, err := a.Upload(ctx, dir, fn.String(), "fail", bytes.NewReader(data)); err != nil {
 			if apperror.As(err).Code() == "name_exists" {
 				if existing, rerr := a.ReadText(ctx, target); rerr == nil {
-					return "", apperror.NewCodedExtra(http.StatusConflict, "name_exists", "the name is taken: "+filepath.Base(target), map[string]any{"digest": existing.Digest}, nil)
+					return "", apperror.NewCodedExtra(http.StatusConflict, "name_exists", "the name is taken: "+a.paths.Base(target), map[string]any{"digest": existing.Digest}, nil)
 				}
 			}
 			return "", err
@@ -1012,10 +1040,10 @@ func (a *App) WriteCodeWorkspace(ctx context.Context, in CodeWorkspaceSave) (str
 
 // abs normalizes an input path — absolute or invalid_argument.
 func (a *App) abs(path string) (string, error) {
-	if !filepath.IsAbs(path) {
+	if !a.paths.IsAbs(path) {
 		return "", invalidArg("path must be absolute: " + path)
 	}
-	return filepath.Clean(path), nil
+	return a.paths.Clean(path), nil
 }
 
 // requireDir stats path and insists on a readable directory — missing
@@ -1048,7 +1076,7 @@ func (a *App) ioErr(err error, path, verb string) apperror.IAppError {
 			"the disk is full: "+path, err)
 	case errors.Is(err, drepo.ErrUnsupportedFile):
 		return apperror.NewCoded(http.StatusBadRequest, "unsupported_file",
-			"not a regular file or folder: "+filepath.Base(path), err)
+			"not a regular file or folder: "+a.paths.Base(path), err)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return interrupted(err)
 	default:
@@ -1080,7 +1108,7 @@ func (a *App) renameErr(err error, path string) apperror.IAppError {
 // freeName is keep-both resolution: the plain name while it is free,
 // then the first free "name (n).ext".
 func (a *App) freeName(dir, name string, isDir bool) string {
-	if _, err := a.fm.Lstat(filepath.Join(dir, name)); errors.Is(err, fs.ErrNotExist) {
+	if _, err := a.fm.Lstat(a.paths.Join(dir, name)); errors.Is(err, fs.ErrNotExist) {
 		return name
 	}
 	return a.keepBothName(dir, name, isDir)
@@ -1091,7 +1119,7 @@ func (a *App) freeName(dir, name string, isDir bool) string {
 func (a *App) keepBothName(dir, name string, isDir bool) string {
 	for i := 2; i < 10000; i++ {
 		candidate := keepBoth(name, isDir, i)
-		if _, err := a.fm.Lstat(filepath.Join(dir, candidate)); errors.Is(err, fs.ErrNotExist) {
+		if _, err := a.fm.Lstat(a.paths.Join(dir, candidate)); errors.Is(err, fs.ErrNotExist) {
 			return candidate
 		}
 	}
@@ -1191,9 +1219,9 @@ func (a *App) protectedPath(p string) bool {
 	if isFSRoot(p) {
 		return true
 	}
-	cands := []string{filepath.Clean(p)}
-	if dir, err := a.fm.Resolve(filepath.Dir(p)); err == nil {
-		cands = append(cands, filepath.Join(dir, filepath.Base(p)))
+	cands := []string{a.paths.Clean(p)}
+	if dir, err := a.fm.Resolve(a.paths.Dir(p)); err == nil {
+		cands = append(cands, a.paths.Join(dir, a.paths.Base(p)))
 	}
 	for _, c := range cands {
 		for _, r := range a.protected {
@@ -1211,7 +1239,7 @@ func (a *App) protectedPath(p string) bool {
 // p is then a folder that holds a protected path.
 func (a *App) holdsProtected(root, p string) bool {
 	fr, fp := a.fold(root), a.fold(p)
-	return fr == fp || strings.HasPrefix(fr, fp+string(filepath.Separator))
+	return fr == fp || strings.HasPrefix(fr, fp+a.sep())
 }
 
 // pathWithin reports whether inner is root or lives inside it. A root
@@ -1221,7 +1249,7 @@ func (a *App) pathWithin(root, inner string) bool {
 	if fr == fi {
 		return true
 	}
-	sep := string(filepath.Separator)
+	sep := a.sep()
 	if strings.HasSuffix(fr, sep) {
 		return strings.HasPrefix(fi, fr)
 	}
