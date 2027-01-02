@@ -138,6 +138,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- **The page starts again when the network changes while it loads.** Docker changes it when it starts a container, and the browser then drops what it was fetching: the page stayed on the word NusaShell until you reloaded it.
 - **A recap names the right message numbers.** In a thread with quiet heartbeats, the numbers an agent read in its recap could point a little beside the message, so looking one up found another.
 - **NusaBoss's heartbeat runs once you pick a model for NusaBoss.** The heartbeat works in a thread of its own, and that thread stayed without a model, so every check failed and nothing told you why. While the heartbeat has no model it now takes the one you pick for NusaBoss, whether that is an API model, an agent, or a fusion; an install that was already waiting is filled at the next start. A heartbeat with a model keeps it, also when you change NusaBoss later. The model shows above NusaBoss's thread and in **Settings → NusaBoss**, and both say so when there is none.
 - **Tool names no longer pop up in the top left corner.** Resting the pointer on a running tool while the thread redrew it left its label in the corner of the window. A label now goes away with its element, and a tool row has no label any more: what it did is in the row itself.

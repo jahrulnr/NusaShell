@@ -261,6 +261,32 @@ func TestCompletionPendingAtJobStartIsDelivered(t *testing.T) {
 	}
 }
 
+// recordComesAfterAnswer checks that the turn asked for with text was over
+// when a completion was first read: looking at the pending list instead would
+// race the wake, which may be quicker than the test.
+func recordComesAfterAnswer(t *testing.T, app *ConversationApp, convID, text string) {
+	t.Helper()
+	conv, err := app.deps.Convs.Load(t.Context(), convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, answered := false, false
+	for _, m := range conv.Messages() {
+		switch {
+		case m.Role() == enum.RoleUser && m.Content() == text:
+			asked = true
+		case asked && m.Role() == enum.RoleAssistant:
+			answered = true
+		case m.UserType() == enum.LLMUserTypeSystem && strings.Contains(m.Content(), "Background completions"):
+			if !answered {
+				t.Fatal("the turn read a completion that arrived after it began")
+			}
+			return
+		}
+	}
+	t.Fatal("no turn read the completion")
+}
+
 // The same preflight arrival on a successful turn: the finish postdates
 // the job-start capture, so the turn must not spend it even though it
 // ends 2xx — the wake a successful end triggers delivers it once.
@@ -296,12 +322,10 @@ func TestCompletionArrivingDuringPreflightWaitsForWakeOnSuccess(t *testing.T) {
 		t.Fatalf("the turn failed: %v", err)
 	}
 	waitIdle(t, app, id)
-	if pending := app.PendingCompletions(id); len(pending) != 1 {
-		t.Fatalf("pending after the successful turn = %d, want the late arrival withheld", len(pending))
-	}
 	waitFor(t, "the wake reading the late arrival", func() bool {
 		return len(app.PendingCompletions(id)) == 0
 	})
+	recordComesAfterAnswer(t, app, id, "work")
 	if n := recordsInHistory(t, app, id); n != 1 {
 		t.Fatalf("completion reminders = %d, want exactly 1", n)
 	}
@@ -342,12 +366,10 @@ func TestCompletionArrivingDuringAgentPreflightWaitsForWake(t *testing.T) {
 		t.Fatalf("the agent turn failed: %v", err)
 	}
 	waitIdle(t, app, id)
-	if pending := app.PendingCompletions(id); len(pending) != 1 {
-		t.Fatalf("pending after the agent turn = %d, want the late arrival withheld", len(pending))
-	}
 	waitFor(t, "the wake reading the late arrival", func() bool {
 		return len(app.PendingCompletions(id)) == 0
 	})
+	recordComesAfterAnswer(t, app, id, "work")
 	if n := recordsInHistory(t, app, id); n != 1 {
 		t.Fatalf("completion reminders = %d, want exactly 1", n)
 	}
