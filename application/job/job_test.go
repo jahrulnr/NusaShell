@@ -67,7 +67,7 @@ func (s *loopSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *agg
 }
 
 func TestRunTurnStepCap(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 2},
@@ -105,7 +105,7 @@ func (s *partial413Svc) Send(_ context.Context, conv *aggregate.Conversation, _ 
 }
 
 func TestRunTurn413WithAppendedMessagePropagates(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 2},
@@ -168,7 +168,7 @@ func TestResolveRouteModelStyleOverride(t *testing.T) {
 	if err := providers.Save(t.Context(), &prov); err != nil {
 		t.Fatal(err)
 	}
-	d := Deps{Credentials: testCredentials{}, Providers: providers}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Providers: providers}
 	completionSvc := &markerSvc{name: "completion"}
 	messagesSvc := &markerSvc{name: "messages"}
 	driver := EnvironmentBundle{Services: map[enum.Style]dservice.TextModelService{
@@ -227,7 +227,7 @@ func TestResolveProviderBindsRoomProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := &roomProjectGate{}
-	d := Deps{Credentials: testCredentials{}, Providers: providers, LocalGate: gate}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Providers: providers, LocalGate: gate}
 	driver := EnvironmentBundle{Services: map[enum.Style]dservice.TextModelService{
 		enum.StyleCompletion: &markerSvc{name: "completion"},
 	}}
@@ -319,7 +319,7 @@ func (s *twoToolSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *ag
 }
 
 func TestToolOutputExposedLive(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -528,7 +528,7 @@ func (s *twoPendingSvc) Send(_ context.Context, conv *aggregate.Conversation, _ 
 // expects for a canceled turn.
 func TestRunTurnCancelCleanupUsesDeadCtx(t *testing.T) {
 	repo := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       honoringConvs{repo},
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -588,7 +588,7 @@ func (t successCancelingTool) Execute(ctx context.Context, _ entity.ToolCall, _ 
 // next turn replays an unanswered call the model may re-execute.
 func TestRunTurnOutputPatchSurvivesLateCancel(t *testing.T) {
 	repo := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       honoringConvs{repo},
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -650,12 +650,12 @@ func TestEnvironmentRejectsNilAndUnregisteredDrivers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t), Environments: map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: nil}}
 	if _, err := d.environment(t.Context(), conv); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("nil driver => %v, want 400", err)
 	}
-	d = Deps{Credentials: testCredentials{}, Environments: map[enum.Environment]EnvironmentDriver{}}
+	d = Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Environments: map[enum.Environment]EnvironmentDriver{}}
 	if _, err := d.environment(t.Context(), conv); apperror.As(err).StatusCode() != 400 {
 		t.Fatalf("unregistered driver => %v, want 400", err)
 	}

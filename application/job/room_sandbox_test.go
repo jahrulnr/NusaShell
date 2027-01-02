@@ -211,7 +211,7 @@ func TestSandboxedRoomTurnIsConfined(t *testing.T) {
 
 	confinement := testConfinement(t, "p_work", []string{project, extra})
 	d := Deps{
-		Credentials: testCredentials{},
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 20},
@@ -374,7 +374,7 @@ func TestSandboxedSendRefusesAnUnmarkedRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := Deps{
-		Credentials: testCredentials{},
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Providers:   providers,

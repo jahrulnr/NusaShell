@@ -56,7 +56,7 @@ func TestSSHRoomHeadListsRemoteWorkspaceSkills(t *testing.T) {
 	writeRemoteSkill(t, remote, "remotex", "a skill that lives on the box")
 	base := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
 	driver := sshSkillDriver(t, base)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		Convs:  repoconversation.NewConversationRepository(t.TempDir()),
 		Config: config.ConversationConfig{MaxTurnStep: 4},
 	}

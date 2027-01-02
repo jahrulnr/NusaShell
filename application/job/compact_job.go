@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	repo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -91,16 +93,24 @@ func (j *Compact) Execute(execCtx context.Context) (err error) {
 		if scopeErr != nil {
 			return scopeErr
 		}
-		// The system prompt is never persisted, so a loaded room carries
-		// none. A room whose head is committed sends exactly that head on
-		// every unconfined turn; the fold sends it too, so the summary is
-		// written with the room's standing context and the request shares
-		// the turn's cached prefix. A room with no committed head — a
-		// confined contact room renders its head per turn and never
-		// commits one — folds without a system prompt, as before: the fold
-		// has no turn origin or contact brief to rebuild that head from.
-		if conv.HeadCommitted() {
-			conv.SetSystemPrompt(conv.Head())
+		// The system prompt is never stored, so a loaded room carries none.
+		// The fold sends the head the room's unconfined turns send, so the
+		// summary is written with the room's standing context and the request
+		// shares the turn's cached prefix. After a start that head may not be
+		// kept yet, and it is built as the next turn would build it. A
+		// confined room, and one that people other than the owner write in,
+		// folds without it: what the owner's head says must not reach a
+		// summary that a contact's turn reads, and the fold has no turn origin
+		// or contact brief to render their prompt from.
+		if d.Heads.restore(conv) || !dservice.ConfinedWorkspace(ctx) && !slices.ContainsFunc(conv.Messages(), func(m entity.Message) bool {
+			return m.Chat().Set() && !m.Chat().Owner
+		}) {
+			headCtx := withDeferredTools(dservice.WithModelID(ctx, model.ID()), roomToolSchemas(ctx, conv, driver, d.SummaryTool, d.FusionHasCritic(ctx, conv)).deferred)
+			if head, err := d.HeadPrompt(headCtx, conv, driver); err == nil {
+				conv.SetSystemPrompt(head)
+			} else if d.Log != nil {
+				d.Log.Warn("the thread is compacted without its system prompt", "conversation", convID, "error", err)
+			}
 		}
 		return d.compact(ctx, convID, conv, driver, prov, model.ApplyUnknownContextDefaults(), svc, keepTail, nil)
 	}()

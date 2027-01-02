@@ -53,7 +53,7 @@ func TestToolPanicIsAFailedResultNotAKilledTurn(t *testing.T) {
 		t.Fatalf("OpenPanicFile: %v", err)
 	}
 	var logBuf bytes.Buffer
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

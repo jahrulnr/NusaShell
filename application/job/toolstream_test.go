@@ -397,7 +397,7 @@ func TestToolPreviewWriteFailureEndsTheCall(t *testing.T) {
 		tool.pause = 2 * streamFlushAfter
 		bundle := EnvironmentBundle{Tools: map[string]dservice.Tool{"exec": tool}}
 		d := Deps{
-			Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: repo,
+			Credentials: testCredentials{}, Heads: NewRoomHeads(), SummaryTool: mustSummaryTool(t), Convs: repo,
 			Config: config.ConversationConfig{MaxTurnStep: 4},
 		}
 		conv := pendingCallRoom(t, d, bundle, "room-jfail",
@@ -460,7 +460,7 @@ func TestToolResultNeedsItsStoredOutput(t *testing.T) {
 	tool := newPreviewTool(t, "exec", nil, "done", false)
 	bundle := EnvironmentBundle{Tools: map[string]dservice.Tool{"exec": tool}}
 	d := Deps{
-		Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: repo,
+		Credentials: testCredentials{}, Heads: NewRoomHeads(), SummaryTool: mustSummaryTool(t), Convs: repo,
 		Config: config.ConversationConfig{MaxTurnStep: 4},
 	}
 	conv := pendingCallRoom(t, d, bundle, "room-settle-fail", mustOriginCall(t, "call_1"))

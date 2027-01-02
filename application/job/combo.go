@@ -143,6 +143,12 @@ func (d Deps) startCombo(ctx context.Context, conv *aggregate.Conversation, plac
 	}
 	images := slices.ContainsFunc(input, func(a valueobject.Attachment) bool { return strings.HasPrefix(a.MediaType(), "image/") })
 	served := !boundRuntime(conv).IsZero()
+	// A member must fit the request, and a loaded room holds no tools: give it
+	// the ones its turn will send. An environment that does not open is refused
+	// by the turn itself.
+	if driver, err := d.environment(ctx, conv); err == nil {
+		conv.SetTools(RoomTools(conv, driver, d.FusionHasCritic(ctx, conv)))
+	}
 	need := appcombo.Need{Images: images, Tokens: conv.EstimatedTokens(), Paused: func(b valueobject.RuntimeBinding) bool {
 		return agentPaused(b.AgentID(), b.AgentModel(), "")
 	}}

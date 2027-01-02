@@ -16,6 +16,7 @@ import (
 
 // The committed system head is the room's standing context delivered once,
 // inside the system prompt, instead of re-injected as records every step.
+// Deps.Heads keeps it in memory; nothing of it is stored (ADR-0032).
 // Its sections are fixed and named; the base prompt — the conversation
 // template plus the resident role — is code, never announced, and joins the
 // head unheaded. What changes after the commit reaches the model bundled
@@ -50,7 +51,7 @@ type headSection struct {
 }
 
 // syncSystemHead sets the turn's system prompt from the room's committed
-// head. The committed state — the head string and the announced baselines
+// head, as Deps.Heads keeps it. The committed state — the head string and the announced baselines
 // — belongs to unconfined turns only: a confined contact's turn renders a
 // fresh prompt of just the sections its grant allows, plus the turn's
 // origin as a final context section, and returns before any commit,
@@ -58,8 +59,11 @@ type headSection struct {
 // shared head and its turn never moves the baseline the owner's next turn
 // diffs against. An unconfined turn whose head is already committed reads
 // the frozen head itself — byte-identical every turn, changes arriving as
-// step-boundary reminders — while a room without one commits the canonical
-// join and announces every section silently.
+// step-boundary reminders — while a room without one, such as any room on its
+// first turn after a start, commits the canonical join and announces every
+// section silently. What its history already says about the standing context
+// becomes part of the baseline, so the next boundary neither repeats the origin
+// nor leaves an old section note standing against the new head.
 func (d Deps) syncSystemHead(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver, origin valueobject.TurnOrigin) error {
 	if err := d.reconcileFusion(ctx, conv); err != nil {
 		return err
@@ -76,7 +80,7 @@ func (d Deps) syncSystemHead(ctx context.Context, conv *aggregate.Conversation, 
 		conv.SetSystemPrompt(joinHead(base, sections))
 		return nil
 	}
-	if conv.HeadCommitted() {
+	if d.Heads.restore(conv) {
 		conv.SetSystemPrompt(conv.Head())
 		return nil
 	}
@@ -86,12 +90,13 @@ func (d Deps) syncSystemHead(ctx context.Context, conv *aggregate.Conversation, 
 	}
 	head := joinHead(base, sections)
 	conv.SetSystemPrompt(head)
-	announced := make(map[string]string, len(sections))
+	announced := historyBaselines(conv.Messages())
 	for _, s := range sections {
 		announced[s.name] = s.text
 	}
 	conv.CommitHead(head, announced)
-	return d.Convs.Save(ctx, conv)
+	d.Heads.keep(conv)
+	return nil
 }
 
 // headCanonCtx is the room's own view of its standing context: the turn's
@@ -104,12 +109,12 @@ func (d Deps) headCanonCtx(ctx context.Context, conv *aggregate.Conversation, dr
 }
 
 // HeadPrompt answers the system prompt an unscoped turn sends — the
-// committed head once it exists, the canonical join before it — for read
-// paths that estimate what a turn carries (the context footer). It
-// touches no committed state and renders nothing for a committed room:
-// the frozen head is the answer.
+// committed head while one is kept, the canonical join otherwise — for what
+// runs beside a turn: the context footer's estimate and a fold on its own. It
+// commits nothing and renders nothing for a committed room: the frozen head is
+// the answer.
 func (d Deps) HeadPrompt(ctx context.Context, conv *aggregate.Conversation, driver EnvironmentDriver) (string, error) {
-	if conv.HeadCommitted() {
+	if d.Heads.restore(conv) {
 		return conv.Head(), nil
 	}
 	sections, _, err := d.headSections(d.headCanonCtx(ctx, conv, driver), conv, driver)

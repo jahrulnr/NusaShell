@@ -107,7 +107,7 @@ func TestCompactionRequestKeepsTheTurnPrefix(t *testing.T) {
 	defer srv.Close()
 
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       convs,
 		Config:      config.ConversationConfig{MaxTurnStep: 64, CompactBudgetPct: 100, CompactKeepTail: 2},

@@ -266,7 +266,7 @@ func TestRunTurnMCPCallRoutesThroughProxy(t *testing.T) {
 		Tools: map[string]dservice.Tool{"read_file": fatTool{schema: allowlistSchema(t, "read_file")}},
 		Extra: stubExtra{tools: []dservice.Tool{ping}},
 	}
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 		SummaryTool: mustSummaryTool(t),
@@ -387,7 +387,7 @@ func TestRunTurnContactScopeFiltersDeferredMCP(t *testing.T) {
 		Tools:       map[string]dservice.Tool{"read_file": fatTool{schema: allowlistSchema(t, "read_file")}},
 		Extra:       stubExtra{tools: []dservice.Tool{allowed, denied}},
 	}
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 		SummaryTool: mustSummaryTool(t),
@@ -485,7 +485,7 @@ func TestRunTurnContactScopeFiltersDeferredMCP(t *testing.T) {
 // nothing for a room that never had external tools.
 func TestMCPInventorySnapshots(t *testing.T) {
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{Credentials: testCredentials{}, Convs: convs}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: convs}
 	conv := seedRoom(t, convs, "room", "hi")
 
 	ping := extToolFor(t, "srv", "srv_ping", `{"type":"object"}`, "pong", enum.MCPHTTP)

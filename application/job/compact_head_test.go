@@ -11,6 +11,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
 )
@@ -34,7 +35,7 @@ func compactHeadDeps(t *testing.T, svc dservice.TextModelService, convRoot strin
 	if err := providers.Save(t.Context(), &prov); err != nil {
 		t.Fatal(err)
 	}
-	return Deps{Credentials: testCredentials{},
+	return Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(convRoot),
 		Providers:   providers,
@@ -48,18 +49,18 @@ func compactHeadDeps(t *testing.T, svc dservice.TextModelService, convRoot strin
 }
 
 // seedCompactRoom saves a room bound to gw1/m1 with enough live tail to
-// fold, optionally carrying a committed head — the state Execute loads
-// fresh from the repository.
+// fold, optionally with a committed head this server keeps for it.
 func seedCompactRoom(t *testing.T, d Deps, convID, head string) {
 	t.Helper()
 	conv := seedExchangedRoom(t, d.Convs, convID, "hi")
 	conv.SetProviderID("gw1")
 	conv.SetModelID("m1")
-	if head != "" {
-		conv.CommitHead(head, nil)
-	}
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
 		t.Fatal(err)
+	}
+	if head != "" {
+		conv.CommitHead(head, nil)
+		d.Heads.keep(conv)
 	}
 }
 
@@ -75,9 +76,7 @@ func runCompactJob(t *testing.T, d Deps, convID string, idle bool) {
 
 // The fold request carries the room's committed head as its system
 // prompt: the checkpoint is written with the room's standing context and
-// the call shares the turn's cached prefix. The head is committed room
-// state, so the fold reads it back instead of rebuilding a prompt it has
-// no turn origin or contact brief to rebuild from.
+// the call shares the turn's cached prefix.
 func TestCompactJobSendsTheCommittedHead(t *testing.T) {
 	svc := &captureSvc{}
 	d := compactHeadDeps(t, svc, filepath.Join(t.TempDir(), "conversations"))
@@ -90,18 +89,56 @@ func TestCompactJobSendsTheCommittedHead(t *testing.T) {
 	}
 }
 
-// A room that never committed a head — a confined contact room renders
-// its head per turn and never commits one — folds with no system prompt,
-// exactly as before the fix.
-func TestCompactJobWithoutACommittedHeadSendsNoPrompt(t *testing.T) {
+// A fold right after a start finds no kept head. It sends the one the room's
+// next turn would send.
+func TestCompactJobAfterAStartBuildsTheHead(t *testing.T) {
 	svc := &captureSvc{}
 	d := compactHeadDeps(t, svc, filepath.Join(t.TempDir(), "conversations"))
 	seedCompactRoom(t, d, "room", "")
+	conv := loadRoom(t, d, "room")
+	driver, err := d.environment(t.Context(), conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := d.HeadPrompt(dservice.WithModelID(t.Context(), "m1"), conv, driver)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	runCompactJob(t, d, "room", false)
 
-	if svc.sawPrompt != "" {
-		t.Fatalf("fold system prompt = %q, want empty", svc.sawPrompt)
+	if svc.sawPrompt == "" || svc.sawPrompt != want {
+		t.Fatalf("fold sent a system prompt of %d bytes, want the room's head of %d", len(svc.sawPrompt), len(want))
+	}
+}
+
+// A room that someone other than the owner writes in may have had confined
+// turns only. Its fold never builds the owner's head: a contact's turn can read
+// the summary. Messages the owner sent over a channel do not count.
+func TestCompactJobKeepsTheOwnersHeadFromAContactsRoom(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		owner      bool
+		wantPrompt bool
+	}{{"a contact wrote", false, false}, {"the owner wrote", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &captureSvc{}
+			d := compactHeadDeps(t, svc, filepath.Join(t.TempDir(), "conversations"))
+			seedCompactRoom(t, d, "room", "")
+			line, err := entity.NewUserMessage(valueobject.UserInput{Text: "from a chat", Chat: &valueobject.ChatSource{Channel: "whatsapp", Owner: tc.owner}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Convs.AppendMessage(t.Context(), "room", line); err != nil {
+				t.Fatal(err)
+			}
+
+			runCompactJob(t, d, "room", false)
+
+			if got := svc.sawPrompt != ""; got != tc.wantPrompt {
+				t.Fatalf("fold sent a system prompt = %v, want %v", got, tc.wantPrompt)
+			}
+		})
 	}
 }
 

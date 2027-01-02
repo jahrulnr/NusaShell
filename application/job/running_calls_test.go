@@ -32,7 +32,7 @@ func (c *stoppedCommand) Execute(ctx context.Context, _ entity.ToolCall, _ dserv
 // comes when it runs, the command learns who stopped it, and the turn goes on
 // to the model's answer. Afterwards there is nothing left to stop.
 func TestOwnerStopsOneCommandAndTheTurnGoesOn(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool:  mustSummaryTool(t),
 		Convs:        repoconversation.NewConversationRepository(t.TempDir()),
 		Config:       config.ConversationConfig{MaxTurnStep: 4},

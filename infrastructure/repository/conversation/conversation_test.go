@@ -141,55 +141,37 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 	}
 }
 
-// The committed system head and its announced digests are room state like
-// the title: they land in meta.json, hydrate back onto the aggregate, and —
-// being omitempty — never appear on a room that committed none.
-func TestCommittedHeadRoundTrip(t *testing.T) {
+// The harness owns the system prompt and the tool list (ADR-0032): a room that
+// carries them writes neither into its record, and loads without them.
+func TestRecordHoldsNoSystemPromptOrTools(t *testing.T) {
 	dir := t.TempDir()
 	repo := NewConversationRepository(dir)
-
 	c := newConv(t, "c_head")
-	c.CommitHead("HEAD TEXT", map[string]string{"skills": "d1", "workspace": "d2"})
-	if err := repo.Save(t.Context(), c); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := repo.Load(t.Context(), "c_head")
+	c.SetSystemPrompt("PROMPT-MARK")
+	c.CommitHead("HEAD-MARK", map[string]string{"skills": "SKILLS-MARK"})
+	tool, err := valueobject.NewToolSchema("tool_mark", "TOOL-MARK", json.RawMessage(`{"type":"object"}`), true, enum.ToolPermissionAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.HeadCommitted() || got.Head() != "HEAD TEXT" {
-		t.Fatalf("Load Head = %q committed=%v", got.Head(), got.HeadCommitted())
+	c.SetTools([]valueobject.ToolSchema{tool})
+	if err := repo.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
 	}
-	if announced := got.Announced(); len(announced) != 2 || announced["skills"] != "d1" || announced["workspace"] != "d2" {
-		t.Fatalf("Load Announced = %v", announced)
-	}
-
 	raw, err := os.ReadFile(filepath.Join(dir, "c_head", metaFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"head":"HEAD TEXT"`) || !strings.Contains(string(raw), `"announced"`) {
-		t.Fatalf("meta.json lacks the committed head state: %s", raw)
+	for _, banned := range []string{"PROMPT-MARK", "HEAD-MARK", "SKILLS-MARK", "TOOL-MARK", "tool_mark"} {
+		if strings.Contains(string(raw), banned) {
+			t.Fatalf("meta.json holds %q: %s", banned, raw)
+		}
 	}
-
-	plain := newConv(t, "c_plain")
-	if err := repo.Save(t.Context(), plain); err != nil {
-		t.Fatal(err)
-	}
-	raw, err = os.ReadFile(filepath.Join(dir, "c_plain", metaFile))
+	got, err := repo.Load(t.Context(), "c_head")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), `"head":`) || strings.Contains(string(raw), `"announced":`) {
-		t.Fatalf("an uncommitted room must omit head state: %s", raw)
-	}
-	loaded, err := repo.Load(t.Context(), "c_plain")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.HeadCommitted() {
-		t.Fatal("a room with no stored head reported one committed")
+	if got.HeadCommitted() || len(got.Announced()) != 0 || len(got.Tools()) != 0 || got.SystemPrompt() != "" {
+		t.Fatalf("a loaded room carries head %q, announced %v, %d tools", got.Head(), got.Announced(), len(got.Tools()))
 	}
 }
 

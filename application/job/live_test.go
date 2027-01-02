@@ -24,7 +24,7 @@ func (s *countingSurface) PublishTurnFact(string, valueobject.TurnFact) bool { r
 // opens a second journal for a turn a socket already admitted.
 func TestLiveTurnNeverOpensASecondJournal(t *testing.T) {
 	surface := &countingSurface{}
-	d := Deps{Credentials: testCredentials{}, TurnSurface: surface}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), TurnSurface: surface}
 
 	mine := func(event.TurnEvent) {}
 	got, seal, _ := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, mine)
@@ -63,7 +63,7 @@ func TestLiveTurnWithoutASurface(t *testing.T) {
 
 // A surface that refuses (a full pool) leaves the turn blind, never failed.
 func TestLiveTurnKeepsARefusalBlind(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, TurnSurface: refusingSurface{}}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), TurnSurface: refusingSurface{}}
 	got, seal, _ := liveTurn(d, "c_1", "send", valueobject.TurnOrigin{}, nil)
 	if got != nil {
 		t.Fatal("a refused open still produced a handler")

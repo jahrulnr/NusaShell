@@ -24,7 +24,7 @@ func TestWriteThreadHistoryReachesSealedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Deps{Credentials: testCredentials{}, Convs: convs, ToolOutputs: outputs}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: convs, ToolOutputs: outputs}
 	conv := seedRoom(t, convs, "room", "SEALED-ASK")
 	appendMessage := func(role enum.Role, text string, edit func(*entity.Message)) entity.Message {
 		t.Helper()

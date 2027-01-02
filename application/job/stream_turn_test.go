@@ -77,7 +77,7 @@ func streamDeps(t *testing.T) (Deps, string) {
 	t.Helper()
 	dir := t.TempDir()
 	return Deps{
-		Credentials: testCredentials{},
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(dir),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -246,7 +246,7 @@ func TestStreamWriteErrorEndsTheTurn(t *testing.T) {
 		dir := t.TempDir()
 		inner := repoconversation.NewConversationRepository(dir)
 		repo := &brokenStreamRepo{Conversation: inner, beginErr: errors.New("disk full")}
-		d := Deps{Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: repo, Config: config.ConversationConfig{MaxTurnStep: 4}}
+		d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), SummaryTool: mustSummaryTool(t), Convs: repo, Config: config.ConversationConfig{MaxTurnStep: 4}}
 		conv := seedRoom(t, repo, "room", "hi")
 
 		var sawDelta bool
@@ -286,7 +286,7 @@ func TestStreamWriteErrorEndsTheTurn(t *testing.T) {
 		dir := t.TempDir()
 		inner := repoconversation.NewConversationRepository(dir)
 		repo := &brokenStreamRepo{Conversation: inner, appendErr: errors.New("disk full")}
-		d := Deps{Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: repo, Config: config.ConversationConfig{MaxTurnStep: 4}}
+		d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), SummaryTool: mustSummaryTool(t), Convs: repo, Config: config.ConversationConfig{MaxTurnStep: 4}}
 		conv := seedRoom(t, repo, "room", "hi")
 
 		var saw []string
@@ -333,7 +333,7 @@ func TestStreamWriteErrorEndsTheTurn(t *testing.T) {
 		repo := &brokenStreamRepo{Conversation: inner, appendErr: errors.New("disk full")}
 		tool := newExecCounter(t)
 		d := Deps{
-			Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: repo,
+			Credentials: testCredentials{}, Heads: NewRoomHeads(), SummaryTool: mustSummaryTool(t), Convs: repo,
 			Config: config.ConversationConfig{MaxTurnStep: 4},
 			Environments: map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: EnvironmentBundle{
 				Tools: map[string]dservice.Tool{"exec": tool},

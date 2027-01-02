@@ -99,7 +99,7 @@ func TestCanceledToolCallKeepsItsCapturedOutput(t *testing.T) {
 		{"result and error", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := Deps{Credentials: testCredentials{},
+			d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 				SummaryTool: mustSummaryTool(t),
 				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 				Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -162,7 +162,7 @@ func TestCanceledToolCallKeepsItsCapturedOutput(t *testing.T) {
 // for storage, but the marker still has to read the cause before detaching —
 // shutdown evidence is the record the continuation's model sees.
 func TestRestartedToolCallStoresTheRestartMarker(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -342,7 +342,7 @@ func (s *streamingSettledTool) Execute(ctx context.Context, _ entity.ToolCall, e
 }
 
 func TestStreamedToolSettledTailReachesTheLiveRow(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -407,7 +407,7 @@ func (s *streamThenBlockSvc) Send(ctx context.Context, _ *aggregate.Conversation
 // is persisted, sealed interrupted, with the cause that cut it — losing it
 // would make the last screen a lie.
 func TestCanceledStreamKeepsItsPartialReply(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

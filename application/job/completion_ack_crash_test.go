@@ -113,7 +113,7 @@ func TestProviderReminderAckCrashDoesNotDuplicate(t *testing.T) {
 	repo1 := repoconversation.NewConversationRepository(dir)
 	comp1 := &fileCompletions{repo: repo1}
 	svc1 := &headRecordingSvc{}
-	d1 := Deps{Credentials: testCredentials{},
+	d1 := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repo1,
 		Completions: comp1,
@@ -153,7 +153,7 @@ func TestProviderReminderAckCrashDoesNotDuplicate(t *testing.T) {
 	}
 	repo2 := repoconversation.NewConversationRepository(dir)
 	comp2 := &fileCompletions{repo: repo2}
-	d2 := Deps{Credentials: testCredentials{},
+	d2 := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repo2,
 		Completions: comp2,

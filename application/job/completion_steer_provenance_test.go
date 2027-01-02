@@ -67,7 +67,7 @@ func TestSteerCompletionCarryFollowsProvenance(t *testing.T) {
 					Status: "completed", Detail: "conversationId c_side, reportSeq 9",
 				}},
 			}
-			d := Deps{Credentials: testCredentials{},
+			d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 				SummaryTool: mustSummaryTool(t),
 				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 				Config:      config.ConversationConfig{MaxTurnStep: 4},

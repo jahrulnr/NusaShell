@@ -124,7 +124,7 @@ func (s *longTurnSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 
 func longTurn(t *testing.T, svc *longTurnSvc) *aggregate.Conversation {
 	t.Helper()
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 64, CompactBudgetPct: 100, CompactKeepTail: 2},
@@ -195,7 +195,7 @@ func (s *compactSpySvc) Send(_ context.Context, conv *aggregate.Conversation, _ 
 // like the turn's own replay, while ordinary text still reaches it — and
 // the sealed history keeps the memory result for the owner.
 func TestContactCompactionOmitsOwnerMemoryToolOutput(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{CompactKeepTail: 2},

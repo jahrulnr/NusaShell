@@ -20,7 +20,7 @@ import (
 // broker and surface facts its access check reads.
 func computerDeps(t *testing.T) Deps {
 	t.Helper()
-	return Deps{Credentials: testCredentials{},
+	return Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		Convs:        repoconversation.NewConversationRepository(t.TempDir()),
 		Config:       config.ConversationConfig{MaxTurnStep: 6},
 		SummaryTool:  mustSummaryTool(t),

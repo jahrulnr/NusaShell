@@ -135,18 +135,21 @@ in `assets/skills/ai-provider-integration/SKILL.md` for the apps we help build.
 - **History only grows.** Append; never edit, reorder, trim, or re-render a
   message, tool result, image, or reasoning block that was already sent.
   Something new to say about old content is a new message at the end.
-- **The front is frozen.** The system prompt and the tools list are committed
-  once per conversation and serialized the same way every time. A change
-  reaches the model as an appended reminder. Nothing that varies (time, ids,
-  counters, map order) goes in front.
+- **The front is frozen while the server runs.** The system prompt and the
+  tools list are committed once per conversation and serialized the same way
+  every time. A change reaches the model as an appended reminder. Nothing that
+  varies (time, ids, counters, map order) goes in front. Neither is stored: the
+  first turn after a start builds them again, so a new version's rules apply at
+  once, and the same bytes come out when nothing changed (ADR-0032).
 - **What history points at must not move.** Anything replayed from disk is the
   conversation's own copy (`ToolOutput.Keep`, `ToolOutput.KeepRead`).
 - **A side request reuses the parent's prefix.** Compaction and keep-alive send
   the same prompt, tools, and messages, with their instruction appended as a
   user message.
-- **Only a fold may break the prefix, and it breaks it once.** Whatever has to
-  change (a new head, stripped reasoning) changes at that fold. A limit that
-  forces old content out drops it in large steps, never one item per request.
+- **Only a fold or a start may break the prefix, and it breaks it once.**
+  Whatever has to change (a new head, stripped reasoning) changes there. A limit
+  that forces old content out drops it in large steps, never one item per
+  request.
 - **Ask for the cache where the wire makes it opt-in.** On such a wire it is
   on by default, not a setting the owner has to find.
 

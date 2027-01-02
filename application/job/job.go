@@ -184,6 +184,9 @@ type Deps struct {
 	// prompt (ADR-0023 §8). Nil runs none of those — every method on it
 	// works on a nil receiver.
 	HookRooms *HookRooms
+	// Heads keeps each room's committed system head while the server runs
+	// (ADR-0032). Nil builds the head of every turn anew.
+	Heads *RoomHeads
 	// Models carries the configured role assignments fallback resolution reads.
 	// It is refreshed with the rest of the live config on each use.
 	Models config.ModelsConfig

@@ -71,11 +71,12 @@ type bodyCapture struct {
 
 func (c *bodyCapture) handler(hits *atomic.Int32) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
 		body, _ := io.ReadAll(r.Body)
 		c.mu.Lock()
 		c.bodies = append(c.bodies, body)
 		c.mu.Unlock()
+		// Counted last: a test that saw the hit may read the body.
+		hits.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []any{map[string]any{
 				"message":       map[string]any{"role": "assistant", "content": "pong"},

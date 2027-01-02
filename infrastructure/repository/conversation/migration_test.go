@@ -951,12 +951,12 @@ func TestAgentOptionsSecondRunNoop(t *testing.T) {
 
 func TestAgentOptionsStepRegistered(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 12 {
-		t.Fatalf("steps = %d, want 12", len(steps))
+	if len(steps) != 13 {
+		t.Fatalf("steps = %d, want 13", len(steps))
 	}
-	last := steps[11]
-	if last.Version != 14 || last.Name != "one_history" || last.Apply == nil {
-		t.Fatalf("step 14 = %+v", last)
+	last := steps[12]
+	if last.Version != 15 || last.Name != "system_head_takeout" || last.Apply == nil {
+		t.Fatalf("step 15 = %+v", last)
 	}
 	if prior := steps[10]; prior.Version != 13 || prior.Name != "transcript_snapshot_takeout" || prior.Apply == nil {
 		t.Fatalf("step 13 = %+v", prior)
@@ -1241,7 +1241,7 @@ func TestBrowserRecordingTakeoutRemovesRecordingStoreAndIsNoop(t *testing.T) {
 
 func TestBrowserRecordingTakeoutStepRegisteredAndRoomLoads(t *testing.T) {
 	steps := FileMigrationSteps()
-	if len(steps) != 12 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
+	if len(steps) != 13 || steps[5].Version != 7 || steps[5].Name != "dispatch_provenance" || steps[5].Apply == nil {
 		t.Fatalf("step = %+v", steps)
 	}
 	if steps[6].Version != 8 || steps[6].Name != "worker_takeout" || steps[6].Apply == nil {
@@ -1571,6 +1571,44 @@ func TestWatchRoomLabelMigration(t *testing.T) {
 // A released room whose last outcome was a public 4xx/5xx failure parked its
 // unread completions without writing the hold down; the step derives the hold
 // from the stored outcome so the upgraded wake path does not spend them.
+// Released rooms lose the stored system prompt and tool list and keep every
+// other member, its bytes and its place. A damaged record stays as it is and
+// does not stop the rest.
+func TestSystemHeadTakeoutMigration(t *testing.T) {
+	storageDir, convDir := migStorage(t, "c_head")
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	orig := `{"id":"c_head","environment":"local","title":"a <b> & c","tools":[{"name":"exec","parameters":{"type":"object"},"enabled":true}],"usage":{"inputTokens":7},"messageCount":0,"activeCount":0,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:06Z","head":"OLD RULES","announced":{"skills":"old"},"future":{"head": 1}}`
+	want := `{"id":"c_head","environment":"local","title":"a <b> & c","usage":{"inputTokens":7},"messageCount":0,"activeCount":0,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:06Z","future":{"head": 1}}`
+	writeMetaRaw(t, convDir, orig)
+	damaged := filepath.Join(storageDir, "conversations", "c_bad")
+	if err := os.MkdirAll(damaged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeMetaRaw(t, damaged, `{"id":"c_bad","head":"OLD`)
+
+	for run := range 2 {
+		if err := migrateSystemHeadTakeout(t.Context(), storageDir, backupDir); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := os.ReadFile(filepath.Join(convDir, metaFile)); err != nil || string(raw) != want {
+			t.Fatalf("run %d: meta = %s (%v)", run, raw, err)
+		}
+	}
+	if bak, err := os.ReadFile(filepath.Join(backupDir, "c_head", metaFile)); err != nil || string(bak) != orig {
+		t.Fatalf("backup = %s (%v), want the original bytes", bak, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(damaged, metaFile)); err != nil || string(raw) != `{"id":"c_bad","head":"OLD` {
+		t.Fatalf("damaged record = %s (%v), want it untouched", raw, err)
+	}
+	conv, err := NewConversationRepository(filepath.Join(storageDir, "conversations")).Load(t.Context(), "c_head")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conv.Title() != "a <b> & c" || conv.Usage().InputTokens() != 7 {
+		t.Fatalf("migrated room = %q, %d input tokens", conv.Title(), conv.Usage().InputTokens())
+	}
+}
+
 func TestCompletionHoldFromFailureMigration(t *testing.T) {
 	base := `"id":"c_hold","environment":"local","title":"room","usage":{},"messageCount":1,"activeCount":1,"createdAt":"2025-01-02T03:04:05Z","updatedAt":"2025-01-02T03:04:05Z","future":{"keep":1},`
 	for _, tc := range []struct {

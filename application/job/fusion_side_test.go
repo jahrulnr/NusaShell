@@ -378,7 +378,7 @@ func TestPendingFusionChangeResetsOnlyAChangedFusionSides(t *testing.T) {
 			detachedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 			reset := &sideResetSpy{info: drepo.ConversationInfo{ID: "side", SideDetachedAt: detachedAt}}
 			next := tc.next
-			err := ApplyPendingSelection(t.Context(), Deps{Credentials: testCredentials{}, Sides: reset}, conv, drepo.PendingSelection{Fusion: &next}, nil)
+			err := ApplyPendingSelection(t.Context(), Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Sides: reset}, conv, drepo.PendingSelection{Fusion: &next}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1014,10 +1014,10 @@ func TestDeletedFusionReconcileReportsDetachThenLeadSaveFailure(t *testing.T) {
 	detachedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	sides := &sideResetSpy{info: drepo.ConversationInfo{ID: "side", SideDetachedAt: detachedAt}}
 	d := Deps{
-		Credentials: testCredentials{},
-		Convs:       failSaveConvs{Conversation: base, err: errors.New("sqlite locked")},
-		Fusions:     &memFusions{m: map[string]*aggregate.Fusion{}},
-		Sides:       sides,
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
+		Convs:   failSaveConvs{Conversation: base, err: errors.New("sqlite locked")},
+		Fusions: &memFusions{m: map[string]*aggregate.Fusion{}},
+		Sides:   sides,
 	}
 	err := d.reconcileFusion(t.Context(), conv)
 	if err == nil || !strings.Contains(err.Error(), "old side detached but the lead state could not be saved") {

@@ -292,8 +292,6 @@ func (c Conversation) Fork() (*Conversation, error) {
 	fork.memoryOff = c.memoryOff
 	fork.autoContinue = c.autoContinue
 	fork.toolFamilies = slices.Clone(c.toolFamilies)
-	fork.head = c.head
-	fork.announced = maps.Clone(c.announced)
 	fork.refusedInputs = cloneModalityMap(c.refusedInputs)
 	return fork, nil
 }
@@ -653,7 +651,9 @@ func (c *Conversation) SetSystemPrompt(prompt string) {
 // CommitHead records the room's committed system head and the text of
 // each head section the model has already been told. The texts are
 // copied — the caller keeps its map. Only a fold or a cleared history
-// discards them; a committed head is never rewritten.
+// discards them; a committed head is never rewritten. Like the system prompt
+// it becomes, it belongs to the running harness and is never stored with the
+// room.
 func (c *Conversation) CommitHead(head string, texts map[string]string) {
 	c.head = head
 	c.announced = maps.Clone(texts)
@@ -676,12 +676,6 @@ func (c *Conversation) Announce(section, text string) {
 		c.announced = make(map[string]string)
 	}
 	c.announced[section] = text
-}
-
-// Unannounce drops one announced baseline without telling the model —
-// for keys this binary no longer recognizes.
-func (c *Conversation) Unannounce(key string) {
-	delete(c.announced, key)
 }
 
 // SetTools records this conversation's registered tool catalog — including

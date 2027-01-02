@@ -104,11 +104,11 @@ func TestBrowserWorkGuidanceCommitsWithHead(t *testing.T) {
 	}
 }
 
-// A room whose head committed before the section existed keeps that head
+// A section that appears after the head was committed leaves that head
 // byte-identical: the guidance reaches the model once as an appended
 // section-change reminder, the baseline advances, and the next turn is
 // quiet. The provider's message view proves history only grows — every
-// pre-upgrade message is an identical prefix of the upgraded input, the
+// earlier message is an identical prefix of the next input, the
 // reminder lands after that prefix, and no second reminder is added.
 func TestBrowserWorkReachesOldHeadAsOneReminder(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
@@ -119,9 +119,7 @@ func TestBrowserWorkReachesOldHeadAsOneReminder(t *testing.T) {
 	conv := sendOn(t, t.Context(), d, "old-head-room", "first", driver, svc)
 	oldHead, oldAnnounced := browserWorklessHead(t, d, conv, driver)
 	conv.CommitHead(oldHead, oldAnnounced)
-	if err := d.Convs.Save(t.Context(), conv); err != nil {
-		t.Fatal(err)
-	}
+	d.Heads.keep(conv)
 
 	conv = sendOn(t, t.Context(), d, "old-head-room", "second", driver, svc)
 	if svc.calls[1].prompt != oldHead {
@@ -190,7 +188,7 @@ func TestBrowserWorkReachesOldHeadAsOneReminder(t *testing.T) {
 // When the reminder write fails, the announcement stays owed: the baseline
 // does not advance and no partial reminder lands, so the next healthy turn
 // delivers it once. This covers the AppendMessage seam only — a crash
-// between a successful write and the baseline save can still repeat it.
+// between a successful write and the baseline update builds the head again.
 func TestBrowserWorkReminderStaysOwedWhenAppendFails(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
 	d, driver := headDeps(t, store)
@@ -200,9 +198,7 @@ func TestBrowserWorkReminderStaysOwedWhenAppendFails(t *testing.T) {
 	conv := sendOn(t, t.Context(), d, "owed-room", "first", driver, svc)
 	oldHead, oldAnnounced := browserWorklessHead(t, d, conv, driver)
 	conv.CommitHead(oldHead, oldAnnounced)
-	if err := d.Convs.Save(t.Context(), conv); err != nil {
-		t.Fatal(err)
-	}
+	d.Heads.keep(conv)
 
 	real := d.Convs
 	d.Convs = &harnessAppendFailConvs{Conversation: real}
@@ -226,10 +222,7 @@ func TestBrowserWorkReminderStaysOwedWhenAppendFails(t *testing.T) {
 		t.Fatalf("provider calls = %d, want still 1 — the failed write precedes the model call", len(svc.calls))
 	}
 
-	stored, err := real.Load(t.Context(), "owed-room")
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := loadRoom(t, Deps{Convs: real, Heads: d.Heads}, "owed-room")
 	if _, ok := stored.Announced()[headBrowserWork]; ok {
 		t.Fatal("the announced baseline advanced despite the failed reminder write")
 	}

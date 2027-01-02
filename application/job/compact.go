@@ -351,6 +351,7 @@ func (d Deps) compact(ctx context.Context, convID string, conv *aggregate.Conver
 		return err
 	}
 	conv.Compact(next, dropBefore, tail)
+	d.Heads.Forget(convID)
 	// Handoff spend merges only after the fold commits — a failed
 	// Compact must not persist usage against an unchanged history.
 	conv.AddUsage(scratch.Usage())

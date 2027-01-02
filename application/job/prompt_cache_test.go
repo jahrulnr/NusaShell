@@ -38,7 +38,7 @@ func TestResolveAppliesTheConfiguredPromptCacheTTL(t *testing.T) {
 	cfg := config.ConversationConfig{PromptCacheTTL: "1h", MaxTurnStep: 4}
 	cfg.Normalize()
 	driver := EnvironmentBundle{Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: &captureSvc{}}}
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Providers:   providers,
 		Environments: map[enum.Environment]EnvironmentDriver{

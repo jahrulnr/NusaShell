@@ -147,6 +147,13 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err := j.resolveRewrite(ctx, d, conv); err != nil {
 			return err
 		}
+		// A harness note that goes with the rewrite no longer tells the model
+		// anything, and the kept head would go on counting it as told. The turn
+		// builds the head again, which comes out the same unless something
+		// changed since.
+		if dropsNotes(conv.Messages(), j.MsgID) {
+			d.Heads.Forget(convID)
+		}
 		switch err := conv.RewriteFrom(j.MsgID, j.Input); {
 		case errors.Is(err, aggregate.ErrNotUserMessage):
 			return apperror.New(400, "only user messages are editable", err)

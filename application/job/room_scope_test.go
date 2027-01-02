@@ -130,7 +130,7 @@ func (p *webVisibilityProbe) Execute(ctx context.Context, _ entity.ToolCall, _ d
 // its scope.
 func sandboxRoomDeps(t *testing.T, convs drepo.Conversation, workspace string) Deps {
 	return Deps{
-		Credentials: testCredentials{},
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       convs,
 		Config:      config.ConversationConfig{MaxTurnStep: 10},
@@ -234,7 +234,7 @@ func TestSandboxedRoomTurnBindsScopeAndAllowlist(t *testing.T) {
 		}}
 	}
 	d := Deps{
-		Credentials: testCredentials{},
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 10},

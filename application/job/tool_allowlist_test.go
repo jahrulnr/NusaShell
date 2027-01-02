@@ -119,7 +119,7 @@ func (s *allowlistService) Send(_ context.Context, conv *aggregate.Conversation,
 // an allowlisted call executes normally.
 func TestRunTurnAllowlistRefusesCraftedCall(t *testing.T) {
 	workspace := t.TempDir()
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
 		Confinement: testConfinement(t, "p_box", []string{workspace}),

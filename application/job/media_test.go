@@ -108,7 +108,7 @@ func snapRoom(t *testing.T, d Deps, userImages, extra int) *aggregate.Conversati
 
 func mediaDeps(t *testing.T, keepTail int) Deps {
 	t.Helper()
-	return Deps{Credentials: testCredentials{},
+	return Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 8, CompactKeepTail: keepTail},
