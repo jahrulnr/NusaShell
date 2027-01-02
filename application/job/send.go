@@ -473,6 +473,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// A room that moves to another agent, or back to a provider, leaves
 		// its old agent's session behind; remember it to remove afterwards.
 		prevAgent, prevSession := conv.AgentID(), conv.AgentSession()
+		prevParked := conv.ParkedSessions()
 		prevEnv, prevTargetID := conv.Environment(), conv.EnvironmentTargetID()
 		prevWorkspace := conv.Workspace()
 		if j.Opts.Environment != "" || j.Opts.EnvironmentTargetID != "" {
@@ -574,6 +575,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 		}
+		if err := d.pickCombo(conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+			return err
+		}
 		// The picker names either an agent or a provider; naming one
 		// moves the room onto that runtime, naming neither keeps it.
 		switch {
@@ -605,9 +609,25 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				}
 			}
 		}
-		fact.bound(conv, j.ProviderID, j.ModelID)
-		ex, err := executorFor(conv.Runtime())
+		// A room on a combo is bound to the member this turn starts with. The
+		// member may change before and while the turn runs; what follows reads
+		// ex and rt, which always belong to the one serving.
+		var ex turnExecutor
+		marks := conv.Marks()
+		if fresh {
+			marks = j.Opts.Marks
+		}
+		ct, err := d.startCombo(ctx, conv, d.ComboPlace(ctx, conv.Environment(), marks, cmp.Or(j.Opts.Project, conv.ProjectID())), j.newAttachments(), func(next turnExecutor) {
+			ex, j.exec = next, next
+			j.setActive(next.snapshot(conv, "", ""))
+		})
 		if err != nil {
+			return err
+		}
+		ctx = ct.bound(ctx)
+		fact.combo(ct)
+		fact.bound(conv, j.ProviderID, j.ModelID)
+		if ex, err = executorFor(conv.Runtime()); err != nil {
 			return err
 		}
 		j.exec = ex
@@ -761,8 +781,13 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// Route resolution runs only after the contact's grant is bound:
 		// a scoped turn must not pay resolve's side effects (workspace
 		// folders opened, anchors resolved) before authorization refuses.
-		rt, err := ex.resolve(ctx, d, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
-		if err != nil {
+		var rt resolvedRoute
+		if ct != nil {
+			if ex, rt, err = ct.open(ctx, conv, driver); err != nil {
+				return err
+			}
+			fact.bound(conv, "", "")
+		} else if rt, err = ex.resolve(ctx, d, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts); err != nil {
 			return err
 		}
 
@@ -1034,6 +1059,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 				return err
 			}
 		}
+		if err := ct.announce(ctx, conv, onEvent, false, false); err != nil {
+			return err
+		}
 		// The route's billing service is captured now, at dispatch: an
 		// endpoint edit before the terminal cannot reclassify what answered.
 		// rt.prov is the provider that actually resolved — the fallback's
@@ -1064,10 +1092,16 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		// for and the model that answered stay separate. The sink rides the
 		// context to the attempt's report drain; harness and studio turns
 		// never set it.
-		if conv.Runtime() == enum.RuntimeAgent {
+		if ct != nil || conv.Runtime() == enum.RuntimeAgent {
 			ctx = withServedModelSink(ctx, fact.servedModel)
 		}
-		err = ex.run(ctx, d, convID, conv, driver, user, rt, onEvent, j.mailbox(), j.Opts.Origin, j.ModelID)
+		run := func(line entity.Message, box *SteeringInput) error {
+			err := ex.run(ctx, d, convID, conv, driver, line, rt, onEvent, box, j.Opts.Origin, j.ModelID)
+			ex, rt, err = ct.carryOn(ctx, comboRun{conv: conv, driver: driver, user: line, onEvent: onEvent, box: box, origin: j.Opts.Origin, fact: fact}, ex, rt, err)
+			return err
+		}
+		err = run(user, j.mailbox())
+		d.retireSessions(conv, prevParked)
 		if ex.retireUnconditionally() {
 			ex.retire(d, convID, prevAgent, prevSession, conv)
 		}
@@ -1096,7 +1130,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		}
 		if f := fact.fact.Channel; f != nil {
 			if err := d.captureChannelReply(ctx, convID, conv, f, func(line entity.Message) error {
-				return ex.run(ctx, d, convID, conv, driver, line, rt, onEvent, nil, j.Opts.Origin, j.ModelID)
+				return run(line, nil)
 			}); err != nil {
 				return err
 			}
@@ -1105,6 +1139,14 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		return nil
 	}()
 	return err
+}
+
+// newAttachments are the files the turn's own message brings.
+func (j *Send) newAttachments() []valueobject.Attachment {
+	if j.Opts.AcceptedRecord != nil {
+		return j.Opts.AcceptedRecord.Attachments()
+	}
+	return j.Attachments
 }
 
 // storedMessage reports whether the line an acceptance wrote is in the room's

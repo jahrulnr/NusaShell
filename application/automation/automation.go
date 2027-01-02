@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	applocalmodel "github.com/jahrulnr/nusashell/application/localmodel"
@@ -86,6 +87,7 @@ type App struct {
 	repo      drepo.Automation
 	projects  drepo.Project
 	providers drepo.Provider
+	combos    *appcombo.Catalog
 	fusions   FusionReader
 	secrets   drepo.SecretStore
 	runner    Runner
@@ -126,6 +128,10 @@ func New(repo drepo.Automation, projects drepo.Project, providers drepo.Provider
 
 // Zone is the server's time zone.
 func (a *App) Zone() string { return a.zone }
+
+// UseCombos lets the save rule of a local-models-only project read what a
+// model combo is made of.
+func (a *App) UseCombos(c *appcombo.Catalog) { a.combos = c }
 
 // UseConfinement wires the host facts a sandboxed automation's save,
 // run, and list sandbox field read through (#395): the composition
@@ -502,6 +508,9 @@ func (a *App) checkLocalModels(ctx context.Context, au *aggregate.Automation) er
 		}
 		return nil
 	}
+	if combo := valueobject.ComboOf(au.ProviderID(), au.ModelID()); combo != "" {
+		return a.checkComboLocal(ctx, combo)
+	}
 	if au.ProviderID() == "" {
 		return nil // no runtime bound yet — the run resolves and the gate refuses there
 	}
@@ -520,6 +529,9 @@ func (a *App) checkLocalModels(ctx context.Context, au *aggregate.Automation) er
 // refuses outright; a harness side must pass the static model rule.
 func (a *App) checkSideLocal(ctx context.Context, side valueobject.FusionSide, refuse func(applocalmodel.RefusalKind, *aggregate.Provider, entity.Model) error) error {
 	b := side.Binding()
+	if b.Combo() != "" {
+		return a.checkComboLocal(ctx, b.Combo())
+	}
 	if b.Kind() == enum.RuntimeAgent {
 		return refuse(applocalmodel.RefuseAgent, nil, entity.Model{})
 	}
@@ -535,6 +547,18 @@ func (a *App) checkSideLocal(ctx context.Context, side valueobject.FusionSide, r
 		return nil
 	}
 	return a.refuseUnlessLocal(ctx, prov, m, refuse)
+}
+
+// checkComboLocal applies the save rule to a model combo: one member that
+// runs on this computer is enough.
+func (a *App) checkComboLocal(ctx context.Context, comboID string) error {
+	if a.combos == nil {
+		return nil
+	}
+	if text := a.combos.RefusedLocalOnly(ctx, comboID); text != "" {
+		return apperror.New(400, text, nil)
+	}
+	return nil
 }
 
 // refuseUnlessLocal maps the domain verdict to the gate's refusal text.

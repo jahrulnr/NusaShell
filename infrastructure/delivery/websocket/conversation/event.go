@@ -11,6 +11,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/event"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // onEvent projects one application turn event onto the turn's
@@ -381,6 +382,18 @@ func (h *Hub) onEvent(t *turn, ev event.TurnEvent) {
 		if !h.emitLocked(t, "turn.notice", noticePayload{Severity: ev.NoticeSeverity().String(), Title: ev.NoticeTitle(), Text: ev.Delta()}, false) {
 			h.markOverflowedLocked(t)
 		}
+	case enum.TurnEventSwitched:
+		// A model combo's next member goes on with the turn. What the
+		// member before it finished or had stored stays; the line that says
+		// so is in the room already, so the frame names it.
+		t.inReasoning = false
+		t.live.clearPhase()
+		s := ev.Switched()
+		if !h.emitLocked(t, "turn.switched", switchedPayload{RecordID: s.RecordID, BindingFallback: s.Notice}, false) {
+			h.markOverflowedLocked(t)
+		}
+		t.live.push(&livePart{Kind: "switched", RecordID: s.RecordID, BindingFallback: &s.Notice})
+		t.live.markCommitted()
 	case enum.TurnEventMedia:
 		t.inReasoning = false
 		t.live.clearPhase()
@@ -436,6 +449,13 @@ type noticePayload struct {
 	Severity string `json:"severity"`
 	Title    string `json:"title,omitempty"`
 	Text     string `json:"text"`
+}
+
+// switchedPayload is the thread's line about a combo that moved on to its next
+// member: the stored line's id and the record it carries in history.
+type switchedPayload struct {
+	RecordID        string                            `json:"recordId"`
+	BindingFallback valueobject.BindingFallbackNotice `json:"bindingFallback"`
 }
 
 // contextPayload is an agent's latest report about its session's context

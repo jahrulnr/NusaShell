@@ -353,10 +353,11 @@ type bindingEndpointRecord struct {
 
 // bindingFallbackRecord is the stored routing provenance of one fallback turn.
 type bindingFallbackRecord struct {
-	Reason string                `json:"reason"`
-	Role   string                `json:"role"`
-	From   bindingEndpointRecord `json:"from"`
-	To     bindingEndpointRecord `json:"to"`
+	Reason string                   `json:"reason,omitempty"`
+	Role   string                   `json:"role,omitempty"`
+	From   bindingEndpointRecord    `json:"from"`
+	To     bindingEndpointRecord    `json:"to"`
+	Combo  *valueobject.ComboSwitch `json:"combo,omitempty"`
 }
 
 func endpointRecord(e valueobject.BindingEndpoint) bindingEndpointRecord {
@@ -380,5 +381,5 @@ func bindingFallbackOf(m entity.Message) *bindingFallbackRecord {
 	if !ok {
 		return nil
 	}
-	return &bindingFallbackRecord{Reason: f.Reason.String(), Role: f.Role, From: endpointRecord(f.From), To: endpointRecord(f.To)}
+	return &bindingFallbackRecord{Reason: f.Reason.String(), Role: f.Role, From: endpointRecord(f.From), To: endpointRecord(f.To), Combo: f.Combo}
 }

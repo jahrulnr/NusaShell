@@ -29,7 +29,7 @@ To find models that cost nothing, use **Free models only** — the checkbox in a
 3. Expand the provider and select a model.
 4. Send a short message and check that the assistant replies.
 
-The picker can also select configured ACP agents. A conversation keeps its runtime binding, and you can switch it for a later turn.
+The picker can also select configured ACP agents. A conversation keeps its runtime binding, and you can switch it for a later turn. To have another model answer when this one cannot, pick a [model combo](combos.md).
 
 An agent that needs a sign-in offers **Sign in** where you connect it — on the first-run page or in **Settings → Providers → ACP agents**. A method that runs in a terminal opens one inside NusaShell; one that may open a browser says so, and a device-code method shows a link and code you can open on any device, including a phone.
 

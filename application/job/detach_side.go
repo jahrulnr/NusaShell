@@ -63,6 +63,7 @@ func (j *DetachSide) Execute(execCtx context.Context) (err error) {
 		j.Deps.Terminals.TerminateConversation(j.ConvID())
 	}
 	j.Deps.discardAgentSession(j.ConvID(), agentID, agentSession)
+	j.Deps.discardParkedSessions(j.ConvID(), info.ParkedSessions)
 	j.Info, err = j.Deps.Convs.Info(ctx, j.ConvID())
 	if err != nil {
 		return err

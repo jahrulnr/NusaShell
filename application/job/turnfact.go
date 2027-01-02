@@ -131,10 +131,18 @@ func (f *turnFact) bound(conv *aggregate.Conversation, providerID, modelID strin
 		model = modelID
 	}
 	f.fact.AgentID, f.fact.ProviderID, f.fact.ModelID = agent, prov, model
+	f.fact.ComboID = conv.ComboID()
 	f.fact.Runtime = conv.Runtime()
 	f.fact.BindingSource = enum.TurnBindingStored
 	if agent != f.storedAgent || prov != f.storedProv || model != f.storedModel {
 		f.fact.BindingSource = enum.TurnBindingOverride
+	}
+}
+
+// combo names the combo the turn runs on.
+func (f *turnFact) combo(ct *comboTurn) {
+	if f != nil && ct != nil {
+		f.fact.ComboName = ct.walk.Combo.Name()
 	}
 }
 
@@ -177,6 +185,21 @@ func (f *turnFact) dispatched(providerID, modelID string, usedFallback bool, ser
 		f.fact.Resolution = enum.TurnFactResolved
 	}
 	f.fact.DispatchedService = service
+}
+
+// switched moves the fact to the combo member that goes on with the turn: what
+// an earlier member was bound to or reported describes no answer.
+func (f *turnFact) switched(conv *aggregate.Conversation, rt resolvedRoute) {
+	if f == nil {
+		return
+	}
+	f.bound(conv, "", "")
+	f.fact.ServedModelID = ""
+	service := enum.ServiceUnknown
+	if rt.prov != nil {
+		service = rt.prov.ServiceKind()
+	}
+	f.dispatched(rt.providerID, rt.modelID, false, service)
 }
 
 // servedModel records the model the agent reported serving the turn with.

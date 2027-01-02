@@ -171,6 +171,27 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 	if b.IsZero() {
 		return apperror.New(400, "a runtime binding needs an agentId, or a providerId and modelId", nil)
 	}
+	if id := b.Combo(); id != "" {
+		if d.Combos == nil {
+			return apperror.New(503, "model combos unavailable", nil)
+		}
+		if _, _, err := d.Combos.Usable(ctx, id, d.ComboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID())); err != nil {
+			return err
+		}
+		if err := conv.SetCombo(id); err != nil {
+			return RoomMoveError(err, "invalid model combo")
+		}
+		return nil
+	}
+	if err := bindOne(ctx, d, conv, b); err != nil {
+		return err
+	}
+	// A model picked for the room takes it off its combo.
+	return conv.SetCombo("")
+}
+
+// bindOne puts a room on one model, agent, or media model.
+func bindOne(ctx context.Context, d Deps, conv *aggregate.Conversation, b RuntimeBinding) error {
 	switch b.Kind() {
 	case enum.RuntimeAgent:
 		if d.Agents == nil {
@@ -337,6 +358,9 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 			} else if err != nil {
 				return RoomMoveError(err, "invalid binding")
 			}
+		}
+		if err := ComboPickRefusal(conv.ComboID(), j.Effort, j.Upstream, len(j.AgentOptions)); err != nil {
+			return err
 		}
 		// Options after the rebind: binding another agent clears the old
 		// one's picks, and these belong to the agent the room now runs.

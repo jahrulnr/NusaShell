@@ -52,7 +52,7 @@ func TestOneShotsOnALocalModelSkipTheThinking(t *testing.T) {
 				Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir()), Providers: providers,
 				Environments: map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: EnvironmentBundle{Services: map[enum.Style]dservice.TextModelService{enum.StyleCompletion: seen}}},
 			}
-			if _, err := d.GenerateText(t.Context(), "", tc.provider, "m1", "be brief", "hi"); err != nil {
+			if _, err := d.GenerateText(t.Context(), "", tc.provider, "m1", "", "be brief", "hi"); err != nil {
 				t.Fatal(err)
 			}
 			if seen.got != tc.want {

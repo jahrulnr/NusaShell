@@ -1,6 +1,7 @@
 package appboss
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -270,6 +271,10 @@ func (a *App) threadFinished(convID, kind string, origin valueobject.TurnOrigin,
 	}
 	key, name := "", ""
 	switch {
+	case fact.ComboID != "":
+		// One member failing is what a combo is for. Only a turn nobody
+		// answered counts, and it counts against the combo.
+		key, name = "runtime.failing.combo."+slug(fact.ComboID), "the model combo “"+cmp.Or(fact.ComboName, fact.ComboID)+"”"
 	case fact.Runtime == enum.RuntimeAgent:
 		key, name = "runtime.failing.agent."+slug(fact.AgentID), "agent "+fact.AgentID
 	case fact.ProviderID != "":

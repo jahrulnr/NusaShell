@@ -66,6 +66,10 @@ const (
 	// TurnEventClock carries an agent turn's clock word. PromptedAt and
 	// LastUpdateAt on the event are unix milliseconds, zero when absent.
 	TurnEventClock TurnEventKind = "clock"
+	// TurnEventSwitched reports that a combo's next member goes on with the
+	// turn (ADR-0028): what the member before it streamed without keeping it
+	// is void. Switched() carries the line the thread stored about it.
+	TurnEventSwitched TurnEventKind = "switched"
 )
 
 func (k TurnEventKind) String() string {
@@ -74,7 +78,7 @@ func (k TurnEventKind) String() string {
 
 func ParseTurnEventKind(v string) (TurnEventKind, bool) {
 	switch k := TurnEventKind(v); k {
-	case TurnEventDelta, TurnEventReasoning, TurnEventReasoningSummary, TurnEventToolCall, TurnEventToolStarted, TurnEventToolOutput, TurnEventToolResult, TurnEventSteer, TurnEventSteerRecalled, TurnEventFinished, TurnEventError, TurnEventStatus, TurnEventApproval, TurnEventApprovalResolved, TurnEventPlan, TurnEventElicitation, TurnEventElicitationResolved, TurnEventContext, TurnEventNotice, TurnEventTitle, TurnEventMedia, TurnEventClock:
+	case TurnEventDelta, TurnEventReasoning, TurnEventReasoningSummary, TurnEventToolCall, TurnEventToolStarted, TurnEventToolOutput, TurnEventToolResult, TurnEventSteer, TurnEventSteerRecalled, TurnEventFinished, TurnEventError, TurnEventStatus, TurnEventApproval, TurnEventApprovalResolved, TurnEventPlan, TurnEventElicitation, TurnEventElicitationResolved, TurnEventContext, TurnEventNotice, TurnEventTitle, TurnEventMedia, TurnEventClock, TurnEventSwitched:
 		return k, true
 	}
 	return "", false

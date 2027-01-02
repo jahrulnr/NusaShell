@@ -7,7 +7,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	"github.com/jahrulnr/nusashell/infrastructure/prompt"
 )
@@ -128,7 +131,26 @@ func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutpu
 	if role.Provider == "" || role.Model == "" {
 		return 0, 0, apperror.NewCoded(409, ErrCodeUtilityUnassigned, "no utility model is assigned — Settings → Models", nil)
 	}
-	prov, err := app.depsSnapshot().Providers.Load(ctx, role.Provider)
+	deps := app.depsSnapshot()
+	if combo := valueobject.ComboOf(role.Provider, role.Model); combo != "" {
+		// Any member may answer, so a request has to fit the smallest one.
+		if deps.Combos == nil {
+			return 0, 0, nil
+		}
+		_, members, err := deps.Combos.Usable(ctx, combo, dservice.ComboPlace{Agents: true})
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, m := range members {
+			if m.Binding().Kind() == enum.RuntimeAgent {
+				continue
+			}
+			w, out := modelWindow(m.Model)
+			window, maxOutput = smallest(window, w), smallest(maxOutput, out)
+		}
+		return window, maxOutput, nil
+	}
+	prov, err := deps.Providers.Load(ctx, role.Provider)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -136,6 +158,21 @@ func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutpu
 	if !ok {
 		return 0, 0, nil
 	}
+	window, maxOutput = modelWindow(model)
+	return window, maxOutput, nil
+}
+
+// smallest is the smaller of two sizes, where 0 is unknown.
+func smallest(a, b int) int {
+	if a == 0 || (b != 0 && b < a) {
+		return b
+	}
+	return a
+}
+
+// modelWindow is a model's usable window and its output limit, 0 where the
+// catalog does not know.
+func modelWindow(model entity.Model) (window, maxOutput int) {
 	if out := model.MaxOutputTokens(); out != nil {
 		maxOutput = *out
 	}
@@ -143,7 +180,7 @@ func (app *ConversationApp) UtilityWindow(ctx context.Context) (window, maxOutpu
 	if usable, ok := model.UsableContextWindow(); ok {
 		window = usable
 	}
-	return window, maxOutput, nil
+	return window, maxOutput
 }
 
 // AutoTitle names a thread after the owner's first line, using the

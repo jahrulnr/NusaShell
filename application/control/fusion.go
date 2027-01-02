@@ -121,6 +121,9 @@ func sideRuntime(side valueobject.FusionSide) string {
 		}
 		return s
 	}
+	if b.Combo() != "" {
+		return "model combo " + b.Combo()
+	}
 	s := "model " + b.ProviderID() + "/" + b.ModelID()
 	if e := side.Effort(); !e.IsUnset() {
 		s += " · effort " + e.String()
@@ -232,7 +235,7 @@ func (a *App) HandOff(ctx context.Context, self string, role enum.RoomRole, in H
 		}
 		checkpoint = c
 	}
-	if fside.Binding().Kind() == enum.RuntimeAgent && lead.Environment != "" && lead.Environment != enum.EnvironmentLocal {
+	if fside.Binding().Kind() == enum.RuntimeAgent && !lead.Environment.RunsAgents() {
 		return nil, apperror.New(409, fmt.Sprintf("the %s is an agent, and agents run on this computer only", role), nil)
 	}
 	// The check-and-open below is one critical section per lead and role. An

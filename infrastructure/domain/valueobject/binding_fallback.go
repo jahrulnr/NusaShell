@@ -20,11 +20,15 @@ type BindingFallbackPreview struct {
 	ModelID    string `json:"modelId,omitempty"`
 }
 
-// BindingFallbackNotice is the durable provenance of one turn that ran on a
-// configured role because the room's stored binding no longer resolved.
+// BindingFallbackNotice is the durable provenance of one turn that did not
+// run on the runtime it would have: a configured role stood in because the
+// room's stored binding no longer resolved, or a combo's next member took
+// over (Combo). A combo's line names no role and no binding status; the
+// reason of each member passed over is in Combo.
 type BindingFallbackNotice struct {
-	Reason enum.BindingStatus `json:"reason"`
-	Role   string             `json:"role"`
+	Reason enum.BindingStatus `json:"reason,omitempty"`
+	Role   string             `json:"role,omitempty"`
 	From   BindingEndpoint    `json:"from"`
 	To     BindingEndpoint    `json:"to"`
+	Combo  *ComboSwitch       `json:"combo,omitempty"`
 }

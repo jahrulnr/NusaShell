@@ -18,6 +18,7 @@ import (
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	appauth "github.com/jahrulnr/nusashell/application/auth"
 	appboardsearch "github.com/jahrulnr/nusashell/application/boardsearch"
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	appcomputer "github.com/jahrulnr/nusashell/application/computer"
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
@@ -57,6 +58,7 @@ import (
 	repoboard "github.com/jahrulnr/nusashell/infrastructure/repository/board"
 	repoboardvector "github.com/jahrulnr/nusashell/infrastructure/repository/boardvector"
 	repochannel "github.com/jahrulnr/nusashell/infrastructure/repository/channel"
+	repocombo "github.com/jahrulnr/nusashell/infrastructure/repository/combo"
 	repoconfig "github.com/jahrulnr/nusashell/infrastructure/repository/config"
 	repocontact "github.com/jahrulnr/nusashell/infrastructure/repository/contact"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
@@ -186,6 +188,8 @@ type engine struct {
 	personaRepo  *repopersona.Repository
 	fusions      *appfusion.App
 	fusionRepo   *repofusion.Repository
+	comboCatalog *appcombo.Catalog
+	comboRepo    *repocombo.Repository
 	// modelDirectory refreshes the public model database the fusion side
 	// notes fall back to; serve runs its daily refresh.
 	modelDirectory *appmodeldirectory.Service
@@ -894,6 +898,8 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 
 	personaRepo := repopersona.New(db)
 	fusionRepo := repofusion.New(db)
+	comboRepo := repocombo.New(db)
+	combos := appcombo.NewCatalog(comboRepo, providers, agentRepo)
 	// Contacts resolve and quota channel turns inside the conversation app;
 	// serve reuses the same instance for admission and the owner API.
 	contactRepo := repocontact.New(db)
@@ -943,6 +949,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		appconversation.WithPersonas(personaRepo),
 		appconversation.WithLearnedBlocks(memory.LearnedBlocks),
 		appconversation.WithFusions(fusionRepo),
+		appconversation.WithCombos(combos),
 		appconversation.WithModelInputs(modelDirectory.Resolve),
 		appconversation.WithLearnedSkillsDir(skillStore.Dir()),
 		appconversation.WithBoard(boardRepo),
@@ -1018,8 +1025,10 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		personas:       apppersona.New(personaRepo, agentRepo),
 		personaRepo:    personaRepo,
 		hooks:          hooksApp,
-		fusions:        appfusion.New(fusionRepo, providers),
+		fusions:        appfusion.New(fusionRepo, providers, combos),
 		fusionRepo:     fusionRepo,
+		comboCatalog:   combos,
+		comboRepo:      comboRepo,
 		modelDirectory: modelDirectory,
 		agents: appagent.New(agentRepo, agentRuntime,
 			serviceagent.Detector{Run: serviceplanusage.RunCommand, RunOutput: serviceplanusage.RunCommandOutput, LoginPath: system.LoginPath}, slog.Default(),

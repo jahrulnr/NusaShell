@@ -310,6 +310,8 @@ func runtimeName(i drepo.ConversationInfo) string {
 		return "agent " + i.AgentID
 	case i.ProviderID != "":
 		return "model " + i.ProviderID + "/" + i.ModelID
+	case i.ComboID != "":
+		return "model combo " + i.ComboID
 	}
 	return "none"
 }

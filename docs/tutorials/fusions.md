@@ -2,7 +2,7 @@
 
 A fusion puts two runtimes on one thread. The **lead** talks with you, plans the work, and reviews it. The **sidekick** does the hands-on part the lead hands it: exploring, implementing, and verifying. A common pairing is a strong model as the lead and a faster, cheaper one as the sidekick, so the expensive model spends its time on decisions instead of on reading files and running commands.
 
-Either side can be an API model or an ACP agent, so any of the four pairings works: API + API, API + ACP, ACP + API, and ACP + ACP.
+Either side can be an API model or an ACP agent, so any of the four pairings works: API + API, API + ACP, ACP + API, and ACP + ACP. A side can also be a [model combo](combos.md), so another model takes over when that side's first one cannot answer.
 
 ## Create a fusion
 

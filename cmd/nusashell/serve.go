@@ -31,6 +31,7 @@ import (
 	appboard "github.com/jahrulnr/nusashell/application/board"
 	appbrowser "github.com/jahrulnr/nusashell/application/browser"
 	appchannel "github.com/jahrulnr/nusashell/application/channel"
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	appcomputer "github.com/jahrulnr/nusashell/application/computer"
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
@@ -378,7 +379,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// eng.contacts is composed in wire.go beside the conversation app it
 	// serves; channels admit through it and jobs re-resolve through it.
 	chats := appchannel.New(channelRepo, channelRepo, eng.uploads, eng.projectRepo, eng.conversations, hub, appchannel.ConfiguredCatalog{
-		Agents: eng.agents, Providers: b.Providers(),
+		Agents: eng.agents, Providers: b.Providers(), Combos: eng.comboCatalog.Names,
 		Preferred: func() appchannel.Runtime {
 			c, err := liveConfig()
 			if err != nil {
@@ -1128,6 +1129,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	// the conversation jobs enforce; the list reports its capability
 	// (ADR-0019 §8).
 	automations.UseConfinement(eng.confinement)
+	automations.UseCombos(eng.comboCatalog)
 	automations.UseWorkspaceRoot(func() (string, error) {
 		c, err := liveConfig()
 		if err != nil {
@@ -1424,40 +1426,44 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Telemetry:          eng.telemetry,
 		Leaderboard:        leaderboardSvc,
 		Fusions:            eng.fusions,
-		Browser:            browsers,
-		BrowserWS:          wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
-		Desktop:            httpdesktop.Deps{Key: bridgeKey, Bridge: browsers},
-		TerminalWS:         terminals.Serve,
-		SignInWS:           terminals.ServeSignIn,
-		Terminals:          eng.conversations,
-		MCP:                httpmcp.Deps{Grants: grants, Catalogs: catalogs, Guard: eng.conversations.GuardRelayedCall, Hooks: eng.conversations.RelayedToolHooks},
-		Control:            control,
-		MCPServers:         mcpServers,
-		Plugins:            eng.plugins,
-		LifecycleHooks:     eng.hooks,
-		Approvals:          eng.conversations,
-		Elicitations:       eng.conversations,
-		AgentSurface:       eng.conversations,
-		Commands:           eng.conversations,
-		Hello:              eng.conversations,
-		Workspace:          eng.conversations,
-		Uploads:            eng.conversations,
-		Views:              eng.conversations,
-		ExecSessions:       eng.conversations,
-		SideStops:          control,
-		Feedback:           eng.conversations,
-		Updates:            updates,
-		DesktopUpdates:     desktopUpdates,
-		Backup:             backups,
-		Restore:            restores,
-		PlanUsage:          planUsage,
-		FileTree:           fileTree,
-		FileManager:        fileManager,
-		ContainerFiles:     eng.docker.files,
-		FileConsent:        eng.fileSearch,
-		Git:                httpgit.Deps{App: gitApp},
-		Enhance:            enhanceApp,
-		Skills:             learned,
+		Combos: appcombo.New(eng.comboRepo, eng.comboCatalog, func(_ context.Context, id string) ([]string, error) {
+			c, err := liveConfig()
+			return c.Models.ComboRoles(id), err
+		}),
+		Browser:        browsers,
+		BrowserWS:      wsdelivery.NewBrowserHandler(browsers, authorities).Serve,
+		Desktop:        httpdesktop.Deps{Key: bridgeKey, Bridge: browsers},
+		TerminalWS:     terminals.Serve,
+		SignInWS:       terminals.ServeSignIn,
+		Terminals:      eng.conversations,
+		MCP:            httpmcp.Deps{Grants: grants, Catalogs: catalogs, Guard: eng.conversations.GuardRelayedCall, Hooks: eng.conversations.RelayedToolHooks},
+		Control:        control,
+		MCPServers:     mcpServers,
+		Plugins:        eng.plugins,
+		LifecycleHooks: eng.hooks,
+		Approvals:      eng.conversations,
+		Elicitations:   eng.conversations,
+		AgentSurface:   eng.conversations,
+		Commands:       eng.conversations,
+		Hello:          eng.conversations,
+		Workspace:      eng.conversations,
+		Uploads:        eng.conversations,
+		Views:          eng.conversations,
+		ExecSessions:   eng.conversations,
+		SideStops:      control,
+		Feedback:       eng.conversations,
+		Updates:        updates,
+		DesktopUpdates: desktopUpdates,
+		Backup:         backups,
+		Restore:        restores,
+		PlanUsage:      planUsage,
+		FileTree:       fileTree,
+		FileManager:    fileManager,
+		ContainerFiles: eng.docker.files,
+		FileConsent:    eng.fileSearch,
+		Git:            httpgit.Deps{App: gitApp},
+		Enhance:        enhanceApp,
+		Skills:         learned,
 		// Accepted delete/compaction jobs ride the server lifecycle —
 		// a client that abandons a request can't cancel them, but
 		// shutdown does.
@@ -1568,6 +1574,7 @@ func (e *engine) announceWrites(hub *wsconversation.Hub) {
 	e.memoryProposals.OnChange(notice("memory-suggestion"))
 	e.personaRepo.OnChange(notice("persona"))
 	e.fusionRepo.OnChange(notice("fusion"))
+	e.comboRepo.OnChange(notice("combo"))
 	e.agentRepo.OnChange(notice("agent"))
 	e.mcpServerRepo.OnChange(notice("mcp-server"))
 	e.contactRepo.OnChange(notice("contact"))

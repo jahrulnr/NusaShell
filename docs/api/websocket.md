@@ -65,7 +65,7 @@ upgrade — it does not define frames.
   starting or finishing; a run prune or interrupt sweep carries no
   `id`), or `watcher` (a watcher — a collection write carries no `id`,
   while a check starting or finishing names its `id`). The remaining
-  kinds are `persona`, `fusion`, `agent` (an agent's record, not its
+  kinds are `persona`, `fusion`, `combo`, `agent` (an agent's record, not its
   model catalog), `mcp-server`, `contact` (a group, a join request, a
   channel rule, or an access policy carries no `id`), `plugin` (the
   plugin's id, also for its accounts; a marketplace carries no `id`),
@@ -86,7 +86,7 @@ upgrade — it does not define frames.
   `GET /api/providers`, `GET /api/memories`,
   `GET /api/memory/learned`, `GET /api/memory-suggestions`,
   `GET /api/automations`,
-  `GET /api/boss/watchers`, `GET /api/personas`, `GET /api/fusions`,
+  `GET /api/boss/watchers`, `GET /api/personas`, `GET /api/fusions`, `GET /api/combos`,
   `GET /api/agents`, `GET /api/mcp-servers`, `GET /api/contacts`,
   `GET /api/plugins`, `GET /api/projects`, `GET /api/skills`,
   `GET /api/settings`, `GET /api/profile`, `GET /api/browser/logins`,
@@ -166,7 +166,10 @@ Common envelope fields:
   the runtime — `payload.agentId` or `payload.fusionId` (a missing
   binding surfaces as `turn.failed` `400` when the job runs); on an
   existing one `""`/absent reuses the stored binding. A successful turn
-  re-binds the overrides to the room.
+  re-binds the overrides to the room. `providerId` `combo` with `modelId` a
+  combo's id runs the turn on that [model combo](contract.md#model-combos);
+  `effort` and `upstream` are then ignored, because its members carry their
+  own.
 - `payload.effort` — optional reasoning-effort choice for the turn:
   `default`, `none`, `low`, `medium`, `high`, `xhigh`, `max`. `default`
   asks for the model's configured effort. Absent uses the room's stored
@@ -785,7 +788,7 @@ false — reattachment never weakens it and never drops a declared no),
 running), and `parts` — the turn's
 bounded shadow document of what already streamed, folded to ordered
 segment records (`text`, `reasoning`, `tool`, `steer`, `plan`,
-`media`, `approval`, `elicitation`) in the same shapes the stream
+`media`, `approval`, `elicitation`, `switched`) in the same shapes the stream
 frames project. A `tool` part with `stoppable: true` is a command that runs
 now, as `turn.tool_started` announced it. The client renders `parts` and keeps appending live
 frames after it; where the document's bound had to release older
@@ -869,14 +872,14 @@ carries no `seq`, is never journaled, and has no top-level
 
 - `kind` — `"conversation"`, `"ticket"`, `"provider"`, `"memory"`,
   `"memory-suggestion"`, `"automation"`, `"watcher"`, `"persona"`,
-  `"fusion"`, `"agent"`, `"mcp-server"`, `"contact"`, `"plugin"`,
+  `"fusion"`, `"combo"`, `"agent"`, `"mcp-server"`, `"contact"`, `"plugin"`,
   `"project"`, `"skill"`, `"setting"`, `"profile"`, `"browser-login"`,
   `"browser-profile"`, `"ssh-target"`, `"docker-host"`, `"docker-template"`,
   `"docker-container"`, or `"exec-sessions"`.
 - `id` — the changed resource: the conversation id, the ticket id, the
   provider id, the memory or learned-line id, the suggestion id, the
   automation id, the
-  watcher id, the persona id, the fusion id, the agent id, the MCP
+  watcher id, the persona id, the fusion id, the combo id, the agent id, the MCP
   server id, the contact id, the plugin id (also for its accounts), the
   project id, the browser login id, the browser profile name, the SSH
   target id, or — for `exec-sessions` — the room whose live
@@ -1564,6 +1567,35 @@ stays quiet on `info`; nothing is stored.
   "turnId": "t_3kd9xm2p8q1vz7w0t6nb5r4yhf",
   "seq": 4,
   "payload": { "severity": "warning", "title": "Heads up", "text": "The agent is still working." }
+}
+```
+
+`turn.switched` — a model combo's next member goes on with the turn.
+`recordId` is the id of the line already stored in the thread, and
+`bindingFallback` its record: `from` (who would have answered), `to` (who
+answers now), and `combo` with the members passed over and why. What streamed
+before it stays: a finished step is in the thread, and a cut reply is stored
+as interrupted. More than one can arrive in a turn. The `switched` part of a
+live snapshot has the same two fields. A client draws the line once, whether
+it read it from the frame, the snapshot, or history.
+
+```json
+{
+  "type": "turn.switched",
+  "conversationId": "c_k4j9xm2p8q1vz7w0t6nb5r3yhd",
+  "turnId": "t_3kd9xm2p8q1vz7w0t6nb5r4yhf",
+  "seq": 2,
+  "payload": {
+    "recordId": "m_…",
+    "bindingFallback": {
+      "from": { "providerId": "openrouter", "modelId": "z-ai/glm-5" },
+      "to": { "agentId": "claude" },
+      "combo": {
+        "id": "combo_…", "name": "Always answers",
+        "passed": [{ "providerId": "openrouter", "modelId": "z-ai/glm-5", "reason": "quota" }]
+      }
+    }
+  }
 }
 ```
 

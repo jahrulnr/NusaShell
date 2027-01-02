@@ -66,7 +66,7 @@ Open the thread settings in the composer, then **Workspace**, and pick under **R
 
 A project can have threads on this computer and in containers at the same time. A thread in a container gets the project's instructions and board and can message the project's other threads, but it does not see the project's folders, and no container sees another's files. To work together on files, put two threads in the same container.
 
-If containers are greyed out, the thread runs an agent or a fusion that uses one. Pick a provider model first.
+If containers are greyed out, the thread runs an agent or a fusion that uses one. Pick a provider model first, or a [model combo](combos.md) that has one.
 
 To see a web page the assistant serves, open **Ports** on the container in Settings and select **Open**. The port is reachable at `127.0.0.1` on this computer and nowhere else.
 

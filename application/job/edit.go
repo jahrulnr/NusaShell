@@ -46,6 +46,9 @@ type Edit struct {
 	exec   turnExecutor
 	steers SteeringInput
 	fact   *turnFact
+	// room is the room whose history holds the rewrite; nil until it is
+	// stored.
+	room *aggregate.Conversation
 }
 
 // mailbox is the turn's input mailbox — the caller-supplied
@@ -139,6 +142,7 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		// The session the agent holds for the room goes with the rewrite;
 		// remember it to remove once the agent has a new one.
 		prevAgent, prevSession := conv.AgentID(), conv.AgentSession()
+		prevHeld := heldSessions(conv)
 		sealed := false
 		if err := j.resolveRewrite(ctx, d, conv); err != nil {
 			return err
@@ -166,6 +170,25 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		}
 		if err := d.bindSide(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
 			return err
+		}
+		if err := d.pickCombo(conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+			return err
+		}
+		ct, err := d.startCombo(ctx, conv, d.ComboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID()), j.Input.Attachments, func(next turnExecutor) { j.exec = next })
+		if err != nil {
+			return err
+		}
+		if ct != nil {
+			ctx = ct.bound(ctx)
+			j.fact.combo(ct)
+			if _, _, err := ct.open(ctx, conv, driver); err != nil {
+				return err
+			}
+			defer func() {
+				if j.room != nil {
+					d.retireSessions(j.room, prevHeld)
+				}
+			}()
 		}
 		j.fact.bound(conv, j.ProviderID, j.ModelID)
 		// Refused before the rewrite below is stored, the same rule Send applies.

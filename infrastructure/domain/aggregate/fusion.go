@@ -141,7 +141,7 @@ func (f *Fusion) SetWaitSettings(targetMinutes int, unlimitedWithProgress bool) 
 // CheckEnvironment refuses to run the pair away from this machine when
 // either side is an agent.
 func (f Fusion) CheckEnvironment(env enum.Environment) error {
-	if env == enum.EnvironmentLocal {
+	if env.RunsAgents() {
 		return nil
 	}
 	if f.lead.Binding().Kind() == enum.RuntimeAgent || f.sidekick.Binding().Kind() == enum.RuntimeAgent {

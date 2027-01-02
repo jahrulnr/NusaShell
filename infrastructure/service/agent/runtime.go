@@ -2000,6 +2000,10 @@ func (r *Runtime) promptBlocks(ctx context.Context, in dservice.AgentPrompt, s *
 		if recap := r.recap(in, history); recap != "" {
 			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: recap})
 		}
+	} else if in.ReadThrough != "" && !command {
+		if missed := r.missed(in, history); missed != "" {
+			blocks = append(blocks, acp.ContentBlock{Type: "text", Text: missed})
+		}
 	}
 	// The browser-work guidance is standing context the attachment owes
 	// once: a normal prompt carries it until the agent answers one, and a

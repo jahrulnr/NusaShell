@@ -406,8 +406,14 @@ func importMessage(dto messageDTO) (entity.Message, error) {
 
 // importBindingFallback applies the storage loader's rule: only the two
 // missing-binding reasons and the two routing roles are meaningful
-// records; anything else is not a fallback notice.
+// records, or a combo's switch; anything else is not a fallback notice.
 func importBindingFallback(n valueobject.BindingFallbackNotice) (valueobject.BindingFallbackNotice, error) {
+	if n.Combo != nil {
+		if err := n.Combo.Validate(); err != nil {
+			return valueobject.BindingFallbackNotice{}, fmt.Errorf("bindingFallback: %w", err)
+		}
+		return valueobject.BindingFallbackNotice{From: n.From, To: n.To, Combo: n.Combo}, nil
+	}
 	reason, ok := enum.ParseBindingStatus(n.Reason.String())
 	if !ok || (reason != enum.BindingMissingProvider && reason != enum.BindingMissingModel) {
 		return valueobject.BindingFallbackNotice{}, errors.New("bindingFallback: unknown reason")

@@ -33,6 +33,9 @@ type Conversation struct {
 	upstream   string      // aggregator backend the owner pinned for the room; "" = the provider decides
 	personaID  string      // the persona the owner picked for the room; "" = DefaultPersonaID
 	fusionID   string      // the fusion the room leads; "" = the room runs alone
+	// comboID is the model combo the room's turns run on; "" = the bound
+	// runtime itself. The binding beside it is the member that served last.
+	comboID string
 	// marks is what the room is for — resident, watch, a fusion side,
 	// sandboxed — as one value whose Role is the only derivation.
 	// A room holds at most one role; claimMarks is the shared check.
@@ -54,11 +57,16 @@ type Conversation struct {
 	// in storage for preexisting or imported unbound records; such a room
 	// is not eligible for execution until a target is bound.
 	environmentTargetID string
-	agentID             string                                  // bound external agent; empty = the model runtime
-	studio              enum.ModelType                          // media kind a studio room generates; empty = a chat room
-	studioOptions       valueobject.MediaOptions                // the studio room's generation options
-	studioParams        valueobject.StudioParams                // call-owned generation fields for a studio room
-	agentSession        string                                  // the agent's own session handle, opaque to the domain
+	agentID             string                   // bound external agent; empty = the model runtime
+	studio              enum.ModelType           // media kind a studio room generates; empty = a chat room
+	studioOptions       valueobject.MediaOptions // the studio room's generation options
+	studioParams        valueobject.StudioParams // call-owned generation fields for a studio room
+	agentSession        string                   // the agent's own session handle, opaque to the domain
+	// agentReadThrough is the last message the bound agent's session has
+	// seen, "" when it has seen them all. parkedSessions are the sessions of
+	// a combo's other agents, by agent id. Both are used on a combo only.
+	agentReadThrough    string
+	parkedSessions      map[string]valueobject.AgentSession
 	agentOptionsByModel map[string]valueobject.ConfigSelections // session-option picks keyed by ParseAgentModelID base
 	agentContext        valueobject.AgentContext                // what the agent last reported about its session's context; belongs to agentSession
 	agentTitle          string                                  // the title an agent last gave the room; a title that differs is the owner's
@@ -305,6 +313,7 @@ func forkTitle(source string) string {
 // copyBinding copies one binding onto a fresh room. The kind decides which
 // constructor runs. Callers do not.
 func (c *Conversation) copyBinding(src Conversation) error {
+	c.comboID = src.comboID
 	switch src.Runtime() {
 	case enum.RuntimeHarness:
 		c.SetProviderID(src.providerID)
@@ -506,18 +515,23 @@ func (c *Conversation) ClearHistory() {
 	c.messages = nil
 	c.toolFamilies = nil
 	c.head, c.announced = "", nil
-	c.forgetSession()
+	c.ForgetAgentSession()
 }
 
 // ForgetAgentSession drops the agent's session handle after this record
 // stopped matching what the agent remembers (a history rewrite); the next
 // agent turn opens a fresh session with a recap.
-func (c *Conversation) ForgetAgentSession() { c.forgetSession() }
+// A combo's other agents remember the same dropped messages, so their
+// sessions go too.
+func (c *Conversation) ForgetAgentSession() {
+	c.forgetSession()
+	c.parkedSessions = nil
+}
 
 // forgetSession drops the agent's session handle and with it the context
 // report, which described that session and means nothing for the next one.
 func (c *Conversation) forgetSession() {
-	c.agentSession = ""
+	c.agentSession, c.agentReadThrough = "", ""
 	c.agentContext = valueobject.AgentContext{}
 }
 
@@ -1009,6 +1023,80 @@ func (c *Conversation) SetFusion(id string) error {
 	return nil
 }
 
+// SetCombo puts the room's turns on a model combo; "" takes the room off it
+// and leaves the binding as it is, so the room goes on with the member that
+// served last. The agent sessions of the combo's other members go with it.
+// A combo owns its members' settings, so the room's own picks go too.
+func (c *Conversation) SetCombo(id string) error {
+	id = strings.TrimSpace(id)
+	if id == c.comboID {
+		return nil
+	}
+	if id != "" {
+		if c.studio != "" {
+			return ErrStudioRoom
+		}
+		if err := valueobject.ValidID(id); err != nil {
+			return err
+		}
+		c.effort, c.upstream = "", ""
+	}
+	c.comboID = id
+	c.parkedSessions = nil
+	return nil
+}
+
+// ComboID is the model combo the room's turns run on; "" = none.
+func (c Conversation) ComboID() string { return c.comboID }
+
+// parkSession keeps the bound agent's session while another member of the
+// room's combo serves. Off a combo the session is not coming back: the room
+// was moved to another runtime on purpose.
+func (c *Conversation) parkSession() {
+	if c.comboID == "" || c.agentSession == "" {
+		return
+	}
+	read := c.agentReadThrough
+	if last := c.Last(); read == "" && last != nil {
+		read = last.ID()
+	}
+	if c.parkedSessions == nil {
+		c.parkedSessions = map[string]valueobject.AgentSession{}
+	}
+	c.parkedSessions[c.agentID] = valueobject.AgentSession{ID: c.agentSession, ReadThrough: read}
+}
+
+// KeepParkedSessions drops the parked sessions of agents that cannot serve the
+// room's combo again: one it ran before it was put on the combo, or a member
+// taken off it since.
+func (c *Conversation) KeepParkedSessions(member func(agentID string) bool) {
+	maps.DeleteFunc(c.parkedSessions, func(agentID string, _ valueobject.AgentSession) bool { return !member(agentID) })
+}
+
+// AgentReadThrough is the last message the bound agent's session has seen;
+// "" when the session has seen them all, or there is none.
+func (c Conversation) AgentReadThrough() string { return c.agentReadThrough }
+
+// SetAgentReadThrough records how far the bound agent's session has read.
+func (c *Conversation) SetAgentReadThrough(messageID string) { c.agentReadThrough = messageID }
+
+// ParkedSessions are the sessions of the combo's agents that are not serving
+// at the moment, by agent id.
+func (c Conversation) ParkedSessions() map[string]valueobject.AgentSession {
+	return maps.Clone(c.parkedSessions)
+}
+
+// RestoreParkedSessions hydrates the stored sessions.
+func (c *Conversation) RestoreParkedSessions(m map[string]valueobject.AgentSession) {
+	c.parkedSessions = maps.Clone(m)
+}
+
+// HoldsAgentSession reports whether the room still uses an agent's session,
+// now or for a later turn of its combo.
+func (c Conversation) HoldsAgentSession(agentID, session string) bool {
+	return (agentID == c.agentID && session == c.agentSession) || c.parkedSessions[agentID].ID == session
+}
+
 // FusionID is the fusion the room leads; "" = none.
 func (c Conversation) FusionID() string { return c.fusionID }
 
@@ -1305,14 +1393,19 @@ func (c *Conversation) BindAgent(agentID string) error {
 	if err := valueobject.ValidID(agentID); err != nil {
 		return fmt.Errorf("agent id: %w", err)
 	}
-	if c.environment != enum.EnvironmentLocal {
+	if !c.environment.RunsAgents() {
 		return ErrAgentNeedsLocal
 	}
 	if agentID == c.agentID {
 		return nil
 	}
+	c.parkSession()
 	c.agentID = agentID
 	c.forgetSession()
+	if parked, ok := c.parkedSessions[agentID]; ok {
+		c.agentSession, c.agentReadThrough = parked.ID, parked.ReadThrough
+		delete(c.parkedSessions, agentID)
+	}
 	c.agentOptionsByModel = nil
 	// The provider binding goes with what only a provider call can honour:
 	// its model, and the two picks that ride it — effort and upstream. An
@@ -1325,11 +1418,14 @@ func (c *Conversation) BindAgent(agentID string) error {
 
 // UnbindAgent returns the room to the model runtime. The agent's session
 // handle is dropped: turns that run elsewhere are turns that agent never
-// saw, so resuming its old session later would hide them from it.
+// saw, so resuming its old session later would hide them from it. On a combo
+// it is parked with the last message the agent saw, and the agent is told
+// what it missed when it serves again.
 func (c *Conversation) UnbindAgent() {
 	if !c.Runtime().QueriesAgentSessionOptions() {
 		return
 	}
+	c.parkSession()
 	c.agentID = ""
 	c.forgetSession()
 	c.agentOptionsByModel = nil
@@ -1533,7 +1629,7 @@ func (c *Conversation) SetMemoryOff(off bool) { c.memoryOff = off }
 // different handle is a different session, so the context report goes.
 func (c *Conversation) SetAgentSession(session string) {
 	if session != c.agentSession {
-		c.agentContext = valueobject.AgentContext{}
+		c.agentContext, c.agentReadThrough = valueobject.AgentContext{}, ""
 	}
 	c.agentSession = session
 }
@@ -1674,7 +1770,7 @@ func (c Conversation) Runtime() enum.Runtime {
 // provider-bound one report the same runtime kind. A room that leads a
 // fusion is already bound: the fusion names its lead.
 func (c Conversation) Unbound() bool {
-	return c.agentID == "" && c.providerID == "" && c.modelID == "" && c.studio == "" && c.fusionID == ""
+	return c.agentID == "" && c.providerID == "" && c.modelID == "" && c.studio == "" && c.fusionID == "" && c.comboID == ""
 }
 
 // ErrStudioRoom refuses chat-room bindings and personas on a studio room:

@@ -456,7 +456,7 @@ func openFusions(stderr io.Writer) (*appfusion.App, func(), int) {
 		printErr(stderr, err)
 		return nil, nil, 1
 	}
-	return appfusion.New(repofusion.New(db), nil), func() {
+	return appfusion.New(repofusion.New(db), nil, nil), func() {
 		_ = db.Close()
 		_ = lease.Close()
 	}, 0

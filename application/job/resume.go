@@ -175,6 +175,15 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err := d.bindSide(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
 			return err
 		}
+		if err := d.pickCombo(conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
+			return err
+		}
+		ct, err := d.startCombo(ctx, conv, d.ComboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID()), nil, func(next turnExecutor) { j.exec = next })
+		if err != nil {
+			return err
+		}
+		ctx = ct.bound(ctx)
+		j.fact.combo(ct)
 		j.fact.bound(conv, j.ProviderID, j.ModelID)
 		driver, err := d.environment(ctx, conv)
 		if err != nil {
@@ -269,6 +278,12 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 				onEvent = d.reportChannelProgress(ctx, convID, j.fact.fact.Channel, holdQuietReply(onEvent))
 			}
 		}
+		if ct != nil {
+			if _, _, err := ct.open(ctx, conv, driver); err != nil {
+				return err
+			}
+			j.fact.bound(conv, "", "")
+		}
 		ex, err := executorFor(conv.Runtime())
 		if err != nil {
 			return err
@@ -285,7 +300,10 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		// capture picks this turn's answer the way Send's does.
 		if f := j.fact.fact.Channel; f != nil {
 			return d.captureChannelReply(ctx, convID, conv, f, func(line entity.Message) error {
-				return ex.replace(ctx, d, convID, conv, driver, line, &j.Opts, onEvent, j.Opts.Origin, j.ModelID)
+				// The member that answered is asked again, whichever it was.
+				err := j.exec.replace(ctx, d, convID, conv, driver, line, &j.Opts, onEvent, j.Opts.Origin, j.ModelID)
+				_, _, err = ct.carryOn(ctx, comboRun{conv: conv, driver: driver, user: line, onEvent: onEvent, origin: j.Opts.Origin, fact: j.fact}, j.exec, resolvedRoute{}, err)
+				return err
 			})
 		}
 		return nil

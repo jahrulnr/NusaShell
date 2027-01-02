@@ -28,6 +28,7 @@ Selectors:
   agent:<id>/<model>   …and the model the agent reports
   <provider>/<model>   run on this provider's model — the split is at the
                        first "/", so ids like openrouter/auto work
+  combo/<id>           run on a model combo ("nusashell combo list")
 `
 
 // Model is the `nusashell model` handler.
@@ -114,6 +115,7 @@ func Model(args []string, stdout, stderr io.Writer) int {
 		AgentID    string `json:"agentId"`
 		ProviderID string `json:"providerId"`
 		ModelID    string `json:"modelId"`
+		ComboID    string `json:"comboId"`
 	}
 	if err := json.Unmarshal(out, &conv); err != nil {
 		printErr(stderr, err)
@@ -124,6 +126,13 @@ func Model(args []string, stdout, stderr io.Writer) int {
 			return "-"
 		}
 		return s
+	}
+	if conv.ComboID != "" {
+		// The runtime below is the member that answered last.
+		fmt.Fprintf(stdout, "combo:    %s\n", conv.ComboID)
+		if conv.Runtime != "agent" && conv.ProviderID == "" {
+			return 0
+		}
 	}
 	if conv.Runtime == "agent" {
 		fmt.Fprintf(stdout, "agent:    %s\nmodel:    %s\n", conv.AgentID, dash(conv.ModelID))

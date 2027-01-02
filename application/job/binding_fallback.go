@@ -68,7 +68,8 @@ func (d Deps) resolveHarnessWithFallback(ctx context.Context, convID string, con
 	if err == nil {
 		return prov, model, svc, nil, nil
 	}
-	if opts == nil {
+	if opts == nil || comboTurnFrom(ctx) != nil {
+		// A combo brings its own stand-ins.
 		return nil, model, nil, nil, err
 	}
 	// WebUI sends the picker values on every turn, so the room's stored ids
@@ -90,7 +91,7 @@ func (d Deps) resolveHarnessWithFallback(ctx context.Context, convID string, con
 	if !interactive || !role.Assigned() || role.Agent != "" || role.Fusion != "" || role.Provider == "" || role.Model == "" {
 		return nil, model, nil, nil, err
 	}
-	fp, fm, fsvc, ferr := d.resolveProvider(ctx, convID, conv, driver, role.Provider, role.Model)
+	fp, fm, fsvc, ferr := d.resolveRole(ctx, convID, conv, driver, role)
 	if ferr != nil {
 		return nil, model, nil, nil, err
 	}
@@ -103,19 +104,52 @@ func (d Deps) resolveHarnessWithFallback(ctx context.Context, convID string, con
 	return fp, fm, fsvc, record, nil
 }
 
+// resolveRole resolves the provider model a role stands in with. A role on a
+// model combo stands in with the first of its models that can be called.
+func (d Deps) resolveRole(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, role config.ModelRole) (*aggregate.Provider, entity.Model, dservice.TextModelService, error) {
+	combo := valueobject.ComboOf(role.Provider, role.Model)
+	if combo == "" {
+		return d.resolveProvider(ctx, convID, conv, driver, role.Provider, role.Model)
+	}
+	if d.Combos == nil {
+		return nil, entity.Model{}, nil, apperror.New(503, "model combos unavailable", nil)
+	}
+	place := d.ComboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID())
+	place.Agents = false
+	_, members, err := d.Combos.Usable(ctx, combo, place)
+	if err != nil {
+		return nil, entity.Model{}, nil, err
+	}
+	for _, m := range members {
+		prov, model, svc, rerr := d.resolveProvider(ctx, convID, conv, driver, m.Binding().ProviderID(), m.Binding().ModelID())
+		if rerr == nil {
+			return prov, model, svc, nil
+		}
+		err = rerr
+	}
+	return nil, entity.Model{}, nil, err
+}
+
 // appendBindingFallbackNotice persists the one system line a fallback turn
 // carries, before the assistant answer. The room binding is not touched.
 func (d Deps) appendBindingFallbackNotice(ctx context.Context, convID string, conv *aggregate.Conversation, notice valueobject.BindingFallbackNotice) error {
 	missing := notice.From.ProviderID + "/" + notice.From.ModelID
 	running := notice.To.ProviderID + "/" + notice.To.ModelID
 	content := fmt.Sprintf("This turn ran on %s from your %s setting. %s is no longer available; this room still points at it.", running, notice.Role, missing)
+	_, err := d.appendFallbackLine(ctx, convID, conv, content, notice)
+	return err
+}
+
+// appendFallbackLine stores the system line of a turn that does not run on
+// the runtime it would have, with the record behind it.
+func (d Deps) appendFallbackLine(ctx context.Context, convID string, conv *aggregate.Conversation, content string, notice valueobject.BindingFallbackNotice) (entity.Message, error) {
 	msg, err := entity.NewMessage(enum.RoleUser, content)
 	if err != nil {
-		return err
+		return entity.Message{}, err
 	}
 	msg.SetUserType(enum.LLMUserTypeSystem)
 	msg.SetBindingFallback(notice)
 	conv.Append(msg)
 	_, err = d.Convs.AppendMessage(ctx, convID, msg)
-	return err
+	return msg, err
 }

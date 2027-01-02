@@ -44,7 +44,10 @@ type conversationDTO struct {
 	// FusionID is the fusion the room leads; SidekickOf and CriticOf are
 	// the lead room a side room works for, one per role. Absent = an
 	// ordinary room.
-	FusionID   string `json:"fusionId,omitempty"`
+	FusionID string `json:"fusionId,omitempty"`
+	// ComboID is the model combo the room's turns run on. The provider,
+	// model, or agent beside it is then the member that served last.
+	ComboID    string `json:"comboId,omitempty"`
 	SidekickOf string `json:"sidekickOf,omitempty"`
 	CriticOf   string `json:"criticOf,omitempty"`
 	// WatchOf is the NusaBoss room a heartbeat watch room belongs to.
@@ -367,6 +370,7 @@ func toConversation(i drepo.ConversationInfo) conversationDTO {
 		Upstream:            i.Upstream,
 		PersonaID:           personaOf(i.PersonaID),
 		FusionID:            i.FusionID,
+		ComboID:             i.ComboID,
 		SidekickOf:          i.Marks.SidekickOf,
 		CriticOf:            i.Marks.CriticOf,
 		WatchOf:             i.Marks.WatchOf,

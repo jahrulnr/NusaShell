@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 
 	"github.com/jahrulnr/nusashell/infrastructure/worker"
@@ -32,6 +33,7 @@ func (j *Delete) Execute(context.Context) (err error) {
 	defer j.finish(&err)
 	// What the agent holds for the room is read before the room is gone.
 	var agentID, agentSession, generation string
+	var parked map[string]valueobject.AgentSession
 	if info, ierr := j.Deps.Convs.Info(context.Background(), j.ConvID()); ierr == nil {
 		switch info.Role() {
 		case enum.RoomWatch:
@@ -43,7 +45,7 @@ func (j *Delete) Execute(context.Context) (err error) {
 			// only resets.
 			return apperror.NewCoded(409, "resident_permanent", "NusaBoss is permanent — clear or compact it instead of deleting", nil)
 		}
-		agentID, agentSession = info.AgentID, info.AgentSession
+		agentID, agentSession, parked = info.AgentID, info.AgentSession, info.ParkedSessions
 	}
 	// ADR-0006: the room's incarnation is captured before it is removed —
 	// the durable input queue dies with it, and only this generation's
@@ -72,6 +74,7 @@ func (j *Delete) Execute(context.Context) (err error) {
 	// sessions, the agent session, and the OnDeleted callback. A failed
 	// delete above leaves the room live on disk and reaches none of it.
 	j.Deps.CleanupRemovedRoom(context.Background(), j.ConvID(), generation, agentID, agentSession, false)
+	j.Deps.discardParkedSessions(j.ConvID(), parked)
 	return worker.ErrTerminate
 }
 
@@ -121,6 +124,23 @@ func (d Deps) discardAgentSession(convID, agentID, sessionID string) {
 		defer cancel()
 		d.cleanupAgentSession(ctx, convID, agentID, sessionID)
 	}()
+}
+
+// discardParkedSessions removes the sessions that the other agents of the
+// room's combo kept for it.
+func (d Deps) discardParkedSessions(convID string, parked map[string]valueobject.AgentSession) {
+	if d.AgentRuntime == nil || d.Agents == nil {
+		return
+	}
+	for agentID, s := range parked {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if agent, err := d.Agents.Load(ctx, agentID); err == nil {
+				d.AgentRuntime.Discard(ctx, agent, convID, s.ID)
+			}
+		}()
+	}
 }
 
 // discardAgentSessionWait is discardAgentSession's synchronous twin: the

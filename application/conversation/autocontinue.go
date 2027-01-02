@@ -130,7 +130,8 @@ func (app *ConversationApp) continueIfEligible(convID string, idle *worker.Worke
 		app.dropContinuePending(convID)
 		return
 	}
-	if _, err := deps.Providers.Load(ctx, conv.ProviderID()); err != nil {
+	// A combo's turn picks its own model when it starts.
+	if _, err := deps.Providers.Load(ctx, conv.ProviderID()); err != nil && conv.ComboID() == "" {
 		app.logContinue(convID, "provider_gone")
 		app.dropContinuePending(convID)
 		return

@@ -580,6 +580,13 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 	}()
 	promptInputs := []entity.Message{input}
+	// The transcript an agent is told about ends before the prompt. A combo's
+	// agent that takes over in the middle of a turn starts from the switch
+	// line instead: the work above it is part of what it has to know.
+	transcriptEnd := input.ID()
+	if line, ok := comboTurnFrom(ctx).handover(convID); ok {
+		promptInputs, transcriptEnd = []entity.Message{line, input}, line.ID()
+	}
 	// A confined turn's replay hides every reminder: it renders and
 	// acknowledges no background completions, and no input it carries —
 	// however owner-looking — releases the hold for them.
@@ -658,6 +665,12 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		cut = &i
 	}
 	for {
+		if comboTurnFrom(ctx).standby() && agentPaused(agent.ID(), conv.ModelID(), conv.Upstream()) && !release {
+			// The limit this agent waits out is known, and another member
+			// can answer now.
+			settle = false
+			return apperror.NewAgentFailure(apperror.AgentClassRateLimited, 429, "", "the agent is waiting out a rate limit", nil, 0)
+		}
 		if perr := waitAgentPause(ctx, agent.ID(), conv.ModelID(), conv.Upstream(), release); perr != nil {
 			ClearAgentHold(convID)
 			return perr
@@ -848,7 +861,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		mu.Unlock()
 		var writeHistory func(context.Context) (dservice.ThreadHistory, error)
 		if !follow && !scoped && d.ToolOutputs != nil {
-			inputID := input.ID()
+			inputID := transcriptEnd
 			writeHistory = func(hctx context.Context) (dservice.ThreadHistory, error) {
 				return d.writeThreadHistory(hctx, conv, inputID)
 			}
@@ -867,7 +880,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, History: writeHistory, Workspace: dir, Inputs: promptInputs, Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, LearnedSkills: learned, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, History: writeHistory, Workspace: dir, Inputs: promptInputs, ReadThrough: conv.AgentReadThrough(), Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, LearnedSkills: learned, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own
@@ -947,6 +960,10 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			return nil
 		}
 		applied, invalidated := applyTurnReturn(conv, pending, err)
+		if err == nil || assistantSince(conv, before) {
+			// The agent got the prompt, and what it had missed with it.
+			conv.SetAgentReadThrough("")
+		}
 		// What this attempt measured, for the ledger row, the reply's stats,
 		// and the fact's served model: the usage its finished reports
 		// carried (the same reports applyTurnReturn just replayed onto the
@@ -1071,7 +1088,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			} else {
 				conv.SetModelID("")
 			}
-			if !assistantSince(conv, before) {
+			if !assistantSince(conv, before) && !d.comboMovesOn(ctx, err) {
 				text := apperror.As(err).Error()
 				if attempted != "" {
 					text = text + " (" + attempted + ")"
@@ -1095,7 +1112,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			// A recorded reply already holds what the owner watched —
 			// replaying the prompt would double it, so the failure
 			// surfaces with the partial instead of retrying.
-			if retry && !rs.started {
+			if retry && !rs.started && !d.comboMovesOn(ctx, err) {
 				rateAttempts++
 				hold, _ := HoldFrom(err)
 				hold.Retry = "auto"
@@ -1110,7 +1127,10 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		// The stored word is what a later list reads. A refusal must say
 		// failed, and a stop must say interrupted — neither is a completed turn.
 		terminal := turnTerminal(err, conv, before)
-		if terminal == "failed" {
+		if terminal == "failed" && d.comboMovesOn(ctx, err) {
+			// The turn is not over: the next member goes on with it.
+			conv.SetTerminal("running")
+		} else if terminal == "failed" {
 			failConversation(conv, err)
 		} else if terminal == "interrupted" {
 			cause := interruptCause(ctx, err)
@@ -1164,7 +1184,9 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			return perr
 		}
 		if err != nil {
-			rememberAgentHold(convID, err)
+			if !d.comboMovesOn(ctx, err) {
+				rememberAgentHold(convID, err)
+			}
 			return err
 		}
 		ClearAgentHold(convID)
@@ -1575,7 +1597,7 @@ func (d Deps) retireAgentSession(convID, agentID, sessionID string, conv *aggreg
 	if d.AgentRuntime == nil || d.Agents == nil || agentID == "" || sessionID == "" {
 		return
 	}
-	if agentID == conv.AgentID() && sessionID == conv.AgentSession() {
+	if conv.HoldsAgentSession(agentID, sessionID) {
 		return
 	}
 	go func() {

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -231,6 +232,9 @@ type Deps struct {
 	LearnedBlocks func(ctx context.Context) (about, style string, err error)
 	// Fusions resolves the fusion a room leads; nil runs every room alone.
 	Fusions drepo.Fusion
+	// Combos picks the member of a model combo that runs a turn; nil runs
+	// every room on its own binding.
+	Combos *appcombo.Catalog
 	// ModelInputs looks a model up in the public model database; nil knows
 	// nothing.
 	ModelInputs func(ctx context.Context, modelID string) (match string, inputs []enum.Modality)

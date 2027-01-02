@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // liveDocMaxBytes bounds the text a turn's snapshot document holds. A
@@ -52,6 +53,8 @@ type livePart struct {
 	// Keys is the acp.subagent family. A later tool_call replaces it
 	// on this same part. Ordinary tools omit it.
 	Keys map[string]string `json:"keys,omitempty"`
+	// BindingFallback is a switched part's record, as on turn.switched.
+	BindingFallback *valueobject.BindingFallbackNotice `json:"bindingFallback,omitempty"`
 }
 
 // steerInput is one steering submission this turn accepted: the id the client
@@ -274,6 +277,12 @@ func partBytes(p *livePart) int {
 		n += len(r.ID) + len(r.Mode) + len(r.Message) + len(r.Schema) + len(r.URL) + len(r.AnswerType)
 		for _, o := range r.Options {
 			n += len(o.ID) + len(o.Label) + len(o.Description)
+		}
+	}
+	if f := p.BindingFallback; f != nil && f.Combo != nil {
+		n += len(f.Combo.ID) + len(f.Combo.Name)
+		for _, m := range f.Combo.Passed {
+			n += len(m.AgentID) + len(m.ProviderID) + len(m.ModelID) + len(m.Reason)
 		}
 	}
 	for _, a := range p.Attachments {

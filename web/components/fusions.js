@@ -11,11 +11,12 @@ import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, EmptyState, Field, PageHeader, Select, Spinner, TextInput } from './ui.js';
 import { ModelPicker, sideLabel } from './pickers.js';
 import { DefaultOptions } from './agent-options.js';
+import { comboGone, comboOf } from '../lib/combos.js';
 import { NO_SIDE, sideBody, sideFromPick, sidePicked, fusionSides, parseWaitTarget, waitEffectiveSeconds, WAIT_TARGET_DEFAULT_MINUTES, WAIT_UNLIMITED_DEFAULT } from '../lib/fusions.js';
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
-const kindOf = (side) => (side?.agentId ? 'ACP' : side?.providerId ? 'API' : '');
+export const kindOf = (side) => (side?.agentId ? 'ACP' : comboOf(side) ? 'Combo' : side?.providerId ? 'API' : '');
 // CRITIC_ROOM_HINTS is the Room field's line for each choice, keyed by the
 // value the select sends.
 const CRITIC_ROOM_HINTS = {
@@ -23,7 +24,7 @@ const CRITIC_ROOM_HINTS = {
   reuse: 'The critic keeps its earlier reviews, so it can check whether a finding was handled. Its context grows with every review.',
 };
 // The efforts a provider model side offers: the model's own set, else the scale.
-const effortsOf = (s, side) => {
+export const effortsOf = (s, side) => {
   const m = side?.providerId && s.providers.items.find((p) => p.id === side.providerId)?.models.find((x) => x.id === side.modelId);
   return m?.supportedEfforts?.length ? m.supportedEfforts : EFFORTS;
 };
@@ -32,6 +33,7 @@ const effortsOf = (s, side) => {
 // hold — only once the lists have answered, never while they load.
 function sideMissing(s, side) {
   if (side?.agentId) return s.agents.status === 'ready' && !s.agents.items.some((a) => a.id === side.agentId);
+  if (comboOf(side)) return comboGone(s, comboOf(side));
   if (side?.providerId) {
     return s.providers.status === 'ready' && !s.providers.items.find((p) => p.id === side.providerId)?.models.some((m) => m.id === side.modelId);
   }
@@ -108,18 +110,21 @@ function BackLink() {
 const pickerValue = (side) => (side.agentId ? { runtime: 'agent', agentId: side.agentId, modelId: side.modelId }
   : side.providerId ? { runtime: 'harness', providerId: side.providerId, modelId: side.modelId } : { runtime: '' });
 // fromPicker is the picker's answer as a side.
-const fromPicker = (v) => (v.runtime === 'agent' ? { agentId: v.agentId, providerId: '', modelId: v.modelId || '' }
+export const fromPicker = (v) => (v.runtime === 'agent' ? { agentId: v.agentId, providerId: '', modelId: v.modelId || '' }
   : { agentId: '', providerId: v.providerId, modelId: v.modelId });
 
 // SideRuns is how a side runs, applied to every turn of the side: the reasoning
 // effort of a provider model, the session options of an agent.
-function SideRuns({ side, efforts, onChange }) {
+export function SideRuns({ side, efforts, onChange }) {
   if (side.agentId) {
     return html`<div class="flex flex-col gap-2 min-w-0">
       <${DefaultOptions} id=${side.agentId} value=${side.options || []} model=${false} modelId=${side.modelId} action="Choose options"
         onChange=${(v) => onChange({ options: v })} />
       <p class="text-xs text-faint">Applied on this side's next turn. Mode, effort, and the rest the agent offers.</p>
     </div>`;
+  }
+  if (comboOf(side)) {
+    return html`<p class="text-xs text-faint">Each model in the combo keeps its own settings. <a class="text-accent hover:underline" href=${'#/settings/combos/' + encodeURIComponent(comboOf(side))}>Edit the combo</a></p>`;
   }
   return html`<label class="flex flex-col gap-1 min-w-0 sm:w-56">
     <span class="text-xs text-muted">Reasoning effort</span>
@@ -151,7 +156,7 @@ function SideCard({ title, desc, side, efforts, onPick, onRuns, onClear, childre
     </div>
     <div class="flex flex-wrap items-center gap-2">
       <div ref=${pick} class="rounded-lg border border-line bg-raised min-w-0 max-w-full">
-        <${ModelPicker} simple optional=${!!onClear} placement="bottom-start" value=${pickerValue(side)} onPick=${(v) => onPick(sideFromPick(side, fromPicker(v)))} />
+        <${ModelPicker} simple allowCombo optional=${!!onClear} placement="bottom-start" value=${pickerValue(side)} onPick=${(v) => onPick(sideFromPick(side, fromPicker(v)))} />
       </div>
       ${!set && !onClear && html`<span class="text-xs text-warn">Required</span>`}
       ${set && onClear && html`<${Button} aria-label=${`Remove the ${title.toLowerCase()}`} onClick=${clear}>Remove</${Button}>`}
