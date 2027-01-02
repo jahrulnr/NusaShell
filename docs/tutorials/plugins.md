@@ -1,6 +1,6 @@
 # Install a plugin
 
-A plugin adds abilities to every thread: tools, skills, and slash commands. Connect your home, search flights, or add one of the hundreds of packages written for Claude Code, Codex, and Cursor.
+A plugin adds abilities to every thread: tools, skills, and slash commands. Connect your home, search flights, or add one of the hundreds of packages written for Claude Code, Codex, Cursor, and Hermes Agent.
 
 ## Install a recommended plugin
 
@@ -20,7 +20,11 @@ The recommended list comes with NusaShell and changes only when you update the a
 
 ## Find more plugins
 
-**More plugins** holds marketplaces, which are lists of plugins made by others. Anthropic's official marketplace is one click away: press **Browse** to download its list, then install from it the same way.
+**More plugins** holds marketplaces, which are lists of plugins made by others. Anthropic's official marketplace and Hermes Agent's catalog are one click away: press **Browse** to download the list, then install from it the same way.
+
+Hermes Agent's catalog has thousands of plugins. Search it, or pick a category or a review level. Most of them are made for Hermes only, so the list shows the ones that can run here and says how many it left out; tick the box to see those too, each with its reason. Open **Details** to read what the plugin's maker and the catalog warn about.
+
+A yellow line on a plugin you can install says what will not work. The usual one is a sign-in through the browser, which NusaShell cannot do for a plugin yet.
 
 To use another marketplace, open **Add another marketplace** and give its Git URL or a folder.
 
@@ -34,6 +38,10 @@ once Git is detected. You can still install from a local folder or use the
 recommended plugins that ship with NusaShell.
 On Arch, the guide gives `pacman -Syu git` if the package database cannot
 resolve Git. Running that command can update other installed packages.
+
+### When a plugin needs Node.js or uv
+
+Many plugins start with `npx` or `uvx`. When that is missing, the setup window says so before you turn the plugin on, and lists what an install would change. Press **Install Node.js** or **Install uv** to go on. Node.js comes through nvm, so you can switch versions later in a terminal, and a version you already use stays your default. On Windows the installer may ask for administrator permission.
 
 Plugins outside the recommended list are not checked by NusaShell. Read the programs and addresses in the setup window before you turn one on.
 
@@ -54,10 +62,10 @@ NusaShell runs the events `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `
 ## Update, turn off, or remove
 
 - **The switch** on a plugin turns it on or off. Threads lose its tools, skills, and commands when it is off.
-- **Update** fetches the newest version. When a recommended plugin has one, its row says **Update to …**. Nothing updates by itself.
+- **Update** fetches the newest version. When a recommended plugin, or one from a marketplace that pins versions, has one, its row says **Update to …**. Nothing updates by itself.
 - **Uninstall** removes the plugin. Tick **Also delete the data it saved** to remove that too.
 
-A plugin that is dropped from the recommended list keeps working for you, but no longer gets updates.
+A plugin that is dropped from its list keeps working for you, but no longer gets updates. If the list gave a reason, the plugin shows it.
 
 ## When something does not work
 
@@ -66,6 +74,8 @@ A plugin that is dropped from the recommended list keeps working for you, but no
 | **Did not answer** | Check the address in the plugin's settings and that the other side is running. Then press **Retry**. |
 | **Sign-in refused** | The key or token is wrong or has expired. Enter a new one in the settings. |
 | **Could not start** | Open **Details** for the reason. Often a program the plugin needs is missing. |
+| *… has no package NusaShell can run* | The plugin is made for the agent its marketplace belongs to. Nothing was installed. |
+| *This plugin needs Node.js* | Press **Install Node.js**, or install it yourself and open the setup window again. |
 | *… is a marketplace, not a plugin package* | Press **Add marketplace** and install the plugin from its list. |
 | Skills do not appear in the `/` menu | Check that the plugin is on. |
 | **Hooks off** or **Hooks changed** | Open the plugin, read its commands, and press **Allow hooks**. |
@@ -80,6 +90,8 @@ nusashell plugin install kiwi-flights@nusashell-recommended
 nusashell plugin enable kiwi-flights@nusashell-recommended
 nusashell plugin list
 nusashell plugin marketplace add https://github.com/anthropics/claude-plugins-official
+nusashell plugin marketplace add https://github.com/NousResearch/hermes-agent --path plugin-catalog
+nusashell plugin runtime node --install
 ```
 
 The [CLI guide](../cli-guide.md) has every command, where the files are kept, and how versions are chosen.
