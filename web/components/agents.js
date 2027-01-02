@@ -12,6 +12,7 @@ import { SignInPanel, METHOD_GONE } from './agentsignin.js';
 import { AgentInstallList, SignInWaiting } from './agentinstall.js';
 import { LOCAL_BROWSER_HINT } from '../lib/setup.js';
 import { DefaultOptions } from './agent-options.js';
+import { AgentSessionsSection } from './agentsessions.js';
 
 
 const POLICIES = [
@@ -44,6 +45,7 @@ export function Agents({ arg }) {
         <${Icon} name="chevronRight" class="text-faint" />
       </button>`)}
     </div>
+    <${AgentSessionsSection} agents=${a.items} />
     <${Detected} configured=${a.items} />
     <${InstallSection} />
     ${arg && a.status === 'ready' && !editing && html`<${ErrorBlock} class="mt-4" title="Agent not found" message=${`No agent named “${arg}”.`} />`}

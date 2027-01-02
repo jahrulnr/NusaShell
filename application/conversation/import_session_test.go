@@ -102,8 +102,8 @@ func TestImportAgentSessionMakesACopy(t *testing.T) {
 	rt.mu.Lock()
 	arrived := rt.sessions[len(rt.sessions)-1]
 	rt.mu.Unlock()
-	if arrived != "" || last.Workspace != folder || last.History == nil {
-		t.Fatalf("the first prompt came with session %q, folder %q, history %v", arrived, last.Workspace, last.History != nil)
+	if arrived != "" || last.Workspace != folder || len(last.Conversation.Messages()) < 4 {
+		t.Fatalf("the first prompt came with session %q, folder %q, %d messages", arrived, last.Workspace, len(last.Conversation.Messages()))
 	}
 	if err := app.Delete(ctx, res.ID); err != nil {
 		t.Fatal(err)

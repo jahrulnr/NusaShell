@@ -407,16 +407,18 @@ export function EventCard({ room, event, text, at, steer, compact }) {
     </details>`;
   }
   const urgent = event.severity === 'urgent';
+  // The sources with a name of their own; any other shows as it is.
+  const [named, icon] = { board: ['Board', 'board'], import: ['Import', 'download'] }[event.source] || [];
   return html`<div data-event-card=${urgent ? 'urgent' : 'routine'} role="note" aria-label=${(urgent ? 'Urgent system event: ' : 'System event: ') + (event.title || event.source)}
     class=${cx('w-full sm:max-w-[85%] self-start rounded-2xl border bg-raised overflow-hidden', urgent ? 'border-bad/40' : 'border-line')}>
     <div class=${cx('flex items-start gap-2.5 px-3 py-2', text && 'border-b', urgent ? 'bg-bad/[0.07] border-bad/25' : 'bg-hover/50 border-line')}>
       <span class=${cx('mt-0.5 flex items-center justify-center size-8 shrink-0 rounded-xl', urgent ? 'bg-bad/15 text-bad' : 'bg-hover text-muted')}>
-        <${Icon} name=${urgent ? 'alert' : event.source === 'board' ? 'board' : 'bell'} size=${16} />
+        <${Icon} name=${urgent ? 'alert' : icon || 'bell'} size=${16} />
       </span>
       <span class="min-w-0 flex-1 leading-tight">
         <span class="flex flex-wrap items-center gap-x-1.5 text-2xs font-semibold uppercase tracking-[0.08em]">
-          <span class=${urgent ? 'text-bad' : 'text-muted'}>${urgent ? 'Urgent event' : event.source === 'board' ? 'Board' : 'System event'}</span>
-          <span class="text-faint font-medium normal-case tracking-normal">${event.source === 'board' ? '' : `· ${event.source}`}${time && ` · ${time}`}</span>
+          <span class=${urgent ? 'text-bad' : 'text-muted'}>${urgent ? 'Urgent event' : named || 'System event'}</span>
+          <span class="text-faint font-medium normal-case tracking-normal">${named ? '' : `· ${event.source}`}${time && ` · ${time}`}</span>
           ${steer && html`<span class="text-faint font-medium normal-case tracking-normal" title="Delivered into the turn that was already running">· arrived mid-turn</span>`}
         </span>
         <span class="block text-sm font-medium text-fg mt-0.5 break-words">${event.title || event.source}</span>

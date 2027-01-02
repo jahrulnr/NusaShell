@@ -633,6 +633,10 @@ export const api = {
   logoutAgent: (aid) => request('POST', `/api/agents/${id(aid)}/logout`, { timeout: 60_000 }),
   restartAgent: (aid) => request('POST', `/api/agents/${id(aid)}/restart`),
   agentModels: (aid) => request('GET', `/api/agents/${id(aid)}/models`, { timeout: 2 * 60_000 }),
+  // Both start the agent in a process of their own; a session with a long
+  // history takes a while to read.
+  agentSessions: (aid, { signal } = {}) => request('GET', `/api/agents/${id(aid)}/sessions`, { timeout: 3 * 60_000, signal }),
+  importAgentSession: (aid, sessionId) => request('POST', `/api/agents/${id(aid)}/sessions/import`, { body: { sessionId }, timeout: 6 * 60_000 }),
   // The first update read starts the server's check; later reads poll it.
   agentUpdate: (aid) => request('GET', `/api/agents/${id(aid)}/update`),
   // Asking for the update is accepted (202) and runs on the server's clock.
