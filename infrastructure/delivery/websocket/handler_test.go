@@ -364,10 +364,11 @@ func TestTurnSendEndToEnd(t *testing.T) {
 	if err := json.NewDecoder(resp2.Body).Decode(&body2); err != nil {
 		t.Fatal(err)
 	}
-	// The rewrite dropped the reminder line with the rest of the tail, and
-	// the regenerated turn re-announces nothing — the origin baseline held.
-	if len(body2.Messages) != 2 || body2.Messages[0].Content != "second" ||
-		body2.Messages[1].Role != "assistant" {
+	// The rewrite dropped the origin note with the rest of the tail, so the
+	// regenerated turn says it again: the history alone tells the model.
+	if len(body2.Messages) != 3 || body2.Messages[0].Content != "second" ||
+		!strings.Contains(body2.Messages[1].Content, "turn origin:") ||
+		body2.Messages[2].Role != "assistant" {
 		t.Fatalf("post-edit history: %+v", body2.Messages)
 	}
 }

@@ -16,6 +16,7 @@ again, and a reply that could not be stored never passes for a whole one.
 `meta.json` is rewritten as before and is out of scope here. It does not grow
 with the thread, but it holds the tool list and the system head, about 67 KB in
 a room with the default tools, so it is the next thing worth looking at.
+[ADR-0032](0032-the-harness-owns-the-system-prompt.md) did.
 
 ## Context
 

@@ -329,6 +329,13 @@ is reused. Each iteration:
   another line announces the new notes or their removal in one reminder. To
   add a line, add its constant, its id rule, and its file; a rule every model
   should follow goes in `conversation.md`.
+- **Build the system prompt, store none of it.** The committed head — the base
+  prompt and its standing sections — is built on a room's first turn after a
+  start and kept in memory (`job.RoomHeads`), so it stays byte-identical while
+  the server runs and a new version's rules reach every room at once. What
+  changes meanwhile arrives as a reminder. A head built over older section
+  reminders adds one that says it replaces them
+  ([ADR-0032](adr/0032-the-harness-owns-the-system-prompt.md)).
 - **Carry the skills catalog in the head.** The committed system head's
   skills section renders the effective catalog as one compact line per
   skill — name, source, single-line description — the same text the

@@ -198,21 +198,17 @@ counters `Info` serves, so inspection never has to scan message files:
 | `projectId`, `pinned` | owning project (absent = none) and the pin flag |
 | `label` | the room's `@handle` for chat channels (`/room @label`); unique across rooms, absent = none |
 | `routing` | `replyToOrigin`, `mirrorFinal`, `notifyApprovals` for chat delivery; absent = defaults (true, false, true) |
-| `tools` | bound tool catalog: `name`, `description`, `parameters` (raw JSON schema), `enabled`, `permission` (`system`/`agent`/`general`) |
 | `usage` | accumulated `inputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens` |
 | `messageCount` | total logical messages — sealed plus live |
 | `activeCount` | messages in the live tail only — the range `Load` returns |
 | `sealedSegments` | how many `N.jsonl` files are committed; also the index the next `Compact` writes |
-| `head` | the room's committed system head — the joined standing-context sections (model notes, persona, project, skills, workspace) the model was given once; optional, absent = the next turn builds it |
-| `announced` | per-section record of the text the model was last told — head section names to their text, plus named context records (`origin`, `mcp_inventory`, `builtin_inventory`, tool-context `name`+`input` keys); a change against it is what a `<system-reminder>` line announces; optional, absent = everything announces fresh |
 | `createdAt`, `updatedAt` | timestamps; `updatedAt` is restamped on every meta write |
 
-Two things are deliberately absent. There is no `systemPrompt` field — the
-base prompt ships embedded in the binary, so it is applied in memory and never
-persisted (`load.go` ignores stamped copies in old metas for the same
-reason); `head` persists only the committed *sections*, which are derived
-state the room must remember across restarts so a change is announced once,
-not re-delivered. And there is no credential material: `providerId` is just the provider
+Two things are deliberately absent. There is no system prompt and no tool
+list: the harness builds both, keeps the prompt in memory while the server
+runs, and builds it again after a start
+([ADR-0032](adr/0032-the-harness-owns-the-system-prompt.md)). And there is no
+credential material: `providerId` is just the provider
 ID, resolved through the provider repository at use time.
 
 `environment` is required in the current format. A record without it fails
@@ -305,8 +301,7 @@ validated strictly. An unknown `role`, `userType`, `finishReason`, or tool
 data rather than silently coercing.
 
 Context delivery changed shape and the stored records migrated with it:
-`head`/`announced` are optional meta fields (absent reads as "rebuild"),
-and the `injection_to_reminder` file step rewrote every stored
+the `injection_to_reminder` file step rewrote every stored
 `injection` tool-call record into the user-role `harness` line that
 carries the same announcement today — same message id and position, one
 `<system-reminder>` envelope per message, `tool_output`/`message_part`
@@ -330,6 +325,8 @@ Version 7 `dispatch_provenance` finds user lines a released version stored with 
 Version 8 `worker_takeout` turns every released worker room into an ordinary thread: it removes `workerOf`, `workerGroup`, `workerEnvelope`, and `workerNotify` from the room's `meta.json`, sets `autoContinue` to `off` so an interrupted worker does not resume with full tools, and deletes the `.workers.json` index. Message files are not touched. The room's next turn tells the model that the `worker` record no longer holds.
 
 Version 14 `one_history` moves what released versions kept beside the history into it: an unfinished `stream.jsonl` becomes `reply_stream` or `tool_stream` lines at the end of `active.jsonl`, unless its message or output is there already, and `completions.json` becomes `completion` lines for what still waits and one `completion_read` line for the rest. Both files are removed after the rewrite. A `stream.jsonl` damaged before its last line stops the step, as it stopped the released version.
+
+Version 15 `system_head_takeout` removes `head`, `announced`, and `tools` from every `meta.json`: the system prompt and the tool list that released versions stored. The harness builds both when the room's next turn runs. Every other member keeps its bytes and its place, and a record that cannot be read is logged and left.
 
 Version 10 `skill_loop_takeout` retires what the removed skill review pass and skill builder left on disk: every room whose `meta.json` carries a `reviewOf` or a `build` object, the `skill-staging` folder, every hidden entry directly under `skills/` (the `.archive` the loop's reverts used, the reset quarantine, and anything else hidden), all moved into the step's backup directory by rename. Every other room and every learned skill stays untouched.
 
