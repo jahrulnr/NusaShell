@@ -48,6 +48,21 @@
   <div id="app" class="h-dvh">
     <div class="boot">NusaShell</div>
   </div>
-  <script type="module" src="/app.js"></script>
+  <script>
+    // A network that changes while the page loads, as when Docker starts a
+    // container, makes the browser drop a module, and nothing would start.
+    function bootFailed() {
+      const tries = Number(sessionStorage.getItem('bootTries')) || 0;
+      if (tries < 3) {
+        sessionStorage.setItem('bootTries', tries + 1);
+        setTimeout(() => location.reload(), 1000 * (tries + 1));
+        return;
+      }
+      sessionStorage.removeItem('bootTries');
+      const boot = document.querySelector('.boot');
+      if (boot) boot.textContent = 'NusaShell could not load. Reload the page to try again.';
+    }
+  </script>
+  <script type="module" src="/app.js" onerror="bootFailed()"></script>
 </body>
 </html>

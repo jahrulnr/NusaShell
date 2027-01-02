@@ -28,6 +28,24 @@ their click (§6). Settings has a choice of which Docker to use, because regular
 and rootless Docker can sit side by side on Linux. A container remembers the
 Docker it was made in and keeps using it.
 
+Dockers on other computers are saved as **hosts**, and a template names the one
+it is built on and its containers run on. The choice sits on the template,
+because an image belongs to one Docker and one kind of processor. A host is
+reached in one of two ways:
+
+- Through an SSH machine of NusaShell's. That reuses its sign-in, its checked
+  host key, and its one connection, and opens Docker's socket over it. The
+  `docker` command knows none of that, so a build reaches the host through a
+  port on loopback that only it can use: both ends need a certificate made for
+  that one command.
+- At an address. Certificates are named by their folder and never copied. An
+  address without them is used with a warning, not refused: what the owner's
+  network protects is theirs to judge.
+
+Swarm and Kubernetes are not hosts. A Swarm manager answers as an ordinary
+Docker. Kubernetes builds no images and starts no single containers, so it would
+be an engine of its own behind the same port (`DockerEngine`), not an address.
+
 Everything NusaShell makes carries the label `com.nusashell.managed`, a name
 starting with `nusashell-`, and an id from NusaShell's own database. Lists,
 stop, delete, and cleanup go by that id. The owner's own containers, images, and
@@ -161,7 +179,12 @@ container's own user, so a new file belongs to whoever the container runs as.
 | File ownership and line endings | New files belong to the container's user. Contents are never converted. |
 | The image is for another processor | The build or pull goes through with Docker's warning; a start that fails with `exec format error` is explained. |
 | Windows containers mode | Not supported. The page says how to switch. |
-| Docker on another computer (`ssh://`, `tcp://`) | Works. The page names the computer. Opened ports still land on this one. |
+| Docker on another computer | Works, and the page, the thread's menu, and its header name the host. Opened ports still land on this computer. |
+| A host is off or slow | It is asked once and then left alone for five seconds. Lists wait two seconds for it, show its containers as they were last seen, and are corrected when it answers. Other hosts are not held up. |
+| A host is removed while containers are on it | The dialog counts them. They leave the list and stay on that computer; their threads ask for another place; templates come back to this computer. |
+| A host's address is changed | What was made there is looked for at the new address. |
+| A host that is this computer after all | Recognized by its address, so the login rule of §3 holds. Elsewhere `host.docker.internal` is that other computer, and the rule does not apply. |
+| Registry sign-ins with a host | They are kept on this computer, and the `docker` command passes them on with a pull or build. |
 | No internet, slow or cancelled pull | The job shows its log and can be stopped. Docker keeps finished layers, so trying again goes on from there. |
 | Registry says "unauthorized" | The error offers Sign in for that registry. |
 | Registry with its own certificate | The error says where Docker looks for the certificate. NusaShell does not turn checks off. |

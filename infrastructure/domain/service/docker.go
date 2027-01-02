@@ -32,11 +32,17 @@ const (
 
 // DockerEndpoint is one Docker this computer can talk to.
 type DockerEndpoint struct {
-	// ID is what the setting and a container keep: "unix:///…" or
-	// "context/<name>".
+	// ID is what the setting and a container keep: "unix:///…",
+	// "context/<name>", or "host/<id>" for a saved host.
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Host string `json:"host"`
+	// Certs is the folder with the certificates of a tcp address.
+	Certs string `json:"-"`
+	// MachineID is the SSH machine the connection goes through, and Socket
+	// the path of Docker's socket there, "" for the one that is found.
+	MachineID string `json:"-"`
+	Socket    string `json:"-"`
 }
 
 // DockerLimits says which limits this Docker enforces.

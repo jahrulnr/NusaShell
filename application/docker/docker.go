@@ -73,8 +73,8 @@ func (a *App) UseEvents(changed func(containerID string), notify func(Job)) {
 // with an installation a restart interrupted, and starts watching for
 // containers nobody uses.
 func (a *App) Boot() {
+	a.wg.Go(a.stopLeftovers)
 	a.wg.Go(func() {
-		a.stopLeftovers()
 		a.resumeInstall()
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()

@@ -9,11 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 
 	appdocker "github.com/jahrulnr/nusashell/application/docker"
@@ -27,6 +29,9 @@ type uiPage struct {
 	t        *testing.T
 	ctx      context.Context
 	pictures string
+
+	mu     sync.Mutex
+	failed []string // what the page could not fetch
 }
 
 func newUIPage(t *testing.T, browser, url string) *uiPage {
@@ -39,6 +44,13 @@ func newUIPage(t *testing.T, browser, url string) *uiPage {
 	ctx, closePage := chromedp.NewContext(alloc)
 	t.Cleanup(closePage)
 	p.ctx = ctx
+	_ = chromedp.Listen(ctx, func(ev any) {
+		if e, ok := ev.(*network.EventLoadingFailed); ok {
+			p.mu.Lock()
+			p.failed = append(p.failed, e.ErrorText)
+			p.mu.Unlock()
+		}
+	})
 	p.size(1280, 860, 1)
 	p.theme("dark")
 	p.do(chromedp.Navigate(url))
@@ -108,9 +120,21 @@ func (p *uiPage) see(words string) {
 	for !strings.Contains(p.text(), words) {
 		if time.Now().After(deadline) {
 			p.picture("failed")
-			p.t.Fatalf("%q never showed; the page says:\n%s", words, p.text())
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.t.Fatalf("%q never showed; failed requests: %v; the page says:\n%s", words, p.failed, p.text())
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// seeOnly waits until words are all the page says.
+func (p *uiPage) seeOnly(words string) {
+	p.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); strings.TrimSpace(p.text()) != words; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			p.t.Fatalf("the page says more than %q:\n%s", words, p.text())
+		}
 	}
 }
 
@@ -178,6 +202,21 @@ func uiBrowser(t *testing.T) string {
 	}
 	t.Skip("no Chrome or Chromium on this host")
 	return ""
+}
+
+// Docker makes a network for a container, and Chrome then drops what it is
+// fetching. A page that lost a module that way starts again by itself.
+func TestDockerNetworkDoesNotStopThePage(t *testing.T) {
+	browser := uiBrowser(t)
+	f := newServerFixture(t, quietScript)
+	p := newUIPage(t, browser, f.url+"/#/settings/docker")
+	p.see("Registries")
+	p.do(command(network.SetCacheDisabled, network.SetCacheDisabledParams{CacheDisabled: true}),
+		command(network.SetBlockedURLs, network.SetBlockedURLsParams{URLPatterns: []*network.BlockPattern{{URLPattern: "*://*:*/lib/docker.js", Block: true}}}))
+	p.js(`location.reload()`)
+	p.seeOnly("NusaShell")
+	p.do(command(network.SetBlockedURLs, network.SetBlockedURLsParams{}))
+	p.see("Registries")
 }
 
 // The setup card, on a computer that has no Docker to find.
@@ -314,6 +353,58 @@ func TestDockerMachinesInTheUI(t *testing.T) {
 			f.apiDelete("/api/docker/templates/" + x.ID)
 		}
 	})
+}
+
+// An owner adds a Docker at an address, is told what an unprotected one
+// means, and puts a template on it.
+func TestDockerHostsInTheUI(t *testing.T) {
+	browser := uiBrowser(t)
+	socket, _, _ := secondDocker(t)
+	address, _ := plainTCP(t, socket)
+	f := newServerFixture(t, func(_, _ string, _ int, _ []string) scriptAnswer { return scriptAnswer{content: "ok"} })
+	p := newUIPage(t, browser, f.url+"/#/settings/docker")
+	p.see("Only this computer")
+	p.click("Add host")
+	p.see("There is no SSH machine yet")
+	p.picture("host-ssh")
+	p.click("Connect through")
+	p.click("An address")
+	p.do(chromedp.SendKeys("#dh-name", "Home server"), chromedp.SendKeys("#dh-address", address))
+	p.see("Without certificates, anyone")
+	p.picture("host-address")
+	p.click("Add host")
+	p.see("tcp://" + address)
+	p.see("processor")
+
+	// One that is off, beside it.
+	if code, raw := f.apiPost("/api/docker/hosts", `{"name":"Attic","address":"127.0.0.1:1"}`); code != http.StatusCreated {
+		t.Fatalf("POST host = %d %s", code, raw)
+	}
+	p.see("Does not answer")
+	p.click("New template")
+	p.see("Ubuntu with Git")
+	p.js(`[...document.querySelectorAll('dialog button')].find((b) => b.textContent.startsWith('Empty')).click()`)
+	p.see("Create and build")
+	p.do(chromedp.SendKeys("#dt-name", "Far"), chromedp.SendKeys("#dt-file", "FROM alpine/git:latest\n"))
+	p.click("Runs on")
+	p.click("Home server")
+	p.picture("template-on-host")
+	p.click("Create and build")
+	p.see("on Home server")
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		_, raw := f.apiGet("/api/docker/templates")
+		if strings.Contains(string(raw), `"state":"ready"`) {
+			break
+		}
+		if strings.Contains(string(raw), `"phase":"failed"`) || time.Now().After(deadline) {
+			t.Fatalf("templates = %s", raw)
+		}
+	}
+	p.picture("hosts-dark")
+	p.theme("light")
+	p.picture("hosts-light")
+	p.size(390, 844, 2)
+	p.picture("hosts-phone")
 }
 
 func (f *serverFixture) apiDelete(path string) {
