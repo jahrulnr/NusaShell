@@ -175,7 +175,7 @@ func TestInstallFromRecommendedMarketplace(t *testing.T) {
 	app, _, _, _ := openAppRecommended(t, embedded, serviceplugin.NewFetcher(embedded), allFound, "linux")
 	ctx := context.Background()
 
-	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "demo")
+	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "demo", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestInstallFromRecommendedMarketplace(t *testing.T) {
 		return "/usr/bin/" + name, nil
 	}
 	missingApp, _, _, _ := openAppRecommended(t, embedded, serviceplugin.NewFetcher(embedded), lookPath, "linux")
-	_, err = missingApp.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "demo")
+	_, err = missingApp.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "demo", InstallChoice{})
 	if apperror.As(err).StatusCode() != 409 || apperror.As(err).Code() != "plugin_needs_program" {
 		t.Fatalf("missing program install err = %v", err)
 	}
@@ -276,7 +276,7 @@ func TestEntryMissingAndSystemsMatrix(t *testing.T) {
 			t.Fatalf("windows demo entry = %+v", entry)
 		}
 	}
-	_, err = winApp.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "npmp")
+	_, err = winApp.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "npmp", InstallChoice{})
 	if apperror.As(err).StatusCode() != 409 || !strings.Contains(err.Error(), "Not available on Windows.") {
 		t.Fatalf("windows install err = %v", err)
 	}
@@ -297,7 +297,7 @@ func TestUpdateFollowsRecommendedPinAndDroppedEntry(t *testing.T) {
 	app, files, _, _ := openAppRecommended(t, embedded, fetcher, allFound, "linux")
 	ctx := context.Background()
 
-	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "gitplug")
+	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "gitplug", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func TestUpdateDoesNotFollowAForeignEntrySource(t *testing.T) {
 	app, files, _, _ := openAppRecommended(t, embedded, fetcher, allFound, "linux")
 	ctx := context.Background()
 
-	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "gitplug")
+	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "gitplug", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func TestMCPServerAddressMasksSecrets(t *testing.T) {
 	app, _, _, _ := openAppRecommended(t, embedded, serviceplugin.NewFetcher(embedded), allFound, "linux")
 	ctx := context.Background()
 
-	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "demo")
+	view, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "demo", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +485,7 @@ func TestNewerEntryOffersUpdateWithoutApplyingIt(t *testing.T) {
 	}}
 	app, _, _, _ := openAppRecommended(t, embedded, fetcher, allFound, "linux")
 	ctx := context.Background()
-	if _, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "gitplug"); err != nil {
+	if _, err := app.InstallFromMarketplace(ctx, valueobject.RecommendedMarketplace, "gitplug", InstallChoice{}); err != nil {
 		t.Fatal(err)
 	}
 	row := func() MarketplaceEntryView {

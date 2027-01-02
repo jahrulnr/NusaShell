@@ -6,36 +6,43 @@ import { api } from '../lib/api.js';
 import { createPagedCollection } from '../lib/paged.js';
 import { useFreshness } from '../lib/freshness.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, Disclosure, ErrorBlock, ExternalLink, Select, TextInput } from './ui.js';
+import { cx, Button, Checkbox, Disclosure, ErrorBlock, ExternalLink, Select, TextInput, fmtTokens } from './ui.js';
 
 const arr = (x) => Array.isArray(x) ? x : [];
 const PAGE = 50;
 const SEARCH_WAIT = 200;
+// A registry is asked over the internet, a page of it at a time.
+const REGISTRY_PAGE = 25;
+const REGISTRY_WAIT = 400;
 const TIERS = { official: 'Official', verified: 'Verified', community: 'Community' };
 const words = (key) => key.charAt(0).toUpperCase() + key.slice(1).replaceAll('_', ' ').replaceAll('-', ' ');
-const rowKey = (e) => e.marketplace + ':' + e.name;
+// Two publishers of a registry may use one name, so its rows go by reference.
+export const entryKey = (e) => e.marketplace + ':' + (e.ref || e.name);
 
 // kept holds each marketplace's filters while the page is away, beside the
 // rows createPagedCollection keeps.
 const kept = new Map();
 const NO_FILTERS = { text: '', category: '', tier: '', all: false };
+const NO_REGISTRY_FILTERS = { text: '', kind: 'plugin', category: '', all: false };
 
 // useEntries reads one catalog query page by page. The counts beside the rows
-// (total, hidden, categories, tiers) are the newest answer's.
-function useEntries({ marketplace = '', uninstalled = false }, filters) {
+// (total, hidden, categories, tiers) are the newest answer's. live is a
+// registry's list: it tells where the next page starts, not how many there are.
+function useEntries({ marketplace = '', uninstalled = false, live = false }, filters) {
   const [, redraw] = useReducer((n) => n + 1, 0);
   const coll = useRef(null);
   if (!coll.current) {
     const entry = { facts: null };
     entry.ctl = createPagedCollection({
       key: `plugin-entries:${marketplace}:${uninstalled}`,
-      paging: 'offset',
-      pageSize: PAGE,
-      keyOf: rowKey,
-      fetchPage: async ({ offset, limit, params, signal }) => {
-        const r = await api.pluginEntries({ marketplace, uninstalled: uninstalled || '', ...params, all: params?.all || '', offset, limit, signal });
+      paging: live ? 'cursor' : 'offset',
+      pageSize: live ? REGISTRY_PAGE : PAGE,
+      keyOf: entryKey,
+      fetchPage: async ({ offset, cursor, limit, params, signal }) => {
+        const r = await api.pluginEntries({ marketplace, uninstalled: uninstalled || '', ...params, all: params?.all || '', offset, cursor, limit, signal });
         if (!signal.aborted) entry.facts = r;
         const items = arr(r.data);
+        if (live) return { items, hasMore: !!r.next, nextCursor: r.next };
         return { items, hasMore: offset + items.length < (r.total || 0) };
       },
     });
@@ -48,7 +55,7 @@ function useEntries({ marketplace = '', uninstalled = false }, filters) {
   useEffect(() => {
     const same = JSON.stringify(ctl.getState().params) === key;
     // Typing waits for a pause; a first look and a picked filter do not.
-    const wait = first.current || ctl.getState().params?.q === filters.q ? 0 : SEARCH_WAIT;
+    const wait = first.current || ctl.getState().params?.q === filters.q ? 0 : live ? REGISTRY_WAIT : SEARCH_WAIT;
     first.current = false;
     const timer = setTimeout(() => { void (same ? ctl.refreshHead(true) : ctl.loadFirst(filters)); }, wait);
     return () => clearTimeout(timer);
@@ -98,6 +105,60 @@ export function Catalog({ market, query, renderRow, empty }) {
   </div>`;
 }
 
+const KINDS = [['plugin', 'Plugins'], ['skill', 'Skills']];
+
+// RegistryCatalog lists a registry, which answers every search itself: there is
+// no total, and a page's checks can take a few seconds. query is the page's own
+// search text; without it the list brings its own box.
+export function RegistryCatalog({ market, query, renderRow }) {
+  const own = query === undefined;
+  const [filters, setFilters] = useState(() => (own && kept.get(market.name)) || NO_REGISTRY_FILTERS);
+  const { text, kind, category, all } = filters;
+  const set = (change) => {
+    const next = { ...filters, ...change };
+    setFilters(next);
+    if (own) kept.set(market.name, next);
+  };
+  const plugins = kind === 'plugin';
+  const noun = plugins ? 'plugins' : 'skills';
+  const list = useEntries({ marketplace: market.name, uninstalled: !own, live: true }, { q: (own ? text : query).trim(), kind, category, all: plugins && all });
+  const facts = list.facts;
+  const choices = arr(facts?.choices);
+  const hidden = facts?.hidden || 0;
+  const loading = list.status === 'loading' || (!facts && list.status !== 'error');
+  return html`<div>
+    ${own && html`<${TextInput} class="mb-3" type="search" aria-label=${`Search ${market.name}`} placeholder=${`Search ${noun}`} value=${text} onInput=${(e) => set({ text: e.target.value })} />`}
+    <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted">
+      <div class="flex gap-1 p-0.5 rounded-lg bg-raised border border-line w-fit" role="radiogroup" aria-label="Kind">
+        ${KINDS.map(([k, label]) => html`<button key=${k} type="button" role="radio" aria-checked=${kind === k} class=${cx('px-2.5 h-7 rounded-md text-xs', kind === k ? 'bg-panel text-fg font-medium shadow-sm' : 'text-muted hover:text-fg')}
+          onClick=${() => { if (kind !== k) set({ kind: k, category: '' }); }}>${label}</button>`)}
+      </div>
+      ${(choices.length > 1 || category) && html`<${Select} class="min-w-0 w-44" dense label="Category" value=${category} onChange=${(v) => set({ category: v })}
+        options=${[{ value: '', text: 'All categories' }, ...choices.map((c) => ({ value: c.key, text: c.title }))]} />`}
+      ${plugins && html`<${Checkbox} checked=${all} onChange=${(v) => set({ all: v })}>Show plugins made only for OpenClaw</${Checkbox}>`}
+    </div>
+    ${plugins && !all && own && !text.trim() && html`<p class="mb-3 text-xs text-faint">These are ClawHub's ready-made bundles. A plugin made for OpenClaw that also runs here shows up when you search.</p>`}
+    ${list.status === 'error' && !list.rows.length ? html`<${ErrorBlock} title=${`Could not load the ${noun}`} message=${list.error} onRetry=${list.retry} />`
+      : loading && !list.rows.length ? html`<div class="flex flex-col gap-2" aria-busy="true">${[64, 64, 64].map((h, i) => html`<div key=${i} class="skeleton rounded-xl" style=${`height:${h}px`}></div>`)}</div>`
+      : html`
+        ${!list.rows.length && !list.hasMore && html`<p class="text-sm text-muted">${hidden > 0
+          ? `${hidden} match${hidden === 1 ? 'es' : ''}, but ${hidden === 1 ? 'it is' : 'all of them are'} made only for OpenClaw.` : `No ${own ? '' : 'other '}${noun} match.`}</p>`}
+        <div class="flex flex-col gap-2">${list.rows.map(renderRow)}</div>
+        ${list.status === 'error' && html`<p class="mt-2 text-xs text-bad" role="alert">${list.error}</p>`}
+        ${list.hasMore && html`<div class="mt-3"><${Button} busy=${list.status === 'more'} onClick=${list.more}>Show more</${Button}></div>`}`}
+  </div>`;
+}
+
+// SCAN words a registry's security scan. Only a clean one is calm: a missing or
+// unfinished scan says nothing good about a package.
+export const SCAN = {
+  clean: { tag: 'Scan: clean', line: 'found nothing wrong with this version.', cls: 'bg-ok/10 text-ok' },
+  review: { tag: 'Scan: needs a look', line: 'found something to look at in this version.', cls: 'bg-warn/10 text-warn' },
+  malicious: { tag: 'Scan: malicious', line: 'calls this version malicious.', cls: 'bg-bad/10 text-bad' },
+  none: { tag: 'No scan yet', line: 'has no finished result for this version.', cls: 'bg-warn/10 text-warn' },
+};
+export const scanWords = (scan) => SCAN[scan?.verdict] || SCAN.none;
+
 // EntryRow is one plugin of the catalog. What the catalog says about it in
 // full, and its warnings, open in place: the owner reads them before Install.
 export function EntryRow({ entry, origin, children }) {
@@ -113,9 +174,14 @@ export function EntryRow({ entry, origin, children }) {
         ${tier && html`<span class="text-2xs px-1.5 py-0.5 rounded bg-ok/10 text-ok">${tier}</span>`}
         ${entry.category && html`<span class="text-2xs px-1.5 py-0.5 rounded bg-raised text-muted">${entry.category}</span>`}
         ${entry.version && html`<span class="text-xs text-faint font-mono">${entry.version}</span>`}
+        ${entry.scan && html`<span class=${cx('text-2xs px-1.5 py-0.5 rounded', scanWords(entry.scan).cls)}>${scanWords(entry.scan).tag}</span>`}
         ${origin && html`<span class="text-2xs px-1.5 py-0.5 rounded bg-raised text-faint">${origin}</span>`}
       </div>
       ${entry.description && html`<p class="text-xs text-muted mt-1 line-clamp-2">${entry.description}</p>`}
+      ${entry.ref && (entry.homepage || entry.downloads > 0) && html`<p class="text-xs text-faint mt-1 flex flex-wrap gap-x-3">
+        ${entry.downloads > 0 && html`<span>${fmtTokens(entry.downloads)} download${entry.downloads === 1 ? '' : 's'}</span>`}
+        ${entry.homepage && html`<${ExternalLink} href=${entry.homepage} rel="noreferrer" class="text-accent hover:underline">Open on ClawHub</${ExternalLink}>`}
+      </p>`}
       ${!entry.installable && entry.reason && html`<p class="text-xs text-warn mt-1">${entry.reason}</p>`}
       ${entry.installable && entry.unchecked && html`<p class="text-xs text-faint mt-1">Not checked yet. NusaShell looks whether it can run this plugin before it installs anything.</p>`}
       ${entry.limit && html`<${CatalogLimit} text=${entry.limit} class="mt-1 text-xs" />`}
@@ -124,7 +190,7 @@ export function EntryRow({ entry, origin, children }) {
         <div class="mt-1.5 flex flex-col gap-2 text-xs text-muted">
           ${long && html`<p class="whitespace-pre-line break-words">${entry.description}</p>`}
           <${CatalogNotes} notes=${notes} />
-          ${entry.homepage && html`<p><${ExternalLink} href=${entry.homepage} rel="noreferrer" class="text-accent hover:underline">About this plugin</${ExternalLink}></p>`}
+          ${!entry.ref && entry.homepage && html`<p><${ExternalLink} href=${entry.homepage} rel="noreferrer" class="text-accent hover:underline">About this plugin</${ExternalLink}></p>`}
         </div>
       </${Disclosure}>`}
     </div>

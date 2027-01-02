@@ -28,6 +28,7 @@ type Fetcher struct {
 	embedded fs.FS
 	http     *http.Client
 	catalogs []catalogReader
+	hub      hub
 }
 
 func NewFetcher(embedded fs.FS) *Fetcher {
@@ -75,6 +76,13 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 		dir, err = fetchNPM(ctx, tmp, src)
 		if err != nil {
 			return fail(err)
+		}
+		return dir, "", cleanup, nil
+	}
+	if src.Kind == enum.PluginSourceClawHub {
+		dir, err = f.fetchClawHub(ctx, tmp, src)
+		if err != nil {
+			return fail(hubError(err))
 		}
 		return dir, "", cleanup, nil
 	}

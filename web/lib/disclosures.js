@@ -143,6 +143,9 @@ export const PLUGIN_MCP_PROGRAMS = "This plugin runs these programs on this comp
 
 export const PLUGIN_MCP_ADDRESSES = 'NusaShell will connect to these addresses and send them what a thread asks for:';
 
+// What a registry's scan is worth, shown beside its result before an install.
+export const PLUGIN_SCAN = 'Anyone can publish on ClawHub. Its scan helps, but it can miss things, so install what you trust.';
+
 // What allowing a plugin's hooks means, shown in the plugin's Hooks section
 // before Allow hooks (ADR-0023 §9, ticket #510). The allow is given for the
 // files the owner read: the answer is kept as the package's content digest,

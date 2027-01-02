@@ -135,7 +135,7 @@ func programTestFS() fstest.MapFS {
 
 func installMailtest(t *testing.T, app *App) valueobject.PluginID {
 	t.Helper()
-	v, err := app.InstallFromMarketplace(context.Background(), valueobject.RecommendedMarketplace, "mailtest")
+	v, err := app.InstallFromMarketplace(context.Background(), valueobject.RecommendedMarketplace, "mailtest", InstallChoice{})
 	if err != nil {
 		t.Fatal(err)
 	}

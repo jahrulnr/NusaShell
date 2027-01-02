@@ -36,7 +36,9 @@ type Deps struct {
 	Marketplaces drepo.PluginMarketplace
 	Files        drepo.PluginFiles
 	Fetcher      dservice.PluginFetcher
-	Secrets      drepo.SecretStore
+	// Registry asks the marketplaces that are services; nil offers none.
+	Registry dservice.PluginRegistry
+	Secrets  drepo.SecretStore
 	// Accounts stores the named accounts of account-scoped plugins; nil
 	// leaves account endpoints unavailable.
 	Accounts drepo.PluginAccounts
@@ -68,6 +70,7 @@ type App struct {
 	marketplaces drepo.PluginMarketplace
 	files        drepo.PluginFiles
 	fetcher      dservice.PluginFetcher
+	registry     dservice.PluginRegistry
 	secrets      drepo.SecretStore
 	accounts     drepo.PluginAccounts
 	recommended  fs.FS
@@ -88,6 +91,8 @@ type App struct {
 	// and row commit — so concurrent writes cannot lose each other's keys.
 	// Read paths never take it; the runtime reload runs after it releases.
 	accountsMu sync.Mutex
+	// releasesMu serializes what is kept about the plugins of a registry.
+	releasesMu sync.Mutex
 }
 
 func New(d Deps) *App {
@@ -107,7 +112,7 @@ func New(d Deps) *App {
 	if goos == "" {
 		goos = runtime.GOOS
 	}
-	return &App{plugins: d.Plugins, marketplaces: d.Marketplaces, files: d.Files, fetcher: d.Fetcher, secrets: d.Secrets,
+	return &App{plugins: d.Plugins, marketplaces: d.Marketplaces, files: d.Files, fetcher: d.Fetcher, registry: d.Registry, secrets: d.Secrets,
 		accounts: d.Accounts, recommended: d.Recommended, lookPath: lookPath, goos: goos, now: now, log: log.With("component", "plugins"),
 		programs: d.Programs, checker: d.Checker, environment: d.Environment, runs: d.Runs, tools: d.Tools, programWarn: map[string]bool{}}
 }
@@ -189,6 +194,9 @@ type MarketplaceEntryView struct {
 	Limit            string                   `json:"limit,omitempty"`
 	Tier             string                   `json:"tier,omitempty"`
 	Notes            []string                 `json:"notes,omitempty"`
+	Ref              string                   `json:"ref,omitempty"`
+	Downloads        int64                    `json:"downloads,omitempty"`
+	Scan             *valueobject.PluginScan  `json:"scan,omitempty"`
 	Missing          []MissingNeed            `json:"missing,omitempty"`
 	Installed        bool                     `json:"installed"`
 	InstalledVersion string                   `json:"installedVersion,omitempty"`
@@ -214,10 +222,12 @@ type ProgramEntryView struct {
 // MarketplaceView is one marketplace. Entries are the embedded catalog's: an
 // added one may hold thousands, so it answers how many there are, how many of them
 // run here (Usable) and how many of those with a limit, and the rest is paged
-// through EntryPage.
+// through EntryPage. Live marks a registry, which NusaShell asks and does not
+// count.
 type MarketplaceView struct {
 	Name      string                   `json:"name"`
 	Builtin   bool                     `json:"builtin,omitempty"`
+	Live      bool                     `json:"live,omitempty"`
 	Source    valueobject.PluginSource `json:"source"`
 	Revision  string                   `json:"revision,omitempty"`
 	Problem   string                   `json:"problem,omitempty"`
@@ -287,13 +297,17 @@ type View struct {
 
 // CatalogView is an installed plugin's marketplace entry as the owner needs it
 // beside the plugin: what will not work here, the catalog's own warnings, the version an update would
-// bring, and why the catalog dropped the plugin, if it did.
+// bring, and why the catalog dropped the plugin, if it did. Ref names the
+// package to a registry, and Alert is what the registry now says against the
+// installed version.
 type CatalogView struct {
 	Limit    string   `json:"limit,omitempty"`
 	Notes    []string `json:"notes,omitempty"`
 	UpdateTo string   `json:"updateTo,omitempty"`
 	Removed  string   `json:"removed,omitempty"`
 	Gone     bool     `json:"gone,omitempty"`
+	Ref      string   `json:"ref,omitempty"`
+	Alert    string   `json:"alert,omitempty"`
 }
 
 type EnableResult struct {
@@ -321,7 +335,11 @@ func (a *App) view(p *aggregate.Plugin) View {
 	v.Name = p.ID().Name()
 	if v.Marketplace != valueobject.RecommendedMarketplace && v.Marketplace != valueobject.DirectMarketplace {
 		if entry, found, err := a.marketplaceEntry(context.Background(), p); err == nil {
-			v.Catalog = &CatalogView{Limit: entry.Limit, Notes: entry.Notes, Removed: entry.Removed, Gone: !found}
+			v.Catalog = &CatalogView{Limit: entry.Limit, Notes: entry.Notes, Removed: entry.Removed, Gone: !found, Alert: entry.Alert}
+			if p.Source().Kind.Registry() {
+				// The kept notes are not the registry's list, so their absence says nothing.
+				v.Catalog.Gone, v.Catalog.Ref = false, registryRef(p.Source())
+			}
 			v.Title = entry.Title
 			if entryUpdates(entry, p) {
 				v.Catalog.UpdateTo = cmp.Or(entry.Version, shortCommit(entry.Source.SHA))
@@ -525,6 +543,10 @@ func (a *App) marketplaceView(ctx context.Context, m *aggregate.PluginMarketplac
 	}
 	v := MarketplaceView{Name: m.Name(), Source: m.Source(), Revision: m.Revision(), Problem: m.Problem(),
 		AddedAt: m.AddedAt().UTC().Format(time.RFC3339Nano), UpdatedAt: m.UpdatedAt().UTC().Format(time.RFC3339Nano)}
+	if m.Source().Kind.Registry() {
+		v.Live = true
+		return v, nil
+	}
 	return v.count(a.entryViews(m.Name(), false, m.Entries(), plugins)), nil
 }
 
@@ -551,6 +573,10 @@ func entryUpdates(entry valueobject.PluginMarketplaceEntry, p *aggregate.Plugin)
 	}
 	if p.ID().Marketplace() == valueobject.RecommendedMarketplace {
 		return entry.Version != "" && entry.Version != p.Version()
+	}
+	if entry.Source.Kind.Registry() {
+		// A list names the version; the digest of its files is read at the install.
+		return entry.Installable && entry.Source.Version != p.Source().Version
 	}
 	return entry.Installable && entry.Source.Pinned() && entry.Source != p.Source()
 }
@@ -616,7 +642,8 @@ func (a *App) entryViews(market string, recommended bool, entries []valueobject.
 		row := MarketplaceEntryView{Name: entry.Name, Title: entry.Title, Description: entry.Description,
 			Version: entry.Version, Category: entry.Category, Publisher: entry.Publisher, Homepage: entry.Homepage,
 			Source: entry.Source, Needs: entry.Needs, Installable: entry.Installable, Reason: entry.Reason,
-			Unchecked: entry.Unchecked, Limit: entry.Limit, Tier: entry.Tier, Notes: entry.Notes}
+			Unchecked: entry.Unchecked, Limit: entry.Limit, Tier: entry.Tier, Notes: entry.Notes,
+			Ref: entry.Ref, Downloads: entry.Downloads, Scan: entry.Scan}
 		if entry.Installable {
 			row.Missing = missing(entry)
 		}
@@ -850,6 +877,9 @@ func (a *App) AddMarketplace(ctx context.Context, src valueobject.PluginSource) 
 	if src.Kind == enum.PluginSourceBuiltin {
 		return MarketplaceView{}, apperror.New(400, "a builtin marketplace ships with NusaShell and cannot be added", nil)
 	}
+	if registry, ok := registrySource(src); ok {
+		return a.addRegistry(ctx, registry)
+	}
 	fetched, revision, cleanup, err := a.fetcher.FetchMarketplace(ctx, src, nil)
 	if err != nil {
 		return MarketplaceView{}, pluginFetchError(err, "")
@@ -961,6 +991,9 @@ func (a *App) RefreshMarketplace(ctx context.Context, name string) (MarketplaceV
 	if err != nil {
 		return MarketplaceView{}, err
 	}
+	if m.Source().Kind.Registry() {
+		return a.refreshRegistry(ctx, m)
+	}
 	fetched, revision, cleanup, err := a.fetcher.FetchMarketplace(ctx, m.Source(), m.Entries())
 	if err != nil {
 		return MarketplaceView{}, pluginFetchError(err, "")
@@ -1009,7 +1042,10 @@ func (a *App) RemoveMarketplace(ctx context.Context, name string) error {
 	return a.marketplaces.Delete(ctx, name)
 }
 
-func (a *App) InstallFromMarketplace(ctx context.Context, market, plugin string) (View, error) {
+// InstallFromMarketplace installs the entry named plugin, which for a registry is
+// the entry's Ref. Only a registry reads choice: every other catalog fixes the
+// version itself.
+func (a *App) InstallFromMarketplace(ctx context.Context, market, plugin string, choice InstallChoice) (View, error) {
 	var entries []valueobject.PluginMarketplaceEntry
 	if market == valueobject.RecommendedMarketplace {
 		if a.recommended == nil {
@@ -1024,6 +1060,9 @@ func (a *App) InstallFromMarketplace(ctx context.Context, market, plugin string)
 		m, err := a.marketplaces.Get(ctx, market)
 		if err != nil {
 			return View{}, err
+		}
+		if m.Source().Kind.Registry() {
+			return a.installRelease(ctx, market, plugin, choice)
 		}
 		entries = m.Entries()
 	}
@@ -1150,11 +1189,17 @@ func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, ma
 	if src.Kind == enum.PluginSourceBuiltin && marketplace != valueobject.RecommendedMarketplace {
 		return installReady{}, apperror.New(400, "a builtin plugin is installed by marketplace and name", nil)
 	}
+	if src.Kind.Registry() && marketplace == valueobject.DirectMarketplace {
+		return installReady{}, apperror.New(400, "a registry's plugin is installed by marketplace and name", nil)
+	}
 	if err := src.Validate(); err != nil {
 		return installReady{}, apperror.New(400, "invalid plugin source", err)
 	}
 	dir, revision, cleanup, err := a.fetcher.Fetch(ctx, src)
 	if err != nil {
+		if src.Kind.Registry() {
+			return installReady{}, err
+		}
 		return installReady{}, pluginFetchError(err, "could not fetch plugin")
 	}
 	ready := installReady{src: src, dir: dir, revision: revision, cleanup: cleanup}
@@ -1166,6 +1211,10 @@ func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, ma
 			return installReady{}, apperror.NewCoded(409, "plugin_not_portable", cmp.Or(name, ready.fallback)+" has no package NusaShell can run: it is made for the agent its marketplace belongs to. Nothing was installed.", err)
 		}
 		return installReady{}, apperror.New(400, "could not read plugin", err)
+	}
+	if c := manifest.Components; src.Kind.Registry() && len(c.Skills)+len(c.Commands)+len(c.MCPServers)+len(c.Hooks) == 0 {
+		cleanup()
+		return installReady{}, apperror.NewCoded(409, "plugin_not_portable", cmp.Or(name, ready.fallback)+" has no skill, command, tool, or hook NusaShell can use. Nothing was installed.", nil)
 	}
 	// A direct install of a marketplace root would silently become a different
 	// package (the root's stray skills, not the marketplace's plugins) — refuse
@@ -1190,6 +1239,10 @@ func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, ma
 		return installReady{}, apperror.New(400, "invalid plugin identity", err)
 	}
 	version := manifest.Version
+	if src.Kind.Registry() {
+		// The registry's version is the release; a manifest inside may lag behind.
+		version = src.Version
+	}
 	if version == "" && len(revision) >= 12 {
 		version = revision[:12]
 		ready.revisionID = true
@@ -1297,6 +1350,9 @@ func (a *App) RefreshMigratedEmail(ctx context.Context) error {
 }
 
 func fallbackName(src valueobject.PluginSource, dir string) string {
+	if src.Kind.Registry() {
+		return path.Base(src.Package)
+	}
 	base := filepath.Base(filepath.Clean(dir))
 	if src.Subdir != "" && base != "." && base != string(filepath.Separator) {
 		return strings.ToLower(base)
@@ -1762,6 +1818,9 @@ func (a *App) Uninstall(ctx context.Context, id valueobject.PluginID, keepData b
 	if err := a.files.Remove(ctx, id, keepData); err != nil {
 		a.log.Warn("plugin files kept after uninstall", "plugin", id.String(), "error", err)
 	}
+	if p.Source().Kind.Registry() {
+		a.keepRelease(ctx, id.Marketplace(), id.Name(), nil)
+	}
 	if a.programs != nil {
 		if err := a.programs.Remove(id); err != nil {
 			a.log.Warn("plugin program kept after uninstall", "plugin", id.String(), "error", err)
@@ -1805,6 +1864,9 @@ func (a *App) Update(ctx context.Context, id valueobject.PluginID) (View, bool, 
 		return View{}, false, err
 	}
 	src := p.Source()
+	if src.Kind.Registry() {
+		return a.updateRelease(ctx, p)
+	}
 	if id.Marketplace() == valueobject.RecommendedMarketplace {
 		entry, found, err := a.recommendedEntry(ctx, id.Name())
 		if err != nil {

@@ -22,6 +22,10 @@ type EntryQuery struct {
 	Uninstalled bool
 	Limit       int
 	Offset      int
+	// Kind and Cursor are for a registry: what to list, "plugin" or "skill",
+	// and the page after the one that answered this Next.
+	Kind   string
+	Cursor string
 }
 
 // EntryRow is a catalog entry with the marketplace it is from.
@@ -33,23 +37,37 @@ type EntryRow struct {
 
 // EntryPage is one page of matches. Total counts every match that is listed and
 // Hidden the matches left out because they cannot be installed. Categories and
-// Tiers count the text's matches, so a filter shows what choosing it brings.
+// Tiers count the text's matches, so a filter shows what choosing it brings. A
+// registry's page knows only itself: Total and Hidden are this page's, Next asks
+// for the one after it, and Choices are the registry's categories.
 type EntryPage struct {
-	Data       []EntryRow     `json:"data"`
-	Total      int            `json:"total"`
-	Hidden     int            `json:"hidden"`
-	Categories map[string]int `json:"categories"`
-	Tiers      map[string]int `json:"tiers"`
+	Data       []EntryRow                     `json:"data"`
+	Total      int                            `json:"total"`
+	Hidden     int                            `json:"hidden"`
+	Categories map[string]int                 `json:"categories"`
+	Tiers      map[string]int                 `json:"tiers"`
+	Next       string                         `json:"next,omitempty"`
+	Choices    []valueobject.RegistryCategory `json:"choices,omitempty"`
 }
 
 // Entries pages through the catalogs: the best matches of a search first, and
 // by title without one. An installed plugin stays listed whatever its entry
-// says now.
+// says now. A registry is listed only when it is the one asked for, so a search
+// of every marketplace never waits for it.
 func (a *App) Entries(ctx context.Context, q EntryQuery) (EntryPage, error) {
 	page := EntryPage{Data: []EntryRow{}, Categories: map[string]int{}, Tiers: map[string]int{}}
 	plugins, err := a.plugins.List(ctx)
 	if err != nil {
 		return page, err
+	}
+	if q.Marketplace != "" && q.Marketplace != valueobject.RecommendedMarketplace {
+		m, err := a.marketplaces.Get(ctx, q.Marketplace)
+		if err != nil {
+			return page, err
+		}
+		if m.Source().Kind.Registry() {
+			return a.registryEntries(ctx, m, q, plugins)
+		}
 	}
 	type match struct {
 		row  EntryRow
@@ -87,6 +105,9 @@ func (a *App) Entries(ctx context.Context, q EntryQuery) (EntryPage, error) {
 		return page, err
 	}
 	for _, m := range markets {
+		if m.Source().Kind.Registry() {
+			continue
+		}
 		collect(m.Name(), false, m.Entries())
 	}
 	if !found {

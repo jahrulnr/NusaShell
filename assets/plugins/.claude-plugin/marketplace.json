@@ -88,6 +88,13 @@
         "subdir": "plugin-catalog",
         "plugins": 3486,
         "downloadMB": 10
+      },
+      {
+        "name": "clawhub",
+        "title": "ClawHub, OpenClaw's registry",
+        "description": "Plugins and skills that anyone can publish. NusaShell asks ClawHub for each search and shows its security scan before an install.",
+        "url": "https://clawhub.ai",
+        "live": true
       }
     ]
   }

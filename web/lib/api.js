@@ -400,6 +400,8 @@ export const api = {
   marketplaces: () => request('GET', '/api/plugin-marketplaces'),
   marketplace: (name) => request('GET', `/api/plugin-marketplaces/${id(name)}`),
   pluginEntries: ({ signal, ...params } = {}) => request('GET', '/api/plugin-entries' + q(params), { signal }),
+  // A registry's package as it is now: the exact version and its security scan.
+  pluginRelease: (marketplace, ref, version = '') => request('GET', '/api/plugin-releases' + q({ marketplace, ref, version }), { timeout: 60_000 }),
   pluginTool: (tool) => request('GET', `/api/plugin-tools/${id(tool)}`),
   installPluginTool: (tool) => request('POST', `/api/plugin-tools/${id(tool)}/install`, { timeout: 16 * 60_000 }),
   addMarketplace: (source) => request('POST', '/api/plugin-marketplaces', { body: { source }, timeout: 5 * 60_000 }),

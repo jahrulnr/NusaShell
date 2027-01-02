@@ -20,11 +20,19 @@ The recommended list comes with NusaShell and changes only when you update the a
 
 ## Find more plugins
 
-**More plugins** holds marketplaces, which are lists of plugins made by others. Anthropic's official marketplace and Hermes Agent's catalog are one click away: press **Browse** to download the list, then install from it the same way.
+**More plugins** holds marketplaces, which are lists of plugins made by others. Anthropic's official marketplace, Hermes Agent's catalog, and ClawHub are one click away: press **Browse**, then install from the list the same way.
 
 Hermes Agent's catalog has thousands of plugins. Search it, or pick a category or a review level. Most of them are made for Hermes only, so the list shows the ones that can run here and says how many it left out; tick the box to see those too, each with its reason. Open **Details** to read what the plugin's maker and the catalog warn about.
 
 A yellow line on a plugin you can install says what will not work. The usual one is a sign-in through the browser, which NusaShell cannot do for a plugin yet.
+
+### ClawHub
+
+ClawHub is the registry of OpenClaw, where anyone can publish. Press **Browse** once to add it. NusaShell then asks ClawHub each time you look, so you need a connection, and nothing is downloaded until you install. Switch between **Plugins** and **Skills**, pick a category, or search; the search at the top of the page looks there too.
+
+**Install** first shows what ClawHub's own security scan says about that version. When the scan found something, or is not finished, the button reads **Install anyway** and the choice is yours. Read the full scan on ClawHub before you take it: a skill or a plugin works with your files and your account. A version ClawHub calls malicious is not handed out at all.
+
+Many plugins there are written for OpenClaw only and cannot run in NusaShell. Tick **Show plugins made only for OpenClaw** to see them. **Check for updates** looks for new versions of what you installed, and warns when ClawHub's scan of an installed version has changed for the worse.
 
 To use another marketplace, open **Add another marketplace** and give its Git URL or a folder.
 
@@ -91,6 +99,8 @@ nusashell plugin enable kiwi-flights@nusashell-recommended
 nusashell plugin list
 nusashell plugin marketplace add https://github.com/anthropics/claude-plugins-official
 nusashell plugin marketplace add https://github.com/NousResearch/hermes-agent --path plugin-catalog
+nusashell plugin marketplace add https://clawhub.ai
+nusashell plugin marketplace show clawhub --skills --search weather
 nusashell plugin runtime node --install
 ```
 
