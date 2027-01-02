@@ -22,12 +22,13 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
 	serviceprogram "github.com/jahrulnr/nusashell/infrastructure/service/program"
+	"github.com/jahrulnr/nusashell/infrastructure/service/toolinstall"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 	"github.com/jahrulnr/nusashell/migration"
 	"golang.org/x/term"
 )
 
-const pluginUsage = `usage: ` + CLIName + ` plugin <list|show|install|enable|disable|uninstall|update|config|marketplace|account|hooks> [flags]
+const pluginUsage = `usage: ` + CLIName + ` plugin <list|show|install|enable|disable|uninstall|update|config|marketplace|account|hooks|runtime> [flags]
 
 Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   list [--json]
@@ -44,9 +45,10 @@ Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   hooks block <name@marketplace> [--json]
   marketplace add <dir|git-url> [--ref R] [--path subdir] [--json]
   marketplace list [--json]
-  marketplace show <name> [--json]
+  marketplace show <name> [--search TEXT] [--all] [--json]
   marketplace refresh <name>
   marketplace remove <name>
+  runtime <node|uv> [--install] [--yes] [--json]   what plugin servers start with
 A direct install uses marketplace "direct". New plugins are disabled.
 A plugin's hooks stay off until they are allowed.
 `
@@ -76,6 +78,8 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return pluginAccount(args[1:], stdin, stdout, stderr)
 	case "hooks":
 		return pluginHooks(args[1:], stdin, stdout, stderr)
+	case "runtime":
+		return pluginRuntime(args[1:], stdin, stdout, stderr)
 	case "list", "show", "install", "enable", "disable", "uninstall", "update", "config", "program":
 	default:
 		fmt.Fprintf(stderr, "%s: unknown plugin command %q\n", CLIName, op)
@@ -453,7 +457,7 @@ func newPluginApp(files *repoplugin.Repository, b *Boot) *appplugin.App {
 		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: b.Secrets(), Accounts: files,
 		Recommended: pluginassets.Recommended(), LookPath: system.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(b.cfg.Storage.Dir, "plugins", "programs")),
-		Checker:  serviceplugin.NewChecker()})
+		Checker:  serviceplugin.NewChecker(), Tools: toolinstall.New()})
 }
 
 func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
@@ -473,6 +477,8 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "JSON output")
 	ref := fs.String("ref", "", "git branch or tag")
 	subdir := fs.String("path", "", "marketplace subdirectory in the repository")
+	search := fs.String("search", "", "show only entries with these words")
+	all := fs.Bool("all", false, "show entries NusaShell cannot install too")
 	var pos []string
 	rest := args[1:]
 	for {
@@ -517,17 +523,11 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 			writeJSON(v)
 			return
 		}
-		installable := 0
-		for _, entry := range v.Entries {
-			if entry.Installable {
-				installable++
-			}
-		}
 		builtIn := ""
 		if v.Builtin {
 			builtIn = "  built in"
 		}
-		fmt.Fprintf(stdout, "%s%s  %d entries (%d installable, %d unavailable/unsupported)\n", v.Name, builtIn, len(v.Entries), installable, len(v.Entries)-installable)
+		fmt.Fprintf(stdout, "%s%s  %d entries (%d installable, %d unavailable/unsupported)\n", v.Name, builtIn, v.Total, v.Usable, v.Total-v.Usable)
 		if v.Problem != "" {
 			fmt.Fprintf(stdout, "  problem: %s\n", v.Problem)
 		}
@@ -550,6 +550,15 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 					label += " (" + entry.Title + ")"
 				}
 				fmt.Fprintf(stdout, "  %s  %s\n", label, state)
+				if entry.Unchecked {
+					fmt.Fprintln(stdout, "    not checked yet: the install looks whether NusaShell can run it")
+				}
+				if entry.Limit != "" {
+					fmt.Fprintf(stdout, "    limit: %s\n", entry.Limit)
+				}
+				for _, note := range entry.Notes {
+					fmt.Fprintf(stdout, "    note: %s\n", note)
+				}
 				for _, need := range entry.Needs {
 					fmt.Fprintf(stdout, "    needs %s: %s\n", need.Kind, need.Name)
 					if need.Hint != "" {
@@ -618,7 +627,11 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 			if s.DownloadMB > 0 {
 				facts = append(facts, "about "+strconv.FormatFloat(s.DownloadMB, 'f', -1, 64)+" MB")
 			}
-			fmt.Fprintf(stdout, "Also available: nusashell plugin marketplace add %s  (%s)\n", s.URL, strings.Join(append([]string{label}, facts...), ", "))
+			address := s.URL
+			if s.Subdir != "" {
+				address += " --path " + s.Subdir
+			}
+			fmt.Fprintf(stdout, "Also available: nusashell plugin marketplace add %s  (%s)\n", address, strings.Join(append([]string{label}, facts...), ", "))
 		}
 	case "show":
 		v, err := app.Marketplace(ctx, pos[0])
@@ -626,7 +639,19 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 			printErr(stderr, err)
 			return 1
 		}
+		page, err := app.Entries(ctx, appplugin.EntryQuery{Marketplace: v.Name, Text: *search, All: *all || v.Builtin, Limit: max(v.Total, 1)})
+		if err != nil {
+			printErr(stderr, err)
+			return 1
+		}
+		v.Entries = make([]appplugin.MarketplaceEntryView, 0, len(page.Data))
+		for _, row := range page.Data {
+			v.Entries = append(v.Entries, row.MarketplaceEntryView)
+		}
 		printMarket(v)
+		if page.Hidden > 0 && !*asJSON {
+			fmt.Fprintf(stdout, "%d more cannot run in NusaShell; --all shows them with the reason.\n", page.Hidden)
+		}
 	case "refresh":
 		v, err := app.RefreshMarketplace(ctx, pos[0])
 		if err != nil {

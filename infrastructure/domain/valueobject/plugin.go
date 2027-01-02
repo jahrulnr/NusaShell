@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -73,6 +74,9 @@ type PluginSource struct {
 	Subdir  string                `json:"subdir,omitempty"`
 	Package string                `json:"package,omitempty"`
 	Version string                `json:"version,omitempty"`
+	// Format names which of a package's manifests the catalog reviewed, for a
+	// repository that carries several; "" takes the first one found.
+	Format enum.PluginFormat `json:"format,omitempty"`
 }
 
 func (s PluginSource) Validate() error {
@@ -111,6 +115,9 @@ func (s PluginSource) Validate() error {
 		}
 	default:
 		return errors.New("plugin source kind is path, git, npm, or builtin")
+	}
+	if s.Format != "" && s.Format != enum.PluginFormatAgentPlugins {
+		return errors.New("a plugin source names no format but agent-plugins")
 	}
 	if s.SHA != "" {
 		if len(s.SHA) < 7 || len(s.SHA) > 40 {
@@ -196,6 +203,11 @@ type PluginNeed struct {
 
 // PluginMarketplaceEntry is one marketplace listing after source resolution.
 // Installable false keeps the entry visible with the reason it cannot install.
+// Unchecked marks an entry whose package format the catalog does not state and
+// nobody could look up: its install looks before anything is stored. Limit says
+// what of an installable entry will not work in NusaShell. Notes are
+// the catalog's own warnings about the plugin, in its words, and Removed is the
+// catalog's reason for taking a plugin out.
 type PluginMarketplaceEntry struct {
 	Name        string       `json:"name"`
 	Title       string       `json:"title,omitempty"`
@@ -209,6 +221,20 @@ type PluginMarketplaceEntry struct {
 	Systems     []string     `json:"systems,omitempty"`
 	Installable bool         `json:"installable"`
 	Reason      string       `json:"reason,omitempty"`
+	Unchecked   bool         `json:"unchecked,omitempty"`
+	Limit       string       `json:"limit,omitempty"`
+	Tier        string       `json:"tier,omitempty"`
+	Notes       []string     `json:"notes,omitempty"`
+	Removed     string       `json:"removed,omitempty"`
+}
+
+// PluginCatalog is a marketplace in NusaShell's own form, which a catalog kept
+// in another agent's format is turned into when it is fetched. Diagnostics name
+// the files that could not be read.
+type PluginCatalog struct {
+	Name        string                   `json:"name"`
+	Entries     []PluginMarketplaceEntry `json:"entries"`
+	Diagnostics []string                 `json:"diagnostics,omitempty"`
 }
 
 // SuggestedMarketplace is a catalog the embedded marketplace recommends the
@@ -218,6 +244,7 @@ type SuggestedMarketplace struct {
 	Title       string  `json:"title,omitempty"`
 	Description string  `json:"description,omitempty"`
 	URL         string  `json:"url"`
+	Subdir      string  `json:"subdir,omitempty"`
 	Plugins     int     `json:"plugins,omitempty"`
 	DownloadMB  float64 `json:"downloadMB,omitempty"`
 }
@@ -235,6 +262,8 @@ type PluginMCPServer struct {
 	// conversation id in, one process per room. It is a variable name, not
 	// a template: carried verbatim, never expanded.
 	ThreadEnv string `json:"threadEnv,omitempty"`
+	// Cwd is the directory a stdio server starts in; "" is the server's own.
+	Cwd string `json:"cwd,omitempty"`
 }
 
 func (s PluginMCPServer) NormalizedType() string {
@@ -332,8 +361,10 @@ var launchEnvVar = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))
 // Launch is the server as it starts: plugin variables first, then host
 // environment variables for the references that remain. user_config references
 // deliberately do not match the environment-name grammar and survive for the
-// configuration stage. Stdio servers receive the plugin variables in env, with
-// the server's own entries winning.
+// configuration stage. A variable the plugin has a setting of the same name for
+// takes the setting first. A command or directory written "./…" is the
+// plugin's own file. Stdio servers receive the plugin variables in env, with the
+// server's own entries winning.
 func (s PluginMCPServer) Launch(v PluginVars, environ []string) PluginMCPServer {
 	values := map[string]string{}
 	for _, entry := range environ {
@@ -360,6 +391,10 @@ func (s PluginMCPServer) Launch(v PluginVars, environ []string) PluginMCPServer 
 			if len(parts) != 3 {
 				return token
 			}
+			if value := v.Config[parts[1]]; value != "" {
+				held = append(held, value)
+				return "\x00userconfig" + strconv.Itoa(len(held)-1) + "\x00"
+			}
 			if value, ok := values[parts[1]]; ok {
 				return value
 			}
@@ -370,14 +405,24 @@ func (s PluginMCPServer) Launch(v PluginVars, environ []string) PluginMCPServer 
 		}
 		return masked
 	}
-	out := PluginMCPServer{Type: s.Type, Command: expand(s.Command), URL: expand(s.URL), ThreadEnv: s.ThreadEnv}
+	own := func(text string) string {
+		if rel, ok := strings.CutPrefix(text, "./"); ok && v.Root != "" {
+			return filepath.Join(v.Root, filepath.FromSlash(rel))
+		}
+		return text
+	}
+	out := PluginMCPServer{Type: s.Type, Command: own(expand(s.Command)), URL: expand(s.URL), ThreadEnv: s.ThreadEnv, Cwd: own(expand(s.Cwd))}
 	out.Args = make([]string, len(s.Args))
 	for i, arg := range s.Args {
 		out.Args[i] = expand(arg)
 	}
 	out.Env = make(map[string]string, len(s.Env))
 	for name, value := range s.Env {
-		out.Env[name] = expand(value)
+		// An optional variable nobody set stays unset: handing it over empty
+		// would override the server's own default.
+		if value := expand(value); value != "" || launchEnvVar.FindString(s.Env[name]) != s.Env[name] || s.Env[name] == "" {
+			out.Env[name] = value
+		}
 	}
 	out.Headers = make(map[string]string, len(s.Headers))
 	for name, value := range s.Headers {
@@ -390,6 +435,35 @@ func (s PluginMCPServer) Launch(v PluginVars, environ []string) PluginMCPServer 
 	}
 	return out
 }
+
+// EnvSettings are the values the server expects from the owner's environment,
+// by name: each ${NAME} without a fallback in its env and headers, except the
+// plugin's own variables and the ones a desktop session sets. A header cannot
+// be sent without its value, so that one is required; a name that reads like a
+// credential is sensitive.
+func (s PluginMCPServer) EnvSettings() []PluginUserConfig {
+	required := map[string]bool{}
+	for i, values := range []map[string]string{s.Env, s.Headers} {
+		for _, value := range values {
+			for _, parts := range launchEnvVar.FindAllStringSubmatch(value, -1) {
+				if name := parts[1]; !strings.Contains(parts[0], ":-") && envSettingName.MatchString(name) && !hostSessionEnv.MatchString(name) {
+					required[name] = required[name] || i == 1
+				}
+			}
+		}
+	}
+	out := make([]PluginUserConfig, 0, len(required))
+	for _, name := range slices.Sorted(maps.Keys(required)) {
+		out = append(out, PluginUserConfig{Key: name, Type: "string", Sensitive: credentialEnv.MatchString(name), Required: required[name]})
+	}
+	return out
+}
+
+var (
+	envSettingName = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	hostSessionEnv = regexp.MustCompile(`^((CLAUDE_|CURSOR_)?PLUGIN_(ROOT|DATA)|XDG_.*|DBUS_.*|HOME|PATH|USER|SHELL|LANG|TMPDIR|TEMP|TMP|DISPLAY|WAYLAND_DISPLAY|APPDATA|LOCALAPPDATA|USERPROFILE)$`)
+	credentialEnv  = regexp.MustCompile(`(^|_)(KEY|TOKEN|SECRET|PASSWORD|PASS|PAT|CREDENTIALS?|AUTH)(_|$)`)
+)
 
 // PluginConfigValues are the stored or effective user-config values by key.
 type PluginConfigValues map[string]string

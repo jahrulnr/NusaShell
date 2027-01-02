@@ -17,6 +17,8 @@ import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { PLUGIN_MCP_PROGRAMS, PLUGIN_MCP_ADDRESSES } from '../lib/disclosures.js';
 import { Button, Dialog, ExternalLink, Spinner, TextInput, Toggle } from './ui.js';
 import { PluginAccounts } from './pluginaccounts.js';
+import { CatalogLimit, CatalogNotes } from './plugincatalog.js';
+import { ToolPrompt, missingPrograms } from './plugintool.js';
 
 const arr = (x) => Array.isArray(x) ? x : [];
 export const LONG_COPY = 'Downloading… this can take a minute.';
@@ -44,6 +46,10 @@ export const pluginNeedsDialog = (p) => !!p?.accountScoped || pluginConfigMissin
 
 const firstStep = (p) => (p?.accountScoped ? 'accounts' : pluginConfigMissing(p) ? 'settings' : pluginHasReview(p) ? 'review' : 'connecting');
 
+// A portable package names every value its servers read, needed or not, and
+// says nothing about which. A fresh install shows that form once.
+const stepAfterInstall = (p) => (p?.format === 'agent-plugins' && arr(p.config).some((r) => !r.set && !r.default) ? 'settings' : firstStep(p));
+
 const countsLine = (p) => {
   const skills = arr(p?.components?.skills).length;
   const commands = arr(p?.components?.commands).length;
@@ -62,6 +68,8 @@ const mbNum = (bytes) => {
   const mb = Math.round((bytes || 0) / 1048576);
   return mb > 0 ? String(mb) : '<1';
 };
+
+const orderedRowsNeedOne = (rows) => rows.some((r) => r.required || r.missing);
 
 // ProgramStatus is the one line above the settings form (and the review
 // step's gate): the download's progress, its failure with Try again, or a
@@ -98,7 +106,7 @@ function ProgramStatus({ program, busy, onRetry }) {
 export function PluginSetup({ target, onClose, onChanged }) {
   const install = target.install || null;
   const [plugin, setPlugin] = useState(target.plugin || null);
-  const [step, setStep] = useState(install ? 'install' : target.plugin ? firstStep(target.plugin) : 'boot');
+  const [step, setStep] = useState(install ? 'install' : target.review ? 'review' : target.plugin ? firstStep(target.plugin) : 'boot');
   const [label, setLabel] = useState(target.label || target.plugin?.name || install?.label || '');
   const [drafts, setDrafts] = useState({});
   const [cleared, setCleared] = useState({});
@@ -140,6 +148,9 @@ export function PluginSetup({ target, onClose, onChanged }) {
   const orderedRows = [...configRows].sort((a, b) => Number(b.required) - Number(a.required));
   const hasConfig = configRows.length > 0;
   const { programs, addresses } = reviewParts(plugin);
+  const needs = missingPrograms(plugin);
+  const notes = arr(plugin?.catalog?.notes);
+  const allOptional = !orderedRowsNeedOne(configRows);
   const program = plugin?.program || null;
   const hasCheck = !!program?.checks;
   // The program gates the primary action until its pinned version is on
@@ -283,7 +294,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
       onChanged?.();
       applyPlugin(view);
       setLabel((l) => l || view.name);
-      setStep(firstStep(view));
+      setStep(stepAfterInstall(view));
     } catch (e) {
       setInstallError({ message: errorText(e), code: e?.code, source: install.source });
     } finally {
@@ -467,7 +478,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
   // has nothing to "check", so the hint half drops out.
   const failLine = (() => {
     if (connect?.kind === 'unreachable') return `${pname} did not answer.${hasConfig ? ' Check the address, and that it is running.' : ''}`;
-    if (connect?.kind === 'unauthorized') return `${pname} refused the sign-in.${hasConfig ? ' Check the key or token.' : ''}`;
+    if (connect?.kind === 'unauthorized') return `${pname} refused the sign-in.${hasConfig ? ' Check the key or token.' : addresses.length ? ' It may want you to sign in through the browser, which NusaShell cannot do for a plugin yet.' : ''}`;
     return `${pname} could not start.`;
   })();
 
@@ -496,7 +507,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
       return html`<${Button} key="continue" kind="primary" busy=${busy === 'config'} disabled=${!canContinue || !!busy || programGate || !!presetMatch?.blocked} onClick=${saveSettings}>${shown}</${Button}>`;
     }
     if (step === 'review') {
-      return html`${hasConfig && html`<${Button} key="back" kind="ghost" onClick=${() => setStep(backStep)}>Back</${Button}>`}<${Button} key="turnon" kind="primary" disabled=${programGate} onClick=${() => setStep('connecting')}>Turn on</${Button}>`;
+      return html`${hasConfig && html`<${Button} key="back" kind="ghost" onClick=${() => setStep(backStep)}>Back</${Button}>`}<${Button} key="turnon" kind="primary" disabled=${programGate || needs.some((n) => n.tool)} onClick=${() => setStep('connecting')}>Turn on</${Button}>`;
     }
     if (step === 'connecting' && state === 'ok') {
       return html`<${Button} key="thread" kind="ghost" onClick=${() => { onClose(); newThreadIn(''); }}>Start a thread</${Button}><${Button} key="done" kind="primary" onClick=${onClose}>Done</${Button}>`;
@@ -525,7 +536,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
     </div>`}
     ${step === 'settings' && plugin && html`<div ref=${settingsRef}>
       <h3 ref=${headingRef} tabIndex=${-1} class="text-lg font-semibold outline-none">Settings for ${pname}</h3>
-      <p class="text-muted text-sm mt-1">Fill in the required settings to finish setup.</p>
+      <p class="text-muted text-sm mt-1">${allOptional ? 'The plugin works with these values, and none is marked as required. Fill in what you have, and leave the rest empty.' : 'Fill in the required settings to finish setup.'}</p>
       <${ProgramStatus} program=${program} busy=${busy} onRetry=${retryProgram} />
       ${presetNote?.blocked && html`<p class="mt-3 text-xs text-warn">${presetNote.blocked}</p>`}
       ${presetNote && !presetNote.blocked && html`<p class="mt-3 text-xs text-muted">${presetNote.title} settings filled in.${presetNote.help && html` <${ExternalLink} href=${presetNote.help} class="text-accent hover:underline">Get an app password</${ExternalLink}>`}</p>`}
@@ -552,6 +563,12 @@ export function PluginSetup({ target, onClose, onChanged }) {
         <p class="text-muted text-sm">${PLUGIN_MCP_ADDRESSES}</p>
         <div class="mt-2 rounded-lg bg-raised border border-line p-3 font-mono text-xs flex flex-col gap-1.5">${addresses.map((a) => html`<div key=${a.name} class="break-all">${a.address}</div>`)}</div>
       </div>`}
+      ${plugin.catalog?.limit && html`<${CatalogLimit} text=${plugin.catalog.limit} class="mt-4 text-sm" />`}
+      ${notes.length > 0 && html`<div class="mt-4">
+        <p class="text-muted text-sm">Its marketplace warns:</p>
+        <${CatalogNotes} notes=${notes} class="mt-1.5 text-sm text-muted" />
+      </div>`}
+      ${needs.map((n) => html`<${ToolPrompt} key=${n.tool || n.command} need=${n} onReady=${() => { void readPlugin(); onChanged?.(); }} />`)}
       ${plugin.review && html`<p class="mt-4 text-muted text-sm">${plugin.review}</p>`}
       <${ProgramStatus} program=${program} busy=${busy} onRetry=${retryProgram} />
     </div>`}

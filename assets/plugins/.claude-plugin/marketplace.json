@@ -79,6 +79,15 @@
         "url": "https://github.com/anthropics/claude-plugins-official",
         "plugins": 316,
         "downloadMB": 10
+      },
+      {
+        "name": "hermes-agent",
+        "title": "Hermes Agent's plugin catalog",
+        "description": "Plugins reviewed by the makers of Hermes Agent. About 700 of them also run in NusaShell; the rest are made for Hermes only.",
+        "url": "https://github.com/NousResearch/hermes-agent",
+        "subdir": "plugin-catalog",
+        "plugins": 3486,
+        "downloadMB": 10
       }
     ]
   }

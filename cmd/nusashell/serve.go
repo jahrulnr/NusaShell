@@ -1702,7 +1702,7 @@ func (m mcpRuntime) Load(ctx context.Context, list []aggregate.MCPServer) {
 	ext := make([]toolmcp.External, 0, len(list))
 	for _, s := range list {
 		ext = append(ext, toolmcp.External{Name: s.Name(), Transport: s.Transport(), Command: s.Command(), Args: s.Args(),
-			Env: s.Env(), URL: s.URL(), Headers: s.Headers(), ThreadEnv: s.ThreadEnv(), Builtin: s.Builtin()})
+			Env: s.Env(), URL: s.URL(), Headers: s.Headers(), ThreadEnv: s.ThreadEnv(), Cwd: s.Cwd(), Builtin: s.Builtin()})
 	}
 	m.reg.Load(ctx, ext)
 }

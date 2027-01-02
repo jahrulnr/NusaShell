@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -24,9 +26,18 @@ import (
 // tools.
 type Fetcher struct {
 	embedded fs.FS
+	http     *http.Client
+	catalogs []catalogReader
 }
 
-func NewFetcher(embedded fs.FS) *Fetcher { return &Fetcher{embedded: embedded} }
+func NewFetcher(embedded fs.FS) *Fetcher {
+	// Every check of one catalog goes to one host, so its connections are kept.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = hermesChecks
+	f := &Fetcher{embedded: embedded, http: &http.Client{Transport: transport, Timeout: 20 * time.Second}}
+	f.catalogs = []catalogReader{f.hermesCatalog}
+	return f
+}
 
 // Fetch materializes src. Path sources are returned in place; builtin sources
 // are copied out of the embedded marketplace; git and npm sources are
@@ -72,27 +83,21 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 		return fail(&dservice.GitUnavailable{Reason: dservice.GitMissingBinary, Detail: err.Error()})
 	}
 	checkout := filepath.Join(tmp, "repo")
-	args := []string{"clone", "--quiet"}
-	if src.SHA == "" {
-		args = append(args, "--depth", "1")
-	}
-	if src.Ref != "" {
-		args = append(args, "--branch", src.Ref)
-	}
-	args = append(args, src.URL, checkout)
-	cmd := exec.CommandContext(ctx, git, args...)
-	cmd.Env = append(system.LoginEnviron(os.Environ()), "GIT_TERMINAL_PROMPT=0")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fail(fmt.Errorf("git clone: %w: %s", err, strings.TrimSpace(string(out))))
-	}
-	if src.SHA != "" {
-		cmd = exec.CommandContext(ctx, git, "-C", checkout, "checkout", "--quiet", "--detach", src.SHA)
+	run := func(args ...string) error {
+		cmd := exec.CommandContext(ctx, git, args...)
 		cmd.Env = append(system.LoginEnviron(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fail(fmt.Errorf("git checkout %s: %w: %s", src.SHA, err, strings.TrimSpace(string(out))))
+			if args[0] == "-C" {
+				args = args[2:]
+			}
+			return fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
 		}
+		return nil
 	}
-	cmd = exec.CommandContext(ctx, git, "-C", checkout, "rev-parse", "HEAD")
+	if err := clone(run, src, checkout); err != nil {
+		return fail(err)
+	}
+	cmd := exec.CommandContext(ctx, git, "-C", checkout, "rev-parse", "HEAD")
 	cmd.Env = append(system.LoginEnviron(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()
 	if err != nil {
@@ -110,6 +115,65 @@ func (f *Fetcher) Fetch(ctx context.Context, src valueobject.PluginSource) (dir,
 		return fail(err)
 	}
 	return dir, revision, cleanup, nil
+}
+
+// clone checks src out at checkout with as little download as the server
+// allows: one commit, and for a subdirectory only that directory's files. A
+// full commit id is asked for by itself, which hosts such as GitHub answer; a
+// short id, or a host that refuses, needs the whole history.
+func clone(run func(args ...string) error, src valueobject.PluginSource, checkout string) error {
+	sparse := func() error {
+		if src.Subdir == "" {
+			return nil
+		}
+		return run("-C", checkout, "sparse-checkout", "set", "--", filepath.ToSlash(filepath.Clean(filepath.FromSlash(src.Subdir))))
+	}
+	slim := []string{"--depth", "1"}
+	if src.Subdir != "" {
+		slim = append(slim, "--filter=blob:none")
+	}
+	if src.SHA == "" {
+		args := append([]string{"clone", "--quiet", "--no-checkout"}, slim...)
+		if src.Ref != "" {
+			args = append(args, "--branch", src.Ref)
+		}
+		if err := run(append(args, "--", src.URL, checkout)...); err != nil {
+			return err
+		}
+		if err := sparse(); err != nil {
+			return err
+		}
+		return run("-C", checkout, "checkout", "--quiet")
+	}
+	if src.Pinned() {
+		err := run("init", "--quiet", checkout)
+		if err == nil {
+			err = run("-C", checkout, "remote", "add", "--", "origin", src.URL)
+		}
+		if err == nil {
+			err = run(append(append([]string{"-C", checkout, "fetch", "--quiet"}, slim...), "origin", src.SHA)...)
+		}
+		if err == nil {
+			err = sparse()
+		}
+		if err == nil {
+			err = run("-C", checkout, "checkout", "--quiet", "--detach", src.SHA)
+		}
+		if err == nil {
+			return nil
+		}
+		if err := os.RemoveAll(checkout); err != nil {
+			return err
+		}
+	}
+	args := []string{"clone", "--quiet"}
+	if src.Ref != "" {
+		args = append(args, "--branch", src.Ref)
+	}
+	if err := run(append(args, "--", src.URL, checkout)...); err != nil {
+		return err
+	}
+	return run("-C", checkout, "checkout", "--quiet", "--detach", src.SHA)
 }
 
 // fetchBuiltin copies one package folder out of the embedded marketplace into

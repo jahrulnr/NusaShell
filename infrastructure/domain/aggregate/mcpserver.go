@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,6 +43,7 @@ type MCPServer struct {
 	url       string
 	headers   map[string]string
 	threadEnv string
+	cwd       string
 	enabled   bool
 	// builtin marks a server NusaShell itself contributes — the computer
 	// server — as opposed to one the owner or a plugin manages. It is the
@@ -133,7 +135,7 @@ func (s *MCPServer) SetRemote(t enum.MCPTransport, rawURL string, headers map[st
 	}
 	s.transport, s.url, s.headers = t, u.String(), maps.Clone(headers)
 	s.command, s.args, s.env = "", nil, map[string]string{}
-	s.threadEnv = ""
+	s.threadEnv, s.cwd = "", ""
 	if s.headers == nil {
 		s.headers = map[string]string{}
 	}
@@ -149,6 +151,16 @@ func (s *MCPServer) SetThreadEnv(name string) error {
 		return errors.New("threadEnv must name a stdio environment variable")
 	}
 	s.threadEnv = name
+	return nil
+}
+
+// SetCwd names the absolute directory a stdio server starts in; "" leaves it
+// where NusaShell runs. Only a plugin's server carries one.
+func (s *MCPServer) SetCwd(dir string) error {
+	if dir != "" && (s.transport != enum.MCPStdio || !filepath.IsAbs(dir)) {
+		return errors.New("the start directory must be an absolute path of a stdio server")
+	}
+	s.cwd = dir
 	return nil
 }
 
@@ -182,6 +194,7 @@ func (s MCPServer) URL() string                  { return s.url }
 func (s MCPServer) Headers() map[string]string   { return maps.Clone(s.headers) }
 func (s MCPServer) Enabled() bool                { return s.enabled }
 func (s MCPServer) ThreadEnv() string            { return s.threadEnv }
+func (s MCPServer) Cwd() string                  { return s.cwd }
 func (s MCPServer) Builtin() bool                { return s.builtin }
 func (s MCPServer) CreatedAt() time.Time         { return s.createdAt }
 func (s MCPServer) UpdatedAt() time.Time         { return s.updatedAt }
