@@ -39,6 +39,15 @@ What you did with an agent in a terminal, an editor, or another app can go on in
 
 NusaShell reads the sessions through the agent itself, so the agent must be installed and signed in. Claude and Codex with a recent ACP adapter hand over a session without opening it. Other agents open it to read it, and may start the MCP servers and hooks from their own configuration for that moment. An agent that has no way to list or hand over its sessions says so.
 
+## When NusaShell stopped in the middle of an agent's work
+
+An agent can go on after NusaShell dies or loses its connection to it, and it keeps its own record of that work. Open the thread: NusaShell reads the record and adds what is missing below a **Caught up** line. Sending the next message does the same first.
+
+- **Nothing is replaced.** What the thread showed before stays, and a call that was cut off gets its real result.
+- **Check again** reads the record once more, for an agent that was still working.
+- **If the record does not fit the thread,** nothing is added. **Open it as a thread** shows it on its own.
+- **Files the agent changed without a record** do not show here. Look at the folder's Git changes for those.
+
 ## Update an agent
 
 Open the agent in **Settings → Providers → ACP agents**. The **Updates** section checks for a new version. When there is one, **Update** installs it: NusaShell waits until the agent has finished its work, and your next message starts the new version. The download can take several minutes; you can close the window while it runs. Nothing is installed until you press **Update**.

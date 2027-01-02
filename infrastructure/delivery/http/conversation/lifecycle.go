@@ -33,7 +33,7 @@ func (s *server) applyLifecycle(ctx context.Context, info drepo.ConversationInfo
 	dto.Interruption = nil
 	dto.Continuing = s.continuing != nil && s.continuing.Continuing(info.ID)
 	if dto.Lifecycle == appconversation.LifecycleInterrupted && info.Interruption != nil {
-		dto.Interruption = &interruptionDTO{Cause: info.Interruption.Cause.String(), At: info.Interruption.At, Attempted: info.Interruption.Attempted}
+		dto.Interruption = &interruptionDTO{Cause: info.Interruption.Cause.String(), At: info.Interruption.At, Attempted: info.Interruption.Attempted, CaughtUp: info.Interruption.CaughtUp.String()}
 	}
 	if dto.Lifecycle == appconversation.LifecycleFailed && info.Failure != nil {
 		// Turn failures are provider-facing outcomes, so a 429 keeps the same

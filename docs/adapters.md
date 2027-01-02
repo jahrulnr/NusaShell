@@ -801,6 +801,24 @@ with a line that says so. The thread never holds the session's id: sharing it
 would let two clients write one session, and deleting the thread would send
 `session/delete` for the original.
 
+**Catching up after a lost turn** reads the thread's own session the same way
+(`application/job/catch_up.go`). The mark that work may be missing is the one a
+death leaves anyway: a stored `running` with no live turn. So a start does no
+extra work, and the agent is asked only when the thread is opened or gets its
+next message. For this the session's id is stored as soon as the session is
+open, not with the turn's save. `findMissed` (`missed.go`) lines the two records
+up from the end: by the last tool call both know, or else by the last prompt,
+whose text the agent keeps inside what NusaShell put around it, together with
+what came before it. White space does not count, because agents lay out a replay
+differently. What the agent says after that point must begin with what the
+thread already says; if it does not, nothing is added, since a wrong guess would
+show old work as new. Text that was cut is taken up at the start of its
+paragraph, so that code blocks and tables stay whole. Everything found is
+appended, and only a call's own "interrupted" line gives way to its real result.
+An interrupted look is repeated and finds what the first one wrote. Over
+`session/load` an agent that is still working may hand over an unfinished
+record; **Check again** reads it once more.
+
 An ACP agent reads its MCP servers when its session opens, and ACP has no
 message that changes the list of a running session: `mcpServers` travels on
 `session/new`, `session/load`, and `session/resume` alone. Every owner session

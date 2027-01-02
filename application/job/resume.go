@@ -125,6 +125,9 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err // 404 — nothing to resume
 		}
+		if conv, err = d.catchUpFirst(ctx, conv, onEvent); err != nil {
+			return err
+		}
 		// A turn whose last attempt completed already has its answer — a
 		// repeated resume would run a new turn and deliver a second reply.
 		// The recorded outcome decides, never the presence of assistant

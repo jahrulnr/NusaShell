@@ -296,6 +296,21 @@ func (f *serverFixture) api(method, path, body string) (int, []byte) {
 	return resp.StatusCode, raw
 }
 
+// skipWithoutAgents reads path, which starts a local agent, and skips the
+// test on a host that cannot run one.
+func (f *serverFixture) skipWithoutAgents(path string) {
+	f.t.Helper()
+	code, raw := f.apiGet(path)
+	if code == http.StatusOK {
+		return
+	}
+	log, _ := os.ReadFile(filepath.Join(f.base, fmt.Sprintf("server-%d-%d.log", f.port, f.starts)))
+	if strings.Contains(string(log), "workload isolation unavailable") {
+		f.t.Skip("this host cannot start local agents")
+	}
+	f.t.Fatalf("GET %s = %d %s", path, code, raw)
+}
+
 // send accepts one owner input through the real HTTP boundary — the
 // same request the web UI's composer makes.
 func (f *serverFixture) send(convID, inputID, text string) {

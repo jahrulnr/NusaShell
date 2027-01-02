@@ -63,6 +63,10 @@ type scriptedAgent struct {
 	// each of them holds.
 	kept    dservice.AgentSessionList
 	history []entity.Message
+	// reads are the "session in folder" looks at a history with the folder
+	// known, which answer history, or historyErr.
+	reads      []string
+	historyErr error
 	// beforePrompt delays the moment the scripted agent takes the prompt,
 	// holding the send open while session setup has already run.
 	beforePrompt func(context.Context) error
@@ -96,7 +100,11 @@ func (a *scriptedAgent) Prompt(ctx context.Context, p dservice.AgentPrompt, onEv
 	} else if a.rotate {
 		session = p.Conversation.AgentSession()
 	}
+	opened := p.Conversation.AgentSession() != session
 	p.Conversation.SetAgentSession(session)
+	if opened && p.SessionOpened != nil {
+		p.SessionOpened()
+	}
 	if beforePrompt != nil {
 		if err := beforePrompt(ctx); err != nil {
 			return err
@@ -201,7 +209,13 @@ func (a *scriptedAgent) Sessions(context.Context, *aggregate.Agent) (dservice.Ag
 	return a.kept, nil
 }
 
-func (a *scriptedAgent) SessionHistory(_ context.Context, _ *aggregate.Agent, sessionID string) (dservice.AgentSession, []entity.Message, error) {
+func (a *scriptedAgent) SessionHistory(_ context.Context, _ *aggregate.Agent, sessionID, folder string) (dservice.AgentSession, []entity.Message, error) {
+	if folder != "" {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.reads = append(a.reads, sessionID+" in "+folder)
+		return dservice.AgentSession{ID: sessionID, Folder: folder}, slices.Clone(a.history), a.historyErr
+	}
 	for _, s := range a.kept.Sessions {
 		if s.ID == sessionID {
 			return s, slices.Clone(a.history), nil

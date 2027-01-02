@@ -79,7 +79,19 @@ func findMissed(thread, history []entity.Message, marker string) (missed missedW
 			after = append(after, s)
 		}
 	}
-	after, ok = cutKnown(after, rest)
+	// What an earlier look added is the agent's own text, taken up somewhere
+	// in the middle of it, and stands for what the thread said before.
+	added := -1
+	for i, m := range thread[prompt+1:] {
+		if m.Event().Source == catchUpSource {
+			added = i
+		}
+	}
+	again := added >= 0 && slices.ContainsFunc(rest, func(s step) bool { return s.msg < added })
+	if again {
+		rest = slices.DeleteFunc(slices.Clone(rest), func(s step) bool { return s.msg < added })
+	}
+	after, ok = cutKnown(after, rest, again)
 	if !ok {
 		return missedWork{}, false
 	}
@@ -233,8 +245,9 @@ func promptIn(kept, said []step, prompt string) (at int, received bool) {
 }
 
 // cutKnown takes off the front of after what the thread's last steps already
-// say. ok is false when the two say different things.
-func cutKnown(after, rest []step) (left []step, ok bool) {
+// say. ok is false when the two say different things. Those steps begin where
+// after does, or, when inside is set, anywhere in its first text.
+func cutKnown(after, rest []step, inside bool) (left []step, ok bool) {
 	var said strings.Builder
 	calls, other := false, false
 	for _, s := range rest {
@@ -262,12 +275,12 @@ func cutKnown(after, rest []step) (left []step, ok bool) {
 		return nil, end == len(after) && strings.HasPrefix(have, theirs)
 	}
 	skip := len(have)
-	if !strings.HasPrefix(theirs, have) {
-		i := strings.Index(theirs, have)
-		if i < 0 {
-			return nil, false
-		}
-		skip += i
+	if inside {
+		skip += max(0, strings.LastIndex(theirs, have))
+		inside = strings.Contains(theirs, have)
+	}
+	if !inside && !strings.HasPrefix(theirs, have) {
+		return nil, false
 	}
 	if skip == 0 {
 		// Nothing was said yet; what else the thread shows is not repeated.

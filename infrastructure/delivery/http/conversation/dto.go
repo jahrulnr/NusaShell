@@ -243,6 +243,9 @@ type interruptionDTO struct {
 	// Attempted marks that an automatic resume already ran for this
 	// interruption.
 	Attempted bool `json:"attempted,omitempty"`
+	// CaughtUp is what the agent's own history said about the cut turn;
+	// omitted until it was read.
+	CaughtUp string `json:"caughtUp,omitempty"`
 }
 
 type agentOptionsDTO struct {

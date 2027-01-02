@@ -30,7 +30,7 @@ func decodeOutcome(meta metaRecord) (*valueobject.TurnFailure, *valueobject.Turn
 		if !ok {
 			return nil, nil, fmt.Errorf("unknown interruption cause %q", meta.Interruption.Cause)
 		}
-		return nil, &valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted}, nil
+		return nil, &valueobject.TurnInterruption{Cause: cause, At: meta.Interruption.At, Attempted: meta.Interruption.Attempted, CaughtUp: enum.ParseCatchUp(meta.Interruption.CaughtUp)}, nil
 	}
 	return nil, nil, nil
 }

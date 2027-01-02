@@ -880,7 +880,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, History: writeHistory, Workspace: dir, Inputs: promptInputs, ReadThrough: conv.AgentReadThrough(), Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, LearnedSkills: learned, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, SessionOpened: func() { d.keepSession(ctx, conv) }, History: writeHistory, Workspace: dir, Inputs: promptInputs, ReadThrough: conv.AgentReadThrough(), Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, LearnedSkills: learned, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own

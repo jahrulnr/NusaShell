@@ -16,6 +16,9 @@ type TurnInterruption struct {
 	Cause     enum.InterruptCause
 	At        time.Time
 	Attempted bool
+	// CaughtUp is what the agent's own history said after a turn whose end
+	// this side never saw; "" until it was read.
+	CaughtUp enum.CatchUp
 }
 
 // AgentNote is what an agent reads with its next prompt after a turn the

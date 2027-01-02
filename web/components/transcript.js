@@ -20,13 +20,13 @@ import { StudioReferences } from './studio-references.js';
 import { mentionIndex } from '../lib/mentions.js';
 import { ticketIndex } from '../lib/tickets.js';
 import { paneProjectId } from '../lib/place.js';
-import { editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, failureFor, dismissFailure, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioKind, referenceAction, useAsReference, studioEvidence, studioIntakeState } from '../lib/chat.js';
+import { catchUp, editMessage, isBusy, retry, selection, loadEarlier, loadHistory, answerApproval, annotationLabel, navigate, waitingPrompt, roomLine, liveStatus, honestyCard, failureFor, dismissFailure, workingBlind, isBossRoom, applyRoomInfo, storedEditBody, fileAttachments, keptFileChip, buildEditBody, uploadInto, studioKind, referenceAction, useAsReference, studioEvidence, studioIntakeState } from '../lib/chat.js';
 import { BossIntro } from './boss.js';
 import { emit, state, toast, useStore } from '../lib/store.js';
 import { openPreview, openFileLink, openDiagramLink, openDiagramKey } from './preview.js';
 import { api, errorText } from '../lib/api.js';
 import { Icon } from './icons.js';
-import { cx, Button, Checkbox, ErrorBlock, Marker, ShowMoreBar } from './ui.js';
+import { cx, Button, Checkbox, ErrorBlock, Marker, ShowMoreBar, Spinner } from './ui.js';
 import { FeedbackButtons } from './feedback.js';
 import { fallbackNoticeText, replyName } from '../lib/binding.js';
 import { switchText } from '../lib/combos.js';
@@ -408,7 +408,7 @@ export function EventCard({ room, event, text, at, steer, compact }) {
   }
   const urgent = event.severity === 'urgent';
   // The sources with a name of their own; any other shows as it is.
-  const [named, icon] = { board: ['Board', 'board'], import: ['Import', 'download'] }[event.source] || [];
+  const [named, icon] = { board: ['Board', 'board'], import: ['Import', 'download'], 'catch-up': ['Caught up', 'clock'] }[event.source] || [];
   return html`<div data-event-card=${urgent ? 'urgent' : 'routine'} role="note" aria-label=${(urgent ? 'Urgent system event: ' : 'System event: ') + (event.title || event.source)}
     class=${cx('w-full sm:max-w-[85%] self-start rounded-2xl border bg-raised overflow-hidden', urgent ? 'border-bad/40' : 'border-line')}>
     <div class=${cx('flex items-start gap-2.5 px-3 py-2', text && 'border-b', urgent ? 'bg-bad/[0.07] border-bad/25' : 'bg-hover/50 border-line')}>
@@ -1207,12 +1207,46 @@ const INTERRUPTION_TITLES = {
   'caller-gone': 'The turn was cut off',
 };
 
+// An agent may have gone on after the server died or lost it, and keeps its own
+// history of that. The card has the server look once when it shows. It answers
+// null for a cut with nothing to look for.
+function useCatchUp(room, i) {
+  const due = room.info?.runtime === 'agent' && (i.cause === 'died' || i.cause === 'transient');
+  const c = room.catchUp?.at === i.at ? room.catchUp : null;
+  useEffect(() => { if (due && !c && !i.caughtUp) catchUp(room); }, [room.id, i.at, due]);
+  if (!due) return null;
+  const who = state.agents.items.find((a) => a.id === room.info.agentId)?.name || 'The agent';
+  const again = { label: 'Check again', act: () => catchUp(room, true) };
+  if (c ? c.busy : !i.caughtUp) return { busy: true, note: `Checking what ${who} did after that…` };
+  if (c?.error) return { label: 'Try again', act: again.act, note: `${who}'s own history could not be read, so work it did after that may be missing here. ${c.error}` };
+  switch (c ? c.state : i.caughtUp) {
+    case 'added': return { ...again, note: `${who} went on after that. What it did is in the thread now.` };
+    case 'current': return { ...again, note: `${who} has nothing more in its own history. Everything it did is here.` };
+    case 'unsupported': return { note: `${who} cannot show its own history, so work it did after that may be missing here.` };
+    case 'unmatched': return {
+      label: 'Open it as a thread',
+      act: async () => {
+        try {
+          const found = c?.sessionId ? c : await api.catchUp(room.id);
+          const copy = await api.importAgentSession(found.agentId, found.sessionId);
+          navigate('#/c/' + encodeURIComponent(copy.id));
+        } catch (e) {
+          toast(errorText(e));
+        }
+      },
+      note: `${who}'s own history does not line up with this thread, so nothing was added. You can open it as a thread of its own.`,
+    };
+  }
+  return null;
+}
+
 // InterruptedCard is the honest outcome of a cut turn: what happened, and
 // for a provider room the permission that lets the harness finish it. The
 // Auto-continue checkbox is the room's pick — on, off, or inherit the
 // server default — and PATCHes autoContinue like every other annotation.
-// Agent and studio rooms get no controls: the harness cannot continue
-// their turns, so only Dismiss remains. The line under the title says why a
+// Agent and studio rooms get no such controls: the harness cannot continue
+// their turns. An agent's card says instead what the agent did after the cut
+// (useCatchUp). The line under the title says why a
 // resume will or will not run on its own — the shared AUTO_CONTINUE_LIMIT
 // sentence for a provider room whose one try is still unspent.
 export function InterruptedCard({ room }) {
@@ -1234,8 +1268,10 @@ export function InterruptedCard({ room }) {
     }
   };
   const cut = i.cause === 'restart' || i.cause === 'died' || i.cause === 'transient' || i.cause === 'no-answer';
+  const caught = useCatchUp(room, i);
   let note = '';
-  if (room.info?.continuing) note = 'Continuing automatically…';
+  if (caught) note = caught.note;
+  else if (room.info?.continuing) note = 'Continuing automatically…';
   else if (provider && cut && !i.attempted) note = `${AUTO_CONTINUE_LIMIT} Sending a message or Continue now cancels a pending attempt.`;
   else if (provider && cut) note = 'The automatic try was already used. Continue now resumes it.';
   else if (provider) note = 'Auto continue does not apply to this kind of stop. Continue now resumes it.';
@@ -1245,10 +1281,12 @@ export function InterruptedCard({ room }) {
       <${Icon} name="alert" class="text-warn mt-0.5" />
       <div class="flex-1 min-w-0">
         <div class="font-medium">${INTERRUPTION_TITLES[i.cause] || 'Turn interrupted'}</div>
-        ${note && html`<div class="text-muted mt-0.5">${note}</div>`}
+        ${note && html`<div class="text-muted mt-0.5 break-words" role=${caught ? 'status' : undefined}>${note}</div>`}
       </div>
+      ${caught?.busy && html`<${Spinner} />`}
     </div>
     <div class="flex items-center justify-end gap-3 mt-2">
+      ${caught?.act && html`<${Button} kind="ghost" onClick=${caught.act}>${caught.label}</${Button}>`}
       ${provider && html`<${Checkbox} checked=${checked} onChange=${setPick} class="text-muted">Auto continue</${Checkbox}>`}
       <${Button} kind="ghost" onClick=${() => dismissInterruption(room)}>Dismiss</${Button}>
       ${provider && html`<${Button} onClick=${() => retry(room)}><${Icon} name="refresh" size=${14} /> Continue now</${Button}>`}

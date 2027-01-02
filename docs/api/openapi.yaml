@@ -7816,6 +7816,52 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/conversations/{conversationId}/catch-up:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    post:
+      operationId: catchUpConversation
+      tags: [conversations]
+      summary: Add what an agent did after its turn was cut
+      description: |
+        For an agent thread whose last turn ended because the server died or
+        lost the connection. The server reads the session's history from the
+        agent, in a process of its own and without a prompt, and appends what
+        the thread lacks. Nothing stored before is changed or removed. The
+        answer is kept until the next turn; the thread's next message does the
+        same look first.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                again: { type: boolean, description: "Read the history once more, for an agent that was still working." }
+              additionalProperties: false
+      responses:
+        "200":
+          description: What the look came to.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, messages, results]
+                properties:
+                  state:
+                    type: string
+                    enum: ["", added, current, unmatched, unsupported]
+                    description: "Empty when the last turn was not cut that way; `unmatched` when the two records do not line up, so nothing was added."
+                  messages: { type: integer, description: Messages this request added below a system event. }
+                  results: { type: integer, description: Results this request added to calls that were cut. }
+                  agentId: { type: string, description: The agent that was asked. }
+                  sessionId: { type: string, description: "The session that was read, for `importAgentSession`." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { description: The agent needs a sign-in. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`conversation_busy`: the thread is working." }
+        "502": { description: The agent could not hand the session over. }
   /api/conversations/{conversationId}/commands:
     parameters:
       - $ref: "#/components/parameters/ConversationId"

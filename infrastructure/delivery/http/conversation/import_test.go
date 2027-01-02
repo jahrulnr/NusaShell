@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,7 @@ func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _
 
 type fakeImportSurface struct {
 	agent, session string
+	caughtUp       []string
 	preview        appconversation.ImportPreview
 	result         appconversation.ImportResult
 	err            error
@@ -61,6 +63,11 @@ type fakeImportSurface struct {
 	importCall     int
 	gotDoc         appconversation.ImportDocument
 	gotState       string
+}
+
+func (f *fakeImportSurface) CatchUp(_ context.Context, convID string, again bool) (appconversation.CatchUpView, error) {
+	f.caughtUp = append(f.caughtUp, fmt.Sprint(convID, again))
+	return appconversation.CatchUpView{State: "added", Messages: 2}, nil
 }
 
 func (f *fakeImportSurface) PreviewImport(_ context.Context, doc appconversation.ImportDocument) (appconversation.ImportPreview, error) {
@@ -896,5 +903,11 @@ func TestAgentSessionRoutes(t *testing.T) {
 	}
 	if rec := call("POST", "/api/agents/codex/sessions/import", `{}`); rec.Code != 400 {
 		t.Fatalf("an import without a session answered %d", rec.Code)
+	}
+	if rec := call("POST", "/api/conversations/c_1/catch-up", `{}`); rec.Code != 200 || rec.Body.String() != `{"state":"added","messages":2,"results":0}` {
+		t.Fatalf("catch up = %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("POST", "/api/conversations/c_1/catch-up", `{"again":true}`); rec.Code != 200 || strings.Join(fake.caughtUp, ",") != "c_1false,c_1true" {
+		t.Fatalf("catch up again = %d, asked %v", rec.Code, fake.caughtUp)
 	}
 }

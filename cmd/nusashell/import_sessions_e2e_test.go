@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,13 +54,7 @@ func TestImportSessionsInTheUI(t *testing.T) {
 	if code, raw := f.api(http.MethodPut, "/api/agents/codex", string(doc)); code != http.StatusOK {
 		t.Fatalf("PUT agent = %d %s", code, raw)
 	}
-	if code, raw := f.apiGet("/api/agents/codex/sessions"); code != http.StatusOK {
-		log, _ := os.ReadFile(filepath.Join(f.base, fmt.Sprintf("server-%d-%d.log", f.port, f.starts)))
-		if strings.Contains(string(log), "workload isolation unavailable") {
-			t.Skip("this host cannot start local agents")
-		}
-		t.Fatalf("GET sessions = %d %s", code, raw)
-	}
+	f.skipWithoutAgents("/api/agents/codex/sessions")
 
 	p := newUIPage(t, browser, f.url+"/#/settings/agents")
 	p.see("Earlier work")
