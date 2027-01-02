@@ -553,6 +553,9 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 				if entry.Unchecked {
 					fmt.Fprintln(stdout, "    not checked yet: the install looks whether NusaShell can run it")
 				}
+				if entry.Limit != "" {
+					fmt.Fprintf(stdout, "    limit: %s\n", entry.Limit)
+				}
 				for _, note := range entry.Notes {
 					fmt.Fprintf(stdout, "    note: %s\n", note)
 				}

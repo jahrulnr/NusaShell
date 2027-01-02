@@ -78,12 +78,12 @@ export function Catalog({ market, query, renderRow, empty }) {
   const filtered = !!(category || tier);
   return html`<div>
     ${own && html`<${TextInput} class="mb-3" type="search" aria-label=${`Search ${market.name}`} placeholder=${`Search ${market.total || 0} plugins`} value=${text} onInput=${(e) => set({ text: e.target.value })} />`}
-    ${(categories.length > 1 || tiers.length > 1 || filtered || hidden > 0 || all) && html`<div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted">
-      ${(categories.length > 1 || category) && html`<${Select} class="w-44" dense label="Category" value=${category} onChange=${(v) => set({ category: v })}
-        options=${[{ value: '', label: 'All categories' }, ...categories.map(([k, n]) => ({ value: k, label: `${words(k)} (${n})` }))]} />`}
-      ${(tiers.length > 1 || tier) && html`<${Select} class="w-44" dense label="Review level" value=${tier} onChange=${(v) => set({ tier: v })}
-        options=${[{ value: '', label: 'All review levels' }, ...Object.keys(TIERS).filter((k) => facts?.tiers?.[k] || k === tier).map((k) => ({ value: k, label: `${TIERS[k]} (${facts?.tiers?.[k] || 0})` }))]} />`}
-      ${(hidden > 0 || all) && html`<${Checkbox} checked=${all} onChange=${(v) => set({ all: v })}>${all ? 'Show plugins that cannot run here' : `Show ${hidden} that cannot run here`}</${Checkbox}>`}
+    ${(categories.length > 1 || tiers.length > 1 || filtered || hidden > 0 || all) && html`<div class="mb-3 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted">
+      ${(categories.length > 1 || category) && html`<${Select} class="min-w-0 sm:w-44" dense label="Category" value=${category} onChange=${(v) => set({ category: v })}
+        options=${[{ value: '', text: 'All categories' }, ...categories.map(([k, n]) => ({ value: k, text: `${words(k)} (${n})` }))]} />`}
+      ${(tiers.length > 1 || tier) && html`<${Select} class="min-w-0 sm:w-44" dense label="Review level" value=${tier} onChange=${(v) => set({ tier: v })}
+        options=${[{ value: '', text: 'All review levels' }, ...Object.keys(TIERS).filter((k) => facts?.tiers?.[k] || k === tier).map((k) => ({ value: k, text: `${TIERS[k]} (${facts?.tiers?.[k] || 0})` }))]} />`}
+      ${(hidden > 0 || all) && html`<div class="col-span-2"><${Checkbox} checked=${all} onChange=${(v) => set({ all: v })}>${all ? 'Show plugins that cannot run here' : `Show ${hidden} that cannot run here`}</${Checkbox}></div>`}
     </div>`}
     ${list.status === 'error' && !list.rows.length ? html`<${ErrorBlock} title="Could not load the plugins" message=${list.error} onRetry=${list.retry} />`
       : loading && !list.rows.length ? html`<div class="flex flex-col gap-2">${[64, 64, 64].map((h, i) => html`<div key=${i} class="skeleton rounded-xl" style=${`height:${h}px`}></div>`)}</div>`
@@ -118,6 +118,7 @@ export function EntryRow({ entry, origin, children }) {
       ${entry.description && html`<p class="text-xs text-muted mt-1 line-clamp-2">${entry.description}</p>`}
       ${!entry.installable && entry.reason && html`<p class="text-xs text-warn mt-1">${entry.reason}</p>`}
       ${entry.installable && entry.unchecked && html`<p class="text-xs text-faint mt-1">Not checked yet. NusaShell looks whether it can run this plugin before it installs anything.</p>`}
+      ${entry.limit && html`<${CatalogLimit} text=${entry.limit} class="mt-1 text-xs" />`}
       ${arr(entry.missing).map((m) => html`<p key=${m.name} class="mt-1 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px shrink-0" /><span>${m.hint || m.name}</span></p>`)}
       ${(long || notes.length > 0) && html`<${Disclosure} class="mt-1.5" label=${notes.length ? `Details and ${notes.length} warning${notes.length === 1 ? '' : 's'}` : 'Details'}>
         <div class="mt-1.5 flex flex-col gap-2 text-xs text-muted">
@@ -129,6 +130,11 @@ export function EntryRow({ entry, origin, children }) {
     </div>
     ${children}
   </div>`;
+}
+
+// CatalogLimit says what of a plugin that can be installed will not work here.
+export function CatalogLimit({ text, class: cls = '' }) {
+  return html`<p class=${cx('text-warn flex gap-1.5', cls)}><${Icon} name="alert" size=${14} class="mt-px shrink-0" /><span>${text}</span></p>`;
 }
 
 // CatalogNotes are a catalog's own warnings about one plugin, in its words.

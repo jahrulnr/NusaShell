@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,8 +19,28 @@ import (
 
 type roundTrip func(*http.Request) int
 
+// testMCP is what every mcp.json answers.
+const testMCP = `{"mcpServers":{"web":{"type":"http","url":"https://mcp.example.com"}}}`
+
 func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: f(req), Body: http.NoBody, Header: http.Header{}, Request: req}, nil
+	body := io.ReadCloser(http.NoBody)
+	if strings.HasSuffix(req.URL.Path, "/mcp.json") {
+		body = io.NopCloser(strings.NewReader(testMCP))
+	}
+	return &http.Response{StatusCode: f(req), Body: body, Header: http.Header{}, Request: req}, nil
+}
+
+func TestBrowserSignInIsOnlyForRemoteServersWithoutAKey(t *testing.T) {
+	for body, want := range map[string]bool{
+		testMCP: true,
+		`{"mcpServers":{"web":{"url":"https://mcp.example.com","headers":{"Authorization":"Bearer ${KEY}"}}}}`:    false,
+		`{"mcpServers":{"web":{"type":"stdio","command":"npx","args":["mcp-remote","https://mcp.example.com"]}}}`: false,
+		`not json`: false,
+	} {
+		if got := signsInRemotely([]byte(body)); got != want {
+			t.Errorf("signsInRemotely(%s) = %v", body, got)
+		}
+	}
 }
 
 const testSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -79,7 +100,8 @@ func TestHermesCatalogSaysWhatRunsHereAtThePinnedCommit(t *testing.T) {
 	f.http = &http.Client{Transport: roundTrip(func(req *http.Request) int {
 		asked.Add(1)
 		switch req.URL.String() {
-		case "https://raw.githubusercontent.com/acme/mono/" + testSHA + "/packages/one/plugin.json":
+		case "https://raw.githubusercontent.com/acme/mono/" + testSHA + "/packages/one/plugin.json",
+			"https://raw.githubusercontent.com/acme/mono/" + testSHA + "/packages/one/mcp.json":
 			return http.StatusOK
 		case "https://raw.githubusercontent.com/acme/busy/" + testSHA + "/plugin.json":
 			return http.StatusBadGateway
@@ -92,8 +114,8 @@ func TestHermesCatalogSaysWhatRunsHereAtThePinnedCommit(t *testing.T) {
 		p.Source != (valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: "https://github.com/acme/mono", SHA: testSHA, Subdir: "packages/one", Format: enum.PluginFormatAgentPlugins}) {
 		t.Fatalf("portable = %+v", p)
 	}
-	if want := []string{hermesOAuth, "Needs a phone: it has to be on.", "Plain words."}; fmt.Sprint(p.Notes) != fmt.Sprint(want) {
-		t.Fatalf("notes = %q", p.Notes)
+	if want := []string{"Needs a phone: it has to be on.", "Plain words."}; fmt.Sprint(p.Notes) != fmt.Sprint(want) || p.Limit != hermesOAuth {
+		t.Fatalf("notes = %q, limit = %q", p.Notes, p.Limit)
 	}
 	if n := got["native"]; n.Installable || n.Unchecked || n.Reason != hermesNative || len(n.Notes) != 1 {
 		t.Fatalf("native = %+v", n)

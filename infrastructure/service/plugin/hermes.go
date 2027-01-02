@@ -2,6 +2,7 @@ package serviceplugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +31,7 @@ const HermesMarketplace = "hermes-agent"
 
 const (
 	hermesNative = "Made for Hermes only. It runs inside Hermes Agent itself, so NusaShell cannot start it."
-	hermesOAuth  = "Its description mentions signing in through the browser (OAuth). NusaShell cannot do that for a plugin's server yet, so parts that need it will not connect."
+	hermesOAuth  = "It mentions a sign-in through the browser (OAuth). NusaShell cannot do that for a plugin's server yet, so its tools may not connect."
 	// hermesChecks is how many entries are looked up at once, and
 	// hermesCheckTime how long an add or a refresh waits for all of them.
 	hermesChecks    = 24
@@ -83,10 +84,10 @@ func (f *Fetcher) hermesCatalog(ctx context.Context, dir string, previous []valu
 	if err != nil {
 		return catalog, false, err
 	}
-	known := make(map[valueobject.PluginSource]bool, len(previous))
+	known := make(map[valueobject.PluginSource]valueobject.PluginMarketplaceEntry, len(previous))
 	for _, entry := range previous {
 		if !entry.Unchecked && entry.Source.Pinned() {
-			known[entry.Source] = entry.Reason != hermesNative
+			known[entry.Source] = entry
 		}
 	}
 	listed := map[string]bool{}
@@ -110,8 +111,8 @@ func (f *Fetcher) hermesCatalog(ctx context.Context, dir string, previous []valu
 		}
 		entry := hermesListing(name, raw)
 		if entry.Installable {
-			if portable, ok := known[entry.Source]; ok {
-				hermesVerdict(&entry, portable)
+			if was, ok := known[entry.Source]; ok {
+				entry.Unchecked, entry.Installable, entry.Reason, entry.Limit = false, was.Installable, was.Reason, was.Limit
 			} else {
 				ask = append(ask, len(catalog.Entries))
 			}
@@ -208,15 +209,53 @@ func hermesNotes(raw any) []string {
 
 var oauthWord = regexp.MustCompile(`(?i)\boauth\b`)
 
-func hermesVerdict(entry *valueobject.PluginMarketplaceEntry, portable bool) {
-	entry.Unchecked, entry.Installable = false, portable
+// checkHermesEntry asks whether the entry's pinned commit is a portable
+// package. The catalog states nowhere that a server wants a browser sign-in, so
+// for a description that mentions one the package's servers are read too: a
+// program signs in by itself, and a header carries a key instead.
+func (f *Fetcher) checkHermesEntry(ctx context.Context, entry *valueobject.PluginMarketplaceEntry) error {
+	file, ok := rawFile(entry.Source, "plugin.json")
+	if !ok {
+		return nil
+	}
+	_, portable, err := f.ask(ctx, http.MethodHead, file)
+	if err != nil {
+		return err
+	}
+	limit := ""
+	if portable && oauthWord.MatchString(entry.Description) {
+		file, _ = rawFile(entry.Source, "mcp.json")
+		body, found, err := f.ask(ctx, http.MethodGet, file)
+		if err != nil {
+			return err
+		}
+		if found && signsInRemotely(body) {
+			limit = hermesOAuth
+		}
+	}
+	entry.Unchecked, entry.Installable, entry.Limit = false, portable, limit
 	if !portable {
 		entry.Reason = hermesNative
-		return
 	}
-	if oauthWord.MatchString(entry.Description) {
-		entry.Notes = append([]string{hermesOAuth}, entry.Notes...)
+	return nil
+}
+
+func signsInRemotely(body []byte) bool {
+	var file struct {
+		Servers map[string]struct {
+			URL     string         `json:"url"`
+			Headers map[string]any `json:"headers"`
+		} `json:"mcpServers"`
 	}
+	if err := json.Unmarshal(body, &file); err != nil {
+		return false
+	}
+	for _, server := range file.Servers {
+		if server.URL != "" && len(server.Headers) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // checkHermes looks each entry up at its pinned commit. An entry it gets no
@@ -230,16 +269,8 @@ func (f *Fetcher) checkHermes(ctx context.Context, entries []valueobject.PluginM
 	for range hermesChecks {
 		wg.Go(func() {
 			for i := range work {
-				file, ok := rawFile(entries[i].Source, "plugin.json")
-				if !ok {
-					continue
-				}
-				found, err := f.exists(ctx, file)
-				if errors.Is(err, errSlowDown) {
+				if err := f.checkHermesEntry(ctx, &entries[i]); errors.Is(err, errSlowDown) {
 					stop()
-				}
-				if err == nil {
-					hermesVerdict(&entries[i], found)
 				}
 			}
 		})
@@ -271,24 +302,25 @@ func rawFile(src valueobject.PluginSource, name string) (string, bool) {
 
 var errSlowDown = errors.New("the host asks to slow down")
 
-func (f *Fetcher) exists(ctx context.Context, address string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, address, nil)
+// ask reads one small file, or with HEAD only whether it is there.
+func (f *Fetcher) ask(ctx context.Context, method, address string) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, method, address, nil)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	res, err := f.http.Do(req)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<10))
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	_ = res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusOK:
-		return true, nil
-	case http.StatusNotFound:
-		return false, nil
-	case http.StatusTooManyRequests, http.StatusForbidden:
-		return false, errSlowDown
+	switch {
+	case res.StatusCode == http.StatusOK:
+		return body, err == nil, err
+	case res.StatusCode == http.StatusNotFound:
+		return nil, false, nil
+	case res.StatusCode == http.StatusTooManyRequests, res.StatusCode == http.StatusForbidden:
+		return nil, false, errSlowDown
 	}
-	return false, fmt.Errorf("%s answered %s", address, res.Status)
+	return nil, false, fmt.Errorf("%s answered %s", address, res.Status)
 }

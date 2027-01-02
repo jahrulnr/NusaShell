@@ -204,7 +204,8 @@ type PluginNeed struct {
 // PluginMarketplaceEntry is one marketplace listing after source resolution.
 // Installable false keeps the entry visible with the reason it cannot install.
 // Unchecked marks an entry whose package format the catalog does not state and
-// nobody could look up: its install looks before anything is stored. Notes are
+// nobody could look up: its install looks before anything is stored. Limit says
+// what of an installable entry will not work in NusaShell. Notes are
 // the catalog's own warnings about the plugin, in its words, and Removed is the
 // catalog's reason for taking a plugin out.
 type PluginMarketplaceEntry struct {
@@ -221,6 +222,7 @@ type PluginMarketplaceEntry struct {
 	Installable bool         `json:"installable"`
 	Reason      string       `json:"reason,omitempty"`
 	Unchecked   bool         `json:"unchecked,omitempty"`
+	Limit       string       `json:"limit,omitempty"`
 	Tier        string       `json:"tier,omitempty"`
 	Notes       []string     `json:"notes,omitempty"`
 	Removed     string       `json:"removed,omitempty"`

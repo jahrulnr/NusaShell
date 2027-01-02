@@ -17,7 +17,7 @@ import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { PLUGIN_MCP_PROGRAMS, PLUGIN_MCP_ADDRESSES } from '../lib/disclosures.js';
 import { Button, Dialog, ExternalLink, Spinner, TextInput, Toggle } from './ui.js';
 import { PluginAccounts } from './pluginaccounts.js';
-import { CatalogNotes } from './plugincatalog.js';
+import { CatalogLimit, CatalogNotes } from './plugincatalog.js';
 import { ToolPrompt, missingPrograms } from './plugintool.js';
 
 const arr = (x) => Array.isArray(x) ? x : [];
@@ -563,6 +563,7 @@ export function PluginSetup({ target, onClose, onChanged }) {
         <p class="text-muted text-sm">${PLUGIN_MCP_ADDRESSES}</p>
         <div class="mt-2 rounded-lg bg-raised border border-line p-3 font-mono text-xs flex flex-col gap-1.5">${addresses.map((a) => html`<div key=${a.name} class="break-all">${a.address}</div>`)}</div>
       </div>`}
+      ${plugin.catalog?.limit && html`<${CatalogLimit} text=${plugin.catalog.limit} class="mt-4 text-sm" />`}
       ${notes.length > 0 && html`<div class="mt-4">
         <p class="text-muted text-sm">Its marketplace warns:</p>
         <${CatalogNotes} notes=${notes} class="mt-1.5 text-sm text-muted" />

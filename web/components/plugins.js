@@ -686,7 +686,7 @@ function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket
             <button type="button" class="flex-1 min-w-0 text-left" onClick=${() => setOpenMarket(openMarket === m.name ? '' : m.name)}>
               <div class="font-medium text-sm">${m.name}</div>
               <div class="text-xs text-faint truncate mt-0.5">${sourceText(m.source)}</div>
-              <div class="text-xs text-muted mt-1">${m.total || 0} plugin${m.total === 1 ? '' : 's'}${m.usable < m.total ? `, ${m.usable} can run here` : ''}${m.updatedAt ? ` · updated ${relTime(m.updatedAt)}` : ''}</div>
+              <div class="text-xs text-muted mt-1">${m.total || 0} plugin${m.total === 1 ? '' : 's'}${m.usable < m.total ? `, ${m.usable} can run here` : ''}${m.limited > 0 ? ` (${m.limited} may not connect)` : ''}${m.updatedAt ? ` · updated ${relTime(m.updatedAt)}` : ''}</div>
               ${m.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" />${m.problem}</div>`}
             </button>
             <div class="flex gap-2 ml-auto"><${Button} disabled=${m.source?.kind === 'git' && !gitReady} busy=${localBusy === 'refresh:' + m.name} onClick=${() => refresh(m)}>Refresh</${Button}><${Button} kind="danger" busy=${localBusy === 'remove:' + m.name} onClick=${() => remove(m)}>Remove</${Button}></div>

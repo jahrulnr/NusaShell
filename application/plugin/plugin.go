@@ -186,6 +186,7 @@ type MarketplaceEntryView struct {
 	Installable      bool                     `json:"installable"`
 	Reason           string                   `json:"reason,omitempty"`
 	Unchecked        bool                     `json:"unchecked,omitempty"`
+	Limit            string                   `json:"limit,omitempty"`
 	Tier             string                   `json:"tier,omitempty"`
 	Notes            []string                 `json:"notes,omitempty"`
 	Missing          []MissingNeed            `json:"missing,omitempty"`
@@ -211,8 +212,9 @@ type ProgramEntryView struct {
 }
 
 // MarketplaceView is one marketplace. Entries are the embedded catalog's: an
-// added one may hold thousands, so it answers how many there are and the rest
-// is paged through EntryPage.
+// added one may hold thousands, so it answers how many there are, how many of them
+// run here (Usable) and how many of those with a limit, and the rest is paged
+// through EntryPage.
 type MarketplaceView struct {
 	Name      string                   `json:"name"`
 	Builtin   bool                     `json:"builtin,omitempty"`
@@ -222,6 +224,7 @@ type MarketplaceView struct {
 	Entries   []MarketplaceEntryView   `json:"entries,omitempty"`
 	Total     int                      `json:"total"`
 	Usable    int                      `json:"usable"`
+	Limited   int                      `json:"limited,omitempty"`
 	AddedAt   string                   `json:"addedAt,omitempty"`
 	UpdatedAt string                   `json:"updatedAt,omitempty"`
 }
@@ -283,9 +286,10 @@ type View struct {
 }
 
 // CatalogView is an installed plugin's marketplace entry as the owner needs it
-// beside the plugin: the catalog's own warnings, the version an update would
+// beside the plugin: what will not work here, the catalog's own warnings, the version an update would
 // bring, and why the catalog dropped the plugin, if it did.
 type CatalogView struct {
+	Limit    string   `json:"limit,omitempty"`
 	Notes    []string `json:"notes,omitempty"`
 	UpdateTo string   `json:"updateTo,omitempty"`
 	Removed  string   `json:"removed,omitempty"`
@@ -317,7 +321,7 @@ func (a *App) view(p *aggregate.Plugin) View {
 	v.Name = p.ID().Name()
 	if v.Marketplace != valueobject.RecommendedMarketplace && v.Marketplace != valueobject.DirectMarketplace {
 		if entry, found, err := a.marketplaceEntry(context.Background(), p); err == nil {
-			v.Catalog = &CatalogView{Notes: entry.Notes, Removed: entry.Removed, Gone: !found}
+			v.Catalog = &CatalogView{Limit: entry.Limit, Notes: entry.Notes, Removed: entry.Removed, Gone: !found}
 			v.Title = entry.Title
 			if entryUpdates(entry, p) {
 				v.Catalog.UpdateTo = cmp.Or(entry.Version, shortCommit(entry.Source.SHA))
@@ -529,6 +533,9 @@ func (v MarketplaceView) count(entries []MarketplaceEntryView) MarketplaceView {
 	for _, entry := range entries {
 		if entry.Installable {
 			v.Usable++
+			if entry.Limit != "" {
+				v.Limited++
+			}
 		}
 	}
 	return v
@@ -609,7 +616,7 @@ func (a *App) entryViews(market string, recommended bool, entries []valueobject.
 		row := MarketplaceEntryView{Name: entry.Name, Title: entry.Title, Description: entry.Description,
 			Version: entry.Version, Category: entry.Category, Publisher: entry.Publisher, Homepage: entry.Homepage,
 			Source: entry.Source, Needs: entry.Needs, Installable: entry.Installable, Reason: entry.Reason,
-			Unchecked: entry.Unchecked, Tier: entry.Tier, Notes: entry.Notes}
+			Unchecked: entry.Unchecked, Limit: entry.Limit, Tier: entry.Tier, Notes: entry.Notes}
 		if entry.Installable {
 			row.Missing = missing(entry)
 		}
