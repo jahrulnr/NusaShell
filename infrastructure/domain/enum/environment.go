@@ -12,6 +12,14 @@ const (
 
 func (e Environment) String() string { return string(e) }
 
+// HasTarget reports whether a binding also names one machine: an SSH target
+// or a container.
+func (e Environment) HasTarget() bool { return e == EnvironmentSSH || e == EnvironmentDocker }
+
+// InProject reports whether a thread there can belong to a project. One in a
+// container shares the project's instructions and board, not its folders.
+func (e Environment) InProject() bool { return e != EnvironmentSSH }
+
 func ParseEnvironment(v string) (Environment, bool) {
 	switch e := Environment(v); e {
 	case EnvironmentLocal, EnvironmentSSH, EnvironmentDocker:

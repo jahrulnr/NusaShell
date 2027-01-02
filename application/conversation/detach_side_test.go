@@ -131,7 +131,7 @@ func TestDetachSideInterruptsAndRetainsRoomFiles(t *testing.T) {
 	if got := upstreamCalls.Load(); got != 1 {
 		t.Fatalf("detached room reached upstream %d times, want only the interrupted turn", got)
 	}
-	if _, err := app.HostRoots(ctx, Place{ConversationID: "side"}); apperror.As(err).StatusCode() != 410 {
+	if _, err := app.OwnerPlace(ctx, Place{ConversationID: "side"}); apperror.As(err).StatusCode() != 410 {
 		t.Fatalf("terminal roots on detached sidekick err=%v, want 410", err)
 	}
 	msgs, err := app.History(ctx, "side", 0, 0)

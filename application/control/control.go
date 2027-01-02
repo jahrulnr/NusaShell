@@ -909,6 +909,15 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 		origin = enum.TurnOriginConversation
 	}
 	opts := appjob.SendOptions{Title: strings.TrimSpace(in.Title), Origin: valueobject.TurnOrigin{Kind: origin}, Relay: a.relayOrigin(ctx, self), Dispatch: in.Dispatch}
+	// A thread in a container opens threads in the same container: one that
+	// could open them on the computer would not be contained.
+	var home *drepo.ConversationInfo
+	if self != "" {
+		if info, err := a.resolve(ctx, self); err == nil && info.Environment == enum.EnvironmentDocker {
+			home = &info
+			opts.Environment, opts.EnvironmentTargetID = info.Environment, info.EnvironmentTargetID
+		}
+	}
 	agent, provider, model := in.Agent, in.Provider, in.Model
 	if strings.TrimSpace(in.Persona) != "" {
 		p, err := a.persona(ctx, in.Persona)
@@ -941,6 +950,9 @@ func (a *App) Spawn(ctx context.Context, self string, in SpawnInput) (result map
 			return nil, err
 		}
 		switch {
+		case home != nil && (d.Fusion != "" || d.Agent != ""):
+			// Neither runs in a container; the caller's own model does.
+			provider, model = home.ProviderID, home.ModelID
 		case d.Fusion != "":
 			in.Fusion = d.Fusion
 		case d.Agent != "":

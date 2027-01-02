@@ -75,8 +75,11 @@ upgrade — it does not define frames.
   `browser-login` (a saved login — saved, imported, or deleted; the
   login's id only, never its origin, username, or password), and
   `browser-profile` (a browser profile — written, cleared, or deleted;
-  the profile's name only), and `ssh-target` (a machine threads run on
-  over SSH — added, edited, or removed; a check changes nothing).
+  the profile's name only), `ssh-target` (a machine threads run on
+  over SSH — added, edited, or removed; a check changes nothing),
+  `docker-template`, and `docker-container` (added, edited, or removed;
+  also a container that stopped, or a port opened or closed; one started or
+  stopped outside NusaShell is not noticed).
   Payloads are identifiers only, never content. It carries no `seq`,
   belongs to no room, and a tab that missed it simply re-reads over
   HTTP — `GET /api/conversations`, `GET /api/projects/{id}/tickets`,
@@ -87,12 +90,15 @@ upgrade — it does not define frames.
   `GET /api/agents`, `GET /api/mcp-servers`, `GET /api/contacts`,
   `GET /api/plugins`, `GET /api/projects`, `GET /api/skills`,
   `GET /api/settings`, `GET /api/profile`, `GET /api/browser/logins`,
-  `GET /api/browser/profiles`, `GET /api/ssh-targets` — when it next looks.
+  `GET /api/browser/profiles`, `GET /api/ssh-targets`,
+  `GET /api/docker/templates`, `GET /api/docker/containers` — when it next looks.
   `offline.install` is the same kind of broadcast for the offline speech
   install's progress — see [Offline install](#offline-install).
   `computer.install` is the same kind of broadcast for the Optimus
   install's progress — see [Computer install](#computer-install), and
-  `llama.update` for the local models — see [Local models](#local-models). These
+  `llama.update` for the local models — see [Local models](#local-models),
+  and `docker.update` for builds and the installation of Docker — see
+  [Docker machines](#docker-machines). These
   notices do not make a tab observe the
   turn's stream; it sees persisted state through HTTP reads.
 - **Reloading a room.** `GET /api/conversations/{id}` and each item of
@@ -864,7 +870,8 @@ carries no `seq`, is never journaled, and has no top-level
   `"memory-suggestion"`, `"automation"`, `"watcher"`, `"persona"`,
   `"fusion"`, `"agent"`, `"mcp-server"`, `"contact"`, `"plugin"`,
   `"project"`, `"skill"`, `"setting"`, `"profile"`, `"browser-login"`,
-  `"browser-profile"`, `"ssh-target"`, or `"exec-sessions"`.
+  `"browser-profile"`, `"ssh-target"`, `"docker-template"`,
+  `"docker-container"`, or `"exec-sessions"`.
 - `id` — the changed resource: the conversation id, the ticket id, the
   provider id, the memory or learned-line id, the suggestion id, the
   automation id, the
@@ -1117,6 +1124,33 @@ steps; `total` `0` means the size is not known. `failed` carries `error`,
 mostly a stable `code`, and for a build the end of its output in `log`. An
 empty payload means the server, a version, or a model changed: read the
 state again.
+
+### Docker machines
+
+`docker.update` — a server-level notice **broadcast to every connected
+socket** while a template builds or Docker is being installed. It carries no
+`conversationId`, no `seq`, and is never journaled; a tab that missed frames
+reads `GET /api/docker` or `GET /api/docker/templates`.
+
+```json
+{
+  "type": "docker.update",
+  "payload": {
+    "id": "dtpl_4f0c",
+    "phase": "running",
+    "step": "Building",
+    "log": "#5 [2/2] RUN apt-get update\n",
+    "startedAt": "2027-01-02T06:00:00Z"
+  }
+}
+```
+
+`id` is the template's, or `setup` for the installation. `phase` is
+`running`, then `done`, `failed`, or `stopped`. `log` is the end of what was
+printed, whole in every frame, and frames of one job come at most four times a
+second. `failed` carries `error` and, when the cause is known, `code`;
+`docker_restart_computer` and `docker_restart_session` mean that setup goes on
+by itself after a restart or a new sign-in.
 
 ### Heartbeat
 

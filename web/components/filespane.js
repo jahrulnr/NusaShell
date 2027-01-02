@@ -58,7 +58,7 @@ function FilesMenu({ x, y, items, onClose }) {
   </span>`;
 }
 
-export function FilesPane({ room: r, place, roots, active = true }) {
+export function FilesPane({ room: r, place, roots, container = '', active = true }) {
   const [path, setPath] = useState('');
   const [hidden, setHiddenState] = useState(false);
   const [typed, setTyped] = useState('');
@@ -79,7 +79,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
   const [dropDir, setDropDir] = useState('');
   const [dropRow, setDropRow] = useState('');
   const listingRef = useRef(null);
-  if (!listingRef.current) listingRef.current = createFileListing();
+  if (!listingRef.current) listingRef.current = createFileListing(container);
   const listing = listingRef.current;
   const anchorRef = useRef('');
   const fileInput = useRef(null);
@@ -150,7 +150,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     const wanted = typeof saved?.path === 'string' ? saved.path : '';
     if (wanted && rootOf(roots.list, wanted)) {
       let live = true;
-      nearestListable(wanted, api.list).then(({ path: p, note }) => {
+      nearestListable(wanted, (p, opts) => api.list(p, { ...opts, container })).then(({ path: p, note }) => {
         if (!live) return;
         if (p) show(p, h, note);
         else show(roots.list[0] || '', h, true);
@@ -216,7 +216,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
   };
   // Files opened here carry their absolute path as the editor's target;
   // every other openPreview caller stays a plain preview.
-  const preview = (e) => openPreview(placeFileURL(r, e.path, place), e.name, 0, null, candidateOf(e), { path: e.path });
+  const preview = (e) => openPreview(placeFileURL(r, e.path, place), e.name, 0, null, candidateOf(e), { path: e.path, container });
   const openEntry = (e) => (e.kind === 'folder' ? go(e.path) : preview(e));
 
   // ---------- selection ----------
@@ -315,8 +315,8 @@ export function FilesPane({ room: r, place, roots, active = true }) {
   };
   const closeMenu = () => setMenu(null);
 
-  const copyRows = (paths) => { if (!listReady) return; setClipboard('copy', paths, kindsOf(paths), shown); setSelected(new Set()); };
-  const cutRows = (paths) => { if (!listReady) return; setClipboard('move', paths, kindsOf(paths), shown); setSelected(new Set()); };
+  const copyRows = (paths) => { if (!listReady) return; setClipboard('copy', paths, kindsOf(paths), shown, container); setSelected(new Set()); };
+  const cutRows = (paths) => { if (!listReady) return; setClipboard('move', paths, kindsOf(paths), shown, container); setSelected(new Set()); };
 
   const copyPath = async (e) => {
     try { await navigator.clipboard.writeText(e.path); } catch { /* clipboard refused */ }
@@ -341,7 +341,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     setSelected(new Set(paths));
     setBusy('delete');
     try {
-      await deleteFiles(paths, { permanent });
+      await deleteFiles(paths, { permanent, container });
     } catch (e2) {
       toast(fileErrorText(e2, paths.length === 1 ? baseName(paths[0]) : ''), 'error');
     } finally {
@@ -356,7 +356,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     if (!listReady || !filesSnapshot().clipboard.paths.length || busyAction() || busy) return;
     setBusy('paste');
     try {
-      await pasteClipboard(dir);
+      await pasteClipboard(dir, container);
     } catch (e) {
       toast(fileErrorText(e, dirName(dir)), 'error');
     } finally {
@@ -395,7 +395,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     ];
     // A saved thread's browser opens the file as a document tab; a draft
     // has no thread yet, so the item stays away until the first send.
-    if (!isDir && r.id) items.push({ label: 'Open in browser', icon: 'globe', run: () => void openFileInBrowser(r, e.path) });
+    if (!isDir && r.id && !container) items.push({ label: 'Open in browser', icon: 'globe', run: () => void openFileInBrowser(r, e.path) });
     if (canAttachFile(e)) items.push({ label: 'Attach', icon: 'paperclip', run: () => attachWorkspaceFile(r, e, place) });
     items.push({ label: 'Reference in message', icon: 'message', run: () => referenceInMessage(candidateOf(e)) });
     items.push({ sep: true });
@@ -431,11 +431,11 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     if (!name || !shown) { setCreating(null); focusList(); return; }
     setBusy('create');
     try {
-      const res = await api.createEntry(shown, name, kind);
+      const res = await api.createEntry(shown, name, kind, container);
       setCreating(null);
       // Other panes showing this folder refresh on the signal; this one
       // awaits its own reread for the active-row check below.
-      noteFolderChanged([shown], { skip: listing });
+      noteFolderChanged([shown], { skip: listing, container });
       await listing.refresh();
       focusList();
       if (res?.path && listing.snapshot().entries.some((x) => x.path === res.path)) setActiveKey(res.path);
@@ -443,7 +443,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
       // A new file opens in the editor directly.
       if (kind === 'file' && res?.path) {
         openPreview(placeFileURL(r, res.path, place), res.name || name, 0, null,
-          fileCandidate(roots, 'file', res), { path: res.path, now: true });
+          fileCandidate(roots, 'file', res), { path: res.path, container, now: true });
       }
     } catch (e) {
       // The input keeps the text and the message under it, focused —
@@ -483,9 +483,9 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     if (!name || name === rn.name) { setRenaming(null); focusList(); return; }
     setBusy('rename');
     try {
-      const res = await api.renameEntry(rn.path, name);
+      const res = await api.renameEntry(rn.path, name, container);
       setRenaming(null);
-      noteFolderChanged([shown], { skip: listing });
+      noteFolderChanged([shown], { skip: listing, container });
       await listing.refresh();
       focusList();
       if (res?.path) setActiveKey(res.path);
@@ -639,7 +639,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     ev.stopPropagation();
     if (skippedDir) toast(DROPPED_FOLDER_TEXT, 'info');
     if (files.length) {
-      enqueueUploads(shown, files);
+      enqueueUploads(shown, files, container);
     }
   };
   const rowDragOver = (ev, e) => {
@@ -672,13 +672,13 @@ export function FilesPane({ room: r, place, roots, active = true }) {
     }
     const { files, skippedDir } = collectDropped(ev.dataTransfer);
     if (skippedDir) toast(DROPPED_FOLDER_TEXT, 'info');
-    if (files.length) enqueueUploads(e.path, files);
+    if (files.length) enqueueUploads(e.path, files, container);
   };
   const runTransfer = async (action, paths, dir, kinds, srcDir) => {
     if (busyAction() || busy) return;
     setBusy('transfer');
     try {
-      await moveEntries({ action, paths, dir, srcDir, kinds });
+      await moveEntries({ action, paths, dir, srcDir, kinds, container });
     } catch (e2) {
       toast(fileErrorText(e2, dirName(dir)), 'error');
     } finally {
@@ -845,7 +845,7 @@ export function FilesPane({ room: r, place, roots, active = true }) {
         onChange=${(ev) => {
           const files = [...(ev.target.files || [])].map((f) => ({ name: f.name, file: f }));
           ev.target.value = '';
-          if (files.length) enqueueUploads(shown, files);
+          if (files.length) enqueueUploads(shown, files, container);
         }} />
     </div>
     ${fileUi.uploads.items.length > 0 && html`<div class="flex items-center gap-2 h-9 px-2 border-t border-line shrink-0 text-sm">

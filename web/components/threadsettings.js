@@ -9,7 +9,7 @@ import { groupCatalogModels, modelRowId } from '../lib/models.js';
 import { catalogChecked, chipName } from '../lib/binding.js';
 import { roomFusion, sideEffort } from '../lib/fusions.js';
 import { generationSummary, useStudioCaps, GenerationBody } from './studio.js';
-import { ModelBody, WorkspaceBody, EffortField, contextRing, agentModelLabel } from './pickers.js';
+import { ContainerPanel, ModelBody, RunsOnField, runsElsewhere, WorkspaceBody, EffortField, contextRing, agentModelLabel } from './pickers.js';
 import { SessionOptionsBody } from './agentbar.js';
 import { PersonaList } from './personas.js';
 import { editProject } from './projects.js';
@@ -166,15 +166,17 @@ export function ThreadSettingsChip({ room, fresh = false, studio = '', onClosed 
   const ctxText = view && !view.hollow ? view.text : '';
   // The folder half of the Workspace (or studio Output) tab: a project
   // room names its project and lists its folders read-only — edits live
-  // in project settings, and a project thread only ever runs on this
-  // computer, so it has no Runs-on or machine folder to offer.
+  // in project settings. It runs on this computer or in a container, which
+  // has a folder of its own and sees none of these.
+  const inside = project && sel.environment === 'docker' ? sel.environmentTargetId : '';
   const folderPanel = project
     ? html`<div>
+        ${!kind && !room.info?.sandboxed && runsElsewhere(s, sel, true) && html`<div class="px-3 pt-2.5"><${RunsOnField} room=${room} inProject /></div>`}
         <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
           <span class="flex-1 min-w-0 truncate text-xs text-muted">${project.name}</span>
           <button type="button" onClick=${() => editProject(project)} class="text-xs text-accent hover:underline shrink-0">Edit project</button>
         </div>
-        ${project.folders?.length > 0 && html`<ul aria-label="Project folders" class="flex flex-col gap-1 px-3 pb-3">
+        ${inside ? html`<${ContainerPanel} id=${inside} inProject />` : project.folders?.length > 0 && html`<ul aria-label="Project folders" class="flex flex-col gap-1 px-3 pb-3">
           ${project.folders.map((f, i) => html`<li key=${f} class="flex items-center gap-2 min-w-0 text-sm">
             <${Icon} name="folder" size=${14} class="shrink-0 text-faint" />
             <span class="min-w-0 flex-1 truncate text-muted" title=${f}>${f}</span>

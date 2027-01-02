@@ -26,6 +26,7 @@ import (
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	"github.com/jahrulnr/nusashell/infrastructure/service/remote"
 )
 
 const (
@@ -37,14 +38,11 @@ const (
 	keepaliveWait  = 15 * time.Second
 )
 
-// ErrConnectionLost ends a command whose connection dropped: nobody knows
-// how it ended, and it may still be running on the target.
-var ErrConnectionLost = errors.New("the SSH connection was lost; the command may still be running on the remote machine")
-
-// ErrStopUnconfirmed ends a command whose stop could not be confirmed:
-// the signals failed and the transport stayed up, so the remote process
-// may still be running.
-var ErrStopUnconfirmed = errors.New("the remote process could not be confirmed stopped")
+// How a command on the target can end without anyone knowing how.
+var (
+	ErrConnectionLost  = remote.ErrConnectionLost
+	ErrStopUnconfirmed = remote.ErrStopUnconfirmed
+)
 
 // Keys reads this machine's SSH key material.
 type Keys interface {

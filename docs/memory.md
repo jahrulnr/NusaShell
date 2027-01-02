@@ -138,6 +138,9 @@ true, and a project has threads on several machines.
   would leave the old one beside a second of the same name.
 - The index marks a machine's lines `(this machine)` only in a thread that
   runs on an SSH machine. In a local thread there is nothing to tell apart.
+- A thread in a Docker container sees the shared memories only, and what it
+  saves is shared: a container is made to be deleted, so nothing is
+  remembered about one.
 - Removing an SSH machine forgets its memories (restorable for 30 days) and
   dismisses its suggestions: no thread can run there any more.
 

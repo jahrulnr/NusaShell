@@ -352,15 +352,14 @@ type importStateInput struct {
 	// binding — kind, options, and call-owned params — so a changed
 	// options or params document cannot confirm against an older preview.
 	Studio string `json:"studio,omitempty"`
-	// The workspace/environment adjustments bind the state for callers
+	// The workspace adjustment binds the state for callers
 	// that never see the exact request bytes the transport hashes.
-	WorkspaceAdjusted   bool                `json:"workspaceAdjusted"`
-	EnvironmentFallback bool                `json:"environmentFallback"`
-	Renames             []ImportRename      `json:"renames"`
-	Fallbacks           []ImportFallback    `json:"fallbacks"`
-	Existing            *importStateVersion `json:"existing,omitempty"`
-	ExistingFP          string              `json:"existingFingerprint"`
-	Sides               []importStateSide   `json:"sides,omitempty"`
+	WorkspaceAdjusted bool                `json:"workspaceAdjusted"`
+	Renames           []ImportRename      `json:"renames"`
+	Fallbacks         []ImportFallback    `json:"fallbacks"`
+	Existing          *importStateVersion `json:"existing,omitempty"`
+	ExistingFP        string              `json:"existingFingerprint"`
+	Sides             []importStateSide   `json:"sides,omitempty"`
 }
 
 type importStateUsage struct {
@@ -399,17 +398,16 @@ func importStateDigest(comp importComputation) string {
 			Input: u.InputTokens(), CacheRead: u.CacheReadTokens(),
 			CacheWrite: u.CacheWriteTokens(), Output: u.OutputTokens(),
 		},
-		Routing:             doc.Routing,
-		MessageCount:        len(doc.Messages),
-		MessageFP:           comp.docFP,
-		MissingUploads:      comp.missingUploads,
-		UnavailableOther:    comp.unavailableOther,
-		Studio:              importStudioKey(doc.Studio, doc.StudioOptions, doc.StudioParams),
-		WorkspaceAdjusted:   comp.plan.WorkspaceAdjusted,
-		EnvironmentFallback: comp.plan.EnvironmentFallback,
-		Renames:             comp.renames,
-		Fallbacks:           comp.plan.Fallbacks,
-		ExistingFP:          comp.existingFP,
+		Routing:           doc.Routing,
+		MessageCount:      len(doc.Messages),
+		MessageFP:         comp.docFP,
+		MissingUploads:    comp.missingUploads,
+		UnavailableOther:  comp.unavailableOther,
+		Studio:            importStudioKey(doc.Studio, doc.StudioOptions, doc.StudioParams),
+		WorkspaceAdjusted: comp.plan.WorkspaceAdjusted,
+		Renames:           comp.renames,
+		Fallbacks:         comp.plan.Fallbacks,
+		ExistingFP:        comp.existingFP,
 	}
 	if comp.version != nil {
 		in.Existing = &importStateVersion{
@@ -487,10 +485,6 @@ func (app *ConversationApp) importPreview(comp importComputation) ImportPreview 
 	if comp.plan.WorkspaceAdjusted {
 		prev.Warnings = append(prev.Warnings,
 			"the exported workspace path is not carried over; the room uses this install's workspace selection")
-	}
-	if comp.plan.EnvironmentFallback {
-		prev.Warnings = append(prev.Warnings,
-			"the exported environment is not available on this install; the room imports on the default environment")
 	}
 	if comp.plan.StudioOptionsReset {
 		prev.Warnings = append(prev.Warnings,

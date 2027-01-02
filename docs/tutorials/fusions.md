@@ -13,7 +13,7 @@ Either side can be an API model or an ACP agent, so any of the four pairings wor
 5. Optionally, under **Critic**, pick a reviewer. See [Add a critic](#add-a-critic).
 6. Save.
 
-A fusion with an agent as its lead or sidekick runs on this computer only. To use a fusion on an [SSH machine](ssh-machines.md), make both of them API models. An agent critic does not keep the thread here, but it cannot review a thread on another machine.
+A fusion with an agent as its lead or sidekick runs on this computer only. To use a fusion on an [SSH machine](ssh-machines.md) or in a [container](docker-machines.md), make both of them API models. An agent critic does not keep the thread here, but it cannot review a thread on another machine.
 
 Both sides need a model or agent that is already set up: [connect a provider](connect-a-model.md) or [add an agent](use-an-agent.md) first.
 

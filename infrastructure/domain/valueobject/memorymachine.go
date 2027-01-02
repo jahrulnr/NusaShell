@@ -44,6 +44,10 @@ func MemoryMachineOf(env enum.Environment, targetID string) (MemoryMachine, erro
 		return LocalMemoryMachine(), nil
 	case enum.EnvironmentSSH:
 		return SSHMemoryMachine(targetID)
+	case enum.EnvironmentDocker:
+		// A container is going to be deleted, so nothing is remembered
+		// about it: what a thread there learns holds everywhere or nowhere.
+		return SharedMemoryMachine(), nil
 	}
 	return MemoryMachine{}, errors.New("threads in the " + env.String() + " environment have no machine to remember")
 }
@@ -75,6 +79,9 @@ func DefaultMemoryMachine(t enum.MemoryType, here MemoryMachine) MemoryMachine {
 // MemoryMachines returns the machines whose memories a thread running on
 // here sees, nearest first.
 func MemoryMachines(here MemoryMachine) []MemoryMachine {
+	if here.IsShared() {
+		return []MemoryMachine{here}
+	}
 	return []MemoryMachine{here, SharedMemoryMachine()}
 }
 

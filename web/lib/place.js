@@ -6,11 +6,14 @@ import { selection } from './chat.js';
 
 export function placeParams(r) {
   if (r.id) return { conversationId: r.id };
-  if (state.newProjectId) return { projectId: state.newProjectId };
   // A draft's place is the resolved selection's, not the raw pick's: a
   // staged machine a here-only room cannot use (project, agent, agent
   // fusion, studio) is not part of where its references and roots read.
   const sel = selection(r);
+  const inside = sel.environment === 'docker' && sel.environmentTargetId
+    ? { environment: 'docker', environmentTargetId: sel.environmentTargetId } : {};
+  if (state.newProjectId) return { projectId: state.newProjectId, ...inside };
+  if (inside.environment) return inside;
   const out = sel.workspace ? { workspace: sel.workspace } : {};
   // A draft composing on an SSH machine names its target, so file
   // references and roots read that machine's folders, not this computer's.
@@ -36,6 +39,13 @@ export function paneProjectId(r) {
 export function remotePlace(r) {
   if (r.info) return (r.info.environment || 'local') === 'ssh';
   return selection(r).environment === 'ssh';
+}
+
+// placeContainer is the container the place's files, Git, and terminal are
+// in, '' for none — read the way remotePlace reads the machine.
+export function placeContainer(r) {
+  const at = r.info || selection(r);
+  return at.environment === 'docker' ? at.environmentTargetId || '' : '';
 }
 
 // rootOf is the thread folder a path sits in, or '' when none of them holds it.

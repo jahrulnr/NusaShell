@@ -32,6 +32,64 @@ type Local struct {
 	Env []string
 	// LookPath finds the git binary; nil uses host Git discovery.
 	LookPath func(string) (string, error)
+	// elsewhere is another machine's git and work trees; nil is this one.
+	elsewhere Machine
+}
+
+// Machine is where a git that is not this computer's runs.
+type Machine interface {
+	// Git runs git with args. A nonzero exit is an error with ExitCode,
+	// and a machine without git answers GitUnavailable.
+	Git(ctx context.Context, stdout, stderr io.Writer, args ...string) error
+	// Repositories lists the work trees under root, without what the
+	// repository that holds them ignores. cut says the scan stopped early.
+	Repositories(ctx context.Context, root string, limit int) (repos []string, cut bool, err error)
+	Disk
+}
+
+// Disk is what git itself does not answer about the files of a work tree.
+type Disk interface {
+	Lstat(name string) (fs.FileInfo, error)
+	Readlink(name string) (string, error)
+	Open(name string) (io.ReadCloser, error)
+	Remove(name string) error
+}
+
+// On is the git of another machine, whose paths are written with slashes.
+func On(m Machine) Local { return Local{elsewhere: m} }
+
+type hostDisk struct{}
+
+func (hostDisk) Lstat(name string) (fs.FileInfo, error)  { return os.Lstat(name) }
+func (hostDisk) Readlink(name string) (string, error)    { return os.Readlink(name) }
+func (hostDisk) Open(name string) (io.ReadCloser, error) { return os.Open(name) }
+func (hostDisk) Remove(name string) error                { return os.Remove(name) }
+
+func (l Local) disk() Disk {
+	if l.elsewhere != nil {
+		return l.elsewhere
+	}
+	return hostDisk{}
+}
+
+// join builds a path in the work tree's own spelling; rel uses slashes.
+func (l Local) join(root, rel string) string {
+	if l.elsewhere != nil {
+		return path.Join(root, rel)
+	}
+	return filepath.Join(root, filepath.FromSlash(rel))
+}
+
+// refused answers git's own exit code, and false when git did not run.
+func refused(err error) (int, bool) {
+	var exit interface {
+		error
+		ExitCode() int
+	}
+	if errors.As(err, &exit) {
+		return exit.ExitCode(), true
+	}
+	return 0, false
 }
 
 var _ dservice.Git = Local{}
@@ -58,7 +116,7 @@ func (l Local) Locate(ctx context.Context, dir string) (dservice.GitRepo, error)
 	if _, err := l.binary(); err != nil {
 		return dservice.GitRepo{}, err
 	}
-	if _, err := os.Stat(dir); err != nil {
+	if _, err := l.disk().Lstat(dir); err != nil {
 		return dservice.GitRepo{}, &dservice.GitUnavailable{Reason: dservice.GitMissingDir, Detail: err.Error()}
 	}
 	out, msg := &capture{limit: outputLimit}, &tail{limit: messageLimit}
@@ -69,13 +127,16 @@ func (l Local) Locate(ctx context.Context, dir string) (dservice.GitRepo, error)
 		if unavailable, ok := errors.AsType[*dservice.GitUnavailable](err); ok {
 			return dservice.GitRepo{}, unavailable
 		}
-		if _, refused := errors.AsType[*exec.ExitError](err); refused {
+		if _, ok := refused(err); ok {
 			return dservice.GitRepo{}, &dservice.GitUnavailable{Reason: dservice.GitNotRepo, Detail: message(msg.bytes(), out.buf)}
 		}
 		return dservice.GitRepo{}, &dservice.GitUnavailable{Reason: dservice.GitFailed, Detail: err.Error()}
 	}
 	root := strings.TrimSuffix(string(out.buf), "\n")
-	return dservice.GitRepo{Root: filepath.FromSlash(root)}, nil
+	if l.elsewhere == nil {
+		root = filepath.FromSlash(root)
+	}
+	return dservice.GitRepo{Root: root}, nil
 }
 
 func (l Local) Status(ctx context.Context, root string) (dservice.GitStatus, error) {
@@ -147,7 +208,7 @@ func (l Local) Restore(ctx context.Context, root string, paths []string) error {
 func (l Local) Delete(ctx context.Context, root string, paths []string) error {
 	targets := make([]string, 0, len(paths))
 	for _, rel := range paths {
-		clean, full, err := worktreePath(root, rel, "git delete")
+		clean, full, err := l.worktreePath(root, rel, "git delete")
 		if err != nil {
 			return err
 		}
@@ -161,14 +222,14 @@ func (l Local) Delete(ctx context.Context, root string, paths []string) error {
 		case !exitedWith(err, 1):
 			return err
 		}
-		info, err := os.Lstat(full)
+		info, err := l.disk().Lstat(full)
 		if err == nil && info.IsDir() {
 			return &dservice.GitError{Command: "git delete", Message: strconv.Quote(rel) + " is a folder; only untracked files are deleted here"}
 		}
 		targets = append(targets, full)
 	}
 	for _, full := range targets {
-		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := l.disk().Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -180,7 +241,7 @@ func (l Local) Content(ctx context.Context, root, rel string, rev dservice.GitRe
 	case dservice.GitHead, dservice.GitIndex:
 		return l.blob(ctx, root, rel, rev, limit)
 	case dservice.GitWorktree:
-		return worktreeFile(root, rel, limit)
+		return l.worktreeFile(root, rel, limit)
 	}
 	return dservice.GitFile{}, fmt.Errorf("unknown revision %q", rev)
 }
@@ -303,13 +364,21 @@ func (l Local) environ() []string {
 	if base == nil {
 		base = system.LoginEnviron(os.Environ())
 	}
-	return append(slices.Clone(base),
-		"LC_ALL=C", "LANG=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_EDITOR=true")
+	return append(slices.Clone(base), quiet...)
 }
+
+var quiet = []string{"LC_ALL=C", "LANG=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_EDITOR=true"}
+
+// Quiet is the environment that keeps git from prompting and from taking
+// optional locks.
+func Quiet() []string { return slices.Clone(quiet) }
 
 // binary finds the git executable. A missing one is the port's unavailable
 // error, so every caller reports it the same way.
 func (l Local) binary() (string, error) {
+	if l.elsewhere != nil {
+		return "git", nil // its own run says when there is none
+	}
 	look := l.LookPath
 	if look == nil {
 		look = system.LookPath
@@ -325,11 +394,15 @@ func (l Local) binary() (string, error) {
 // 0, otherwise the error os/exec reports. --literal-pathspecs is global, so a
 // file name is never read as a glob or as pathspec magic.
 func (l Local) call(ctx context.Context, dir string, stdout, stderr io.Writer, args ...string) error {
+	args = slices.Concat([]string{"-C", dir, "--literal-pathspecs"}, args)
+	if l.elsewhere != nil {
+		return l.elsewhere.Git(ctx, stdout, stderr, args...)
+	}
 	bin, err := l.binary()
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, bin, slices.Concat([]string{"-C", dir, "--literal-pathspecs"}, args)...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = l.environ()
 	cmd.WaitDelay = waitDelay
 	cmd.Stdout = stdout
@@ -411,12 +484,12 @@ func (l Local) blob(ctx context.Context, root, rel string, rev dservice.GitRevis
 // worktreeFile reads a path from the work tree. A symbolic link reads as its
 // target text, which is what git stores for it, so the three revisions agree
 // about links too.
-func worktreeFile(root, rel string, limit int) (dservice.GitFile, error) {
-	_, full, err := worktreePath(root, rel, "git show")
+func (l Local) worktreeFile(root, rel string, limit int) (dservice.GitFile, error) {
+	_, full, err := l.worktreePath(root, rel, "git show")
 	if err != nil {
 		return dservice.GitFile{}, err
 	}
-	info, err := os.Lstat(full)
+	info, err := l.disk().Lstat(full)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return dservice.GitFile{Missing: true}, nil
 	}
@@ -425,7 +498,7 @@ func worktreeFile(root, rel string, limit int) (dservice.GitFile, error) {
 	}
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
-		target, err := os.Readlink(full)
+		target, err := l.disk().Readlink(full)
 		if err != nil {
 			return dservice.GitFile{}, err
 		}
@@ -436,7 +509,7 @@ func worktreeFile(root, rel string, limit int) (dservice.GitFile, error) {
 		// A FIFO or device would block the read; git has no content for it either.
 		return dservice.GitFile{}, &dservice.GitError{Command: "git show", Message: strconv.Quote(rel) + " is not a regular file, so there is nothing to compare"}
 	}
-	f, err := os.Open(full)
+	f, err := l.disk().Open(full)
 	if err != nil {
 		return dservice.GitFile{}, err
 	}
@@ -454,7 +527,7 @@ func worktreeFile(root, rel string, limit int) (dservice.GitFile, error) {
 // and os.Open follow links in the parents, so the path would reach outside the
 // repository. The final component is left alone; RemoveAll removes a link
 // itself, and worktreeFile reads it as its target.
-func worktreePath(root, rel, command string) (string, string, error) {
+func (l Local) worktreePath(root, rel, command string) (string, string, error) {
 	clean := path.Clean(filepath.ToSlash(rel))
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") ||
 		path.IsAbs(clean) || filepath.IsAbs(filepath.FromSlash(clean)) {
@@ -463,8 +536,8 @@ func worktreePath(root, rel, command string) (string, string, error) {
 	parts := strings.Split(clean, "/")
 	dir := root
 	for _, part := range parts[:len(parts)-1] {
-		dir = filepath.Join(dir, part)
-		info, err := os.Lstat(dir)
+		dir = l.join(dir, part)
+		info, err := l.disk().Lstat(dir)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			break
 		}
@@ -475,7 +548,7 @@ func worktreePath(root, rel, command string) (string, string, error) {
 			return "", "", &dservice.GitError{Command: command, Message: strconv.Quote(rel) + " runs through a symbolic link"}
 		}
 	}
-	return clean, filepath.Join(root, filepath.FromSlash(clean)), nil
+	return clean, l.join(root, clean), nil
 }
 
 // fileOf turns the bytes of one revision or of the work tree into a GitFile.
@@ -619,11 +692,11 @@ func fail(ctx context.Context, args []string, err error, stdout, stderr []byte) 
 	if unavailable, ok := errors.AsType[*dservice.GitUnavailable](err); ok {
 		return unavailable
 	}
-	exit, ok := errors.AsType[*exec.ExitError](err)
+	code, ok := refused(err)
 	if !ok {
 		return fmt.Errorf("git %s: %w", args[0], err)
 	}
-	return &dservice.GitError{Command: "git " + args[0], Code: exit.ExitCode(), Message: message(stderr, stdout)}
+	return &dservice.GitError{Command: "git " + args[0], Code: code, Message: message(stderr, stdout)}
 }
 
 // message is git's own words for a refusal: its stderr, or its stdout when

@@ -96,6 +96,44 @@ jobs:
           go-version-file: go.mod
       - run: go test -race -p=1 ./application/job ./application/conversation ./application/control ./infrastructure/worker ./infrastructure/repository/conversation ./infrastructure/service/tool/terminal
 
+  # Threads in containers on a real Docker, seen in a real browser, and the
+  # one-click installation on a computer that has no Docker.
+  docker:
+    name: Docker machines
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Work in containers
+        env:
+          NUSASHELL_DOCKER_TEST: '1'
+          NUSASHELL_PICTURES: ${{ runner.temp }}/pictures
+        run: |
+          mkdir -p "$NUSASHELL_PICTURES"
+          go test -v -run Docker ./cmd/nusashell
+          go test -v ./infrastructure/service/docker
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: docker-machines-pictures-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Remove Docker
+        run: |
+          sudo systemctl stop docker.socket docker.service containerd.service
+          sudo apt-get purge -y 'docker*' 'containerd*' 'moby*' >/dev/null
+          sudo rm -rf /run/docker.sock /var/run/docker.sock
+          hash -r
+          ! command -v docker
+      - name: Install it with one click
+        env:
+          NUSASHELL_DOCKER_SETUP_TEST: install
+        run: go test -v -run TestLiveInstall ./infrastructure/service/dockersetup
+
   # The published installers, run for real where the rest of the suite does not
   # go: a new terminal must find `nusashell`, and uninstall must leave PATH as
   # it was. The fresh build is served from localhost in the release layout.
@@ -113,6 +151,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -v -run "UserPath|WindowsPath" ./infrastructure/system
+      - name: Look for Docker here
+        run: go test -v ./infrastructure/service/docker ./infrastructure/service/dockersetup
       - name: Serve the build like a release
         shell: bash
         run: |
@@ -209,7 +249,7 @@ jobs:
 
   tag:
     name: Tag VERSION
-    needs: [verify, race, install-path, documentation]
+    needs: [verify, race, docker, install-path, documentation]
     # An explicit `if` replaces the implicit success() check, so keep it.
     if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest

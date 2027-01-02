@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
-	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -1026,74 +1024,12 @@ func TestImportSidekickDeleteFailureWarns(t *testing.T) {
 }
 
 // The exported workspace is a source-install path: it is never persisted.
-// A new room lands with an empty binding so the matched project or the
-// environment driver's own default applies, and both adjustments surface
-// as preview warnings bound into the state.
+// A new room lands without one, and a room that worked in a container keeps
+// saying so: it waits for a container that exists here. The adjustment
+// surfaces as a preview warning bound into the state.
 func TestImportEnvironmentNewRoomDropsWorkspace(t *testing.T) {
 	convs := &importConvs{}
 	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
-	// No environments registered: docker has no driver here.
-
-	doc := importDoc("c_new")
-	doc.Workspace = "/foreign/machine/workspace"
-	doc.Environment = enum.EnvironmentDocker
-	doc.Messages = []entity.Message{importMsg(t, "m1", "hello")}
-
-	plan, err := app.planImport(t.Context(), doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan.Document.Workspace != "" {
-		t.Fatalf("workspace = %q, want empty", plan.Document.Workspace)
-	}
-	if plan.Document.Environment != aggregate.DefaultEnvironment {
-		t.Fatalf("environment = %q, want default", plan.Document.Environment)
-	}
-	if !plan.WorkspaceAdjusted || !plan.EnvironmentFallback {
-		t.Fatalf("flags = %+v", plan)
-	}
-
-	prev, err := app.PreviewImport(t.Context(), doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sawWorkspace, sawEnv bool
-	for _, w := range prev.Warnings {
-		if strings.Contains(w, "workspace") {
-			sawWorkspace = true
-		}
-		if strings.Contains(w, "environment") {
-			sawEnv = true
-		}
-		if strings.Contains(w, "/foreign") {
-			t.Fatalf("warning echoes the source path: %q", w)
-		}
-	}
-	if !sawWorkspace || !sawEnv {
-		t.Fatalf("warnings = %v", prev.Warnings)
-	}
-
-	// A document with no workspace at all plans differently — the flags
-	// bind the adjustment into the state, not just the effective values.
-	plain := importDoc("c_new")
-	plain.Messages = doc.Messages
-	prevPlain, err := app.PreviewImport(t.Context(), plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if prevPlain.State == prev.State {
-		t.Fatal("workspace adjustment did not change the state digest")
-	}
-}
-
-// A non-default environment survives when this install registers its
-// driver — the registry is consulted, never the driver itself.
-func TestImportEnvironmentKeepsRegisteredDriver(t *testing.T) {
-	convs := &importConvs{}
-	app := importUseApp(convs, &planProjects{}, &planProviders{}, &planAgents{}, config.ModelRole{})
-	app.deps.Environments = map[enum.Environment]appjob.EnvironmentDriver{
-		enum.EnvironmentDocker: appjob.EnvironmentBundle{},
-	}
 
 	doc := importDoc("c_new")
 	doc.Workspace = "/foreign/machine/workspace"
@@ -1108,9 +1044,9 @@ func TestImportEnvironmentKeepsRegisteredDriver(t *testing.T) {
 		t.Fatalf("workspace = %q, want empty", plan.Document.Workspace)
 	}
 	if plan.Document.Environment != enum.EnvironmentDocker {
-		t.Fatalf("environment = %q, want docker kept", plan.Document.Environment)
+		t.Fatalf("environment = %q, want docker", plan.Document.Environment)
 	}
-	if !plan.WorkspaceAdjusted || plan.EnvironmentFallback {
+	if !plan.WorkspaceAdjusted {
 		t.Fatalf("flags = %+v", plan)
 	}
 
@@ -1118,10 +1054,29 @@ func TestImportEnvironmentKeepsRegisteredDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var sawWorkspace bool
 	for _, w := range prev.Warnings {
-		if strings.Contains(w, "environment") {
-			t.Fatalf("unexpected environment warning: %q", w)
+		if strings.Contains(w, "workspace") {
+			sawWorkspace = true
 		}
+		if strings.Contains(w, "/foreign") {
+			t.Fatalf("warning echoes the source path: %q", w)
+		}
+	}
+	if !sawWorkspace {
+		t.Fatalf("warnings = %v", prev.Warnings)
+	}
+
+	// A document with no workspace at all plans differently — the flags
+	// bind the adjustment into the state, not just the effective values.
+	plain := importDoc("c_new")
+	plain.Messages = doc.Messages
+	prevPlain, err := app.PreviewImport(t.Context(), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prevPlain.State == prev.State {
+		t.Fatal("workspace adjustment did not change the state digest")
 	}
 }
 
@@ -1153,7 +1108,7 @@ func TestImportEnvironmentExistingRoomKeepsTargetBinding(t *testing.T) {
 		plan.Document.EnvironmentTargetID != "ssh_node1" {
 		t.Fatalf("effective binding = %q/%q/%q", plan.Document.Workspace, plan.Document.Environment, plan.Document.EnvironmentTargetID)
 	}
-	if !plan.WorkspaceAdjusted || plan.EnvironmentFallback {
+	if !plan.WorkspaceAdjusted {
 		t.Fatalf("flags = %+v", plan)
 	}
 
@@ -1164,17 +1119,14 @@ func TestImportEnvironmentExistingRoomKeepsTargetBinding(t *testing.T) {
 	if !prev.NoOp || prev.WillOverwrite {
 		t.Fatalf("preview = %+v, want no-op", prev)
 	}
-	var sawWorkspace, sawEnv bool
+	var sawWorkspace bool
 	for _, w := range prev.Warnings {
 		if strings.Contains(w, "workspace") {
 			sawWorkspace = true
 		}
-		if strings.Contains(w, "environment") {
-			sawEnv = true
-		}
 	}
-	if !sawWorkspace || sawEnv {
-		t.Fatalf("warnings = %v, want workspace note only", prev.Warnings)
+	if !sawWorkspace {
+		t.Fatalf("warnings = %v, want the workspace note", prev.Warnings)
 	}
 }
 
@@ -1198,7 +1150,7 @@ func TestImportEnvironmentSSHSurvivesWithoutDriver(t *testing.T) {
 	if plan.Document.Environment != enum.EnvironmentSSH || plan.Document.EnvironmentTargetID != "ssh_node1" {
 		t.Fatalf("binding = %q/%q, want ssh/ssh_node1", plan.Document.Environment, plan.Document.EnvironmentTargetID)
 	}
-	if plan.Document.Workspace != "" || !plan.WorkspaceAdjusted || plan.EnvironmentFallback {
+	if plan.Document.Workspace != "" || !plan.WorkspaceAdjusted {
 		t.Fatalf("plan = %+v", plan)
 	}
 
@@ -1211,7 +1163,7 @@ func TestImportEnvironmentSSHSurvivesWithoutDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan2.Document.Environment != enum.EnvironmentSSH || plan2.Document.EnvironmentTargetID != "" || plan2.EnvironmentFallback {
+	if plan2.Document.Environment != enum.EnvironmentSSH || plan2.Document.EnvironmentTargetID != "" {
 		t.Fatalf("unbound plan = %+v", plan2.Document)
 	}
 }
@@ -1244,8 +1196,7 @@ func TestImportEnvironmentExistingSSHRoomKeepsBinding(t *testing.T) {
 }
 
 // An existing room without a workspace binding gets the same treatment
-// as a new room: the exported path drops and the environment follows the
-// driver rules.
+// as a new room: the exported path drops and the environment carries over.
 func TestImportEnvironmentExistingRoomWithoutWorkspace(t *testing.T) {
 	doc := importDoc("c1")
 	doc.Workspace = "/foreign/machine/workspace"
@@ -1269,10 +1220,10 @@ func TestImportEnvironmentExistingRoomWithoutWorkspace(t *testing.T) {
 	if plan.Document.Workspace != "" {
 		t.Fatalf("workspace = %q, want empty", plan.Document.Workspace)
 	}
-	if plan.Document.Environment != aggregate.DefaultEnvironment {
-		t.Fatalf("environment = %q, want default fallback", plan.Document.Environment)
+	if plan.Document.Environment != enum.EnvironmentDocker {
+		t.Fatalf("environment = %q, want docker", plan.Document.Environment)
 	}
-	if !plan.WorkspaceAdjusted || !plan.EnvironmentFallback {
+	if !plan.WorkspaceAdjusted {
 		t.Fatalf("flags = %+v", plan)
 	}
 }

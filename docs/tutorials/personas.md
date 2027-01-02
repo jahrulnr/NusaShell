@@ -14,7 +14,7 @@ NusaShell ships four:
 - **A new thread:** choose a chip above the composer. The question over the composer changes with it, and the thread starts on that persona. The chips appear in the default Agent mode only — image, video, and speech rooms have no persona.
 - **An existing thread:** open the thread-settings chip at the left of the composer and pick another in its **Persona** tab (on a phone the chip is the wide button next to the attach icon). The switch applies from the next turn; a turn that is running keeps the persona it started with.
 
-If the persona suggests a model, the thread moves to that model too, with the reasoning effort and upstream, or the agent's session options, the persona sets. You can still pick another model for the thread afterwards. In a new thread, going back to a persona that suggests no model also brings back the model you had. On an [SSH machine](ssh-machines.md) a suggested agent is skipped, since agents run on this computer only: the persona applies and the model stays.
+If the persona suggests a model, the thread moves to that model too, with the reasoning effort and upstream, or the agent's session options, the persona sets. You can still pick another model for the thread afterwards. In a new thread, going back to a persona that suggests no model also brings back the model you had. On an [SSH machine](ssh-machines.md) or in a [container](docker-machines.md) a suggested agent is skipped, since agents run on this computer only: the persona applies and the model stays.
 
 ## Make your own
 

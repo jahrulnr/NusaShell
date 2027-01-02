@@ -141,6 +141,7 @@ type ConversationApp struct {
 	// room must not leave the text it lifted from its files behind.
 	mediaDescriptions dservice.MediaDescriptions
 	shells            dservice.Shells
+	containerShells   func(containerID string) dservice.Shells
 	termHist          drepo.TerminalHistory
 	// ownerTerms is the detachable owner-terminal registry; nil until the
 	// first terminal use, so apps built without terminals still work.
@@ -292,6 +293,12 @@ func New(
 // environment.
 func WithSSHEnvironments(driver func(ctx context.Context, targetID string) (appjob.EnvironmentDriver, error)) Option {
 	return func(app *ConversationApp) { app.deps.SSH = driver }
+}
+
+// WithDockerEnvironments sets how a room that works in a container gets its
+// environment.
+func WithDockerEnvironments(driver func(ctx context.Context, containerID string) (appjob.EnvironmentDriver, error)) Option {
+	return func(app *ConversationApp) { app.deps.Docker = driver }
 }
 
 // WithUtilityWorkspace names the throwaway directory a utility agent's

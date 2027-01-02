@@ -1391,6 +1391,15 @@ func (h *Hub) LlamaUpdate(payload any) {
 	h.broadcastLocked(serverFrame{Type: "llama.update", Payload: payload})
 }
 
+// DockerUpdate tells every socket how a Docker job goes: an installation or
+// a template's build. It belongs to no room, so the frame is unsequenced
+// and unjournaled.
+func (h *Hub) DockerUpdate(payload any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(serverFrame{Type: "docker.update", Payload: payload})
+}
+
 // broadcastLocked delivers one unsequenced, unjournaled room-level
 // frame to every socket — the conversation.activity notice. A marshal
 // failure drops the notice, never the turn. Callers hold h.mu.

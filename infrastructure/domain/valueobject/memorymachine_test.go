@@ -1,6 +1,7 @@
 package valueobject
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -32,8 +33,9 @@ func TestMemoryMachineOfAThread(t *testing.T) {
 	if _, err := MemoryMachineOf(enum.EnvironmentSSH, ""); err == nil {
 		t.Fatal("an SSH thread without a target has a machine")
 	}
-	if _, err := MemoryMachineOf(enum.EnvironmentDocker, ""); err == nil {
-		t.Fatal("a docker thread reads as some machine")
+	box, err := MemoryMachineOf(enum.EnvironmentDocker, "dkr_1")
+	if err != nil || !box.IsShared() || !slices.Equal(MemoryMachines(box), []MemoryMachine{SharedMemoryMachine()}) {
+		t.Fatalf("thread in a container: %v %v", box, err)
 	}
 	for typ, want := range map[enum.MemoryType]MemoryMachine{
 		enum.MemoryTypeUser: SharedMemoryMachine(), enum.MemoryTypeFeedback: SharedMemoryMachine(),

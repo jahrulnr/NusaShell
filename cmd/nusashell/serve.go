@@ -34,6 +34,7 @@ import (
 	appcomputer "github.com/jahrulnr/nusashell/application/computer"
 	appcontrol "github.com/jahrulnr/nusashell/application/control"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
+	appdocker "github.com/jahrulnr/nusashell/application/docker"
 	appenhance "github.com/jahrulnr/nusashell/application/enhance"
 	appfilemanager "github.com/jahrulnr/nusashell/application/filemanager"
 	appgit "github.com/jahrulnr/nusashell/application/git"
@@ -318,6 +319,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 	})
 	eng.conversations.UseShells(shell.Local{})
+	eng.conversations.UseContainerShells(func(id string) dservice.Shells { return containerShells{eng.docker, id} })
 	eng.agents.UseShells(shell.Local{})
 	// Owner terminals keep their command history per project under the
 	// storage dir; a deleted project's history goes at the next start, so
@@ -360,6 +362,11 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	})
 	stopLlama := sync.OnceFunc(llama.Shutdown)
 	defer stopLlama()
+	eng.docker.app.UseEvents(
+		func(id string) { hub.ResourceChanged(wsconversation.ResourceChange{Kind: "docker-container", ID: id}) },
+		func(job appdocker.Job) { hub.DockerUpdate(job) })
+	stopDocker := sync.OnceFunc(eng.docker.app.Shutdown)
+	defer stopDocker()
 	channelRepo := repochannel.New(eng.db)
 	// eng.contacts is composed in wire.go beside the conversation app it
 	// serves; channels admit through it and jobs re-resolve through it.
@@ -820,7 +827,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	defer boardApp.Close()
 	// Source control reads the host's git through the place's own folders and
 	// asks the utility model for commit messages; the board is not involved.
-	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Installer: &gitlocal.Installer{}, Places: eng.conversations, Text: eng.conversations, Projects: eng.projectRepo, Log: slog.Default()})
+	gitApp := appgit.New(appgit.Options{Git: gitlocal.Local{}, Container: eng.docker.git, Installer: &gitlocal.Installer{}, Places: eng.conversations, Text: eng.conversations, Projects: eng.projectRepo, Log: slog.Default()})
 	// Instruction rewrites ask the same utility model for one plain answer
 	// and store nothing.
 	enhanceApp := appenhance.New(eng.conversations)
@@ -1176,6 +1183,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 			closeMCPTools()
 			err := eng.conversations.TerminateChildren(phaseCtx)
 			eng.ssh.pool.Close()
+			stopDocker()
 			eng.workloads.Close()
 			return err
 		},
@@ -1404,6 +1412,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		Profile:            eng.profile,
 		Personas:           eng.personas,
 		SSHTargets:         appsshtarget.New(eng.ssh.targets, eng.ssh.pool, eng.ssh.secrets, eng.forgetSSHMachine),
+		Docker:             eng.docker.app,
 		Contacts:           eng.contacts,
 		Guard:              eng.guard,
 		Telemetry:          eng.telemetry,
@@ -1438,6 +1447,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		PlanUsage:          planUsage,
 		FileTree:           fileTree,
 		FileManager:        fileManager,
+		ContainerFiles:     eng.docker.files,
 		FileConsent:        eng.fileSearch,
 		Git:                httpgit.Deps{App: gitApp},
 		Enhance:            enhanceApp,
@@ -1483,6 +1493,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(ln) }()
 	llama.Boot()
+	eng.docker.app.Boot()
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
 	go watchStalls(watchCtx)
@@ -1559,6 +1570,7 @@ func (e *engine) announceWrites(hub *wsconversation.Hub) {
 	e.skillLocal.OnChange(notice("skill"))
 	e.profileStore.OnChange(notice("profile"))
 	e.ssh.targets.OnChange(notice("ssh-target"))
+	e.docker.store.OnChange(func(kind, id string, deleted bool) { notice(kind)(id, deleted) })
 	// The room id is the notice's id: a client's exec-session list for
 	// that room re-reads on register, exit, and eviction alike.
 	e.terminals.OnChanged(func(convID string) {

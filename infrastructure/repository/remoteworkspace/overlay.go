@@ -1,4 +1,4 @@
-package reposshworkspace
+package reporemoteworkspace
 
 import (
 	"context"

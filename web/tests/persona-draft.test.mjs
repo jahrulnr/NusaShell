@@ -184,7 +184,6 @@ test('a project draft ignores its staged machine: payload, placeParams, and the 
   state.newProjectId = 'prj1';
   const r = draftOn({ environment: 'ssh', environmentTargetId: 't1', workspace: '/srv/app' });
   const s = chat.selection(r);
-  assert.equal(s.hereOnly, true, 'the project draft is not here-only');
   assert.equal(s.environment, 'local');
   assert.equal(s.environmentTargetId, '');
   assert.equal(s.workspace, '');

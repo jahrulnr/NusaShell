@@ -27,7 +27,16 @@ import (
 // Places answers the folders a place works in — *appconversation.ConversationApp
 // satisfies it.
 type Places interface {
-	HostRoots(ctx context.Context, p appconversation.Place) ([]string, error)
+	OwnerPlace(ctx context.Context, p appconversation.Place) (appconversation.OwnerPlace, error)
+}
+
+// repository is a repository and the git that serves it: this computer's,
+// or a container's own.
+type repository struct {
+	dservice.GitRepo
+	git dservice.Git
+	// project is the thread's project when the files are in a container.
+	project string
 }
 
 // Text runs one-shot text tasks and reports the utility model's window so
@@ -45,7 +54,9 @@ type Projects interface {
 }
 
 type Options struct {
-	Git       dservice.Git
+	Git dservice.Git
+	// Container answers the git inside a container; nil serves none.
+	Container func(ctx context.Context, id string) (dservice.Git, error)
 	Installer dservice.GitInstaller
 	Places    Places
 	Text      Text
@@ -58,6 +69,7 @@ type Options struct {
 // App is the source-control use case.
 type App struct {
 	git       dservice.Git
+	container func(ctx context.Context, id string) (dservice.Git, error)
 	installer dservice.GitInstaller
 	places    Places
 	text      Text
@@ -74,7 +86,7 @@ func New(o Options) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{git: o.Git, installer: o.Installer, places: o.Places, text: o.Text, projects: o.Projects, log: log}
+	return &App{git: o.Git, container: o.Container, installer: o.Installer, places: o.Places, text: o.Text, projects: o.Projects, log: log}
 }
 
 func (a *App) InstallOffer(ctx context.Context) (dservice.GitInstallOffer, error) {
@@ -206,18 +218,18 @@ var reposDiscoveryBudget = 2 * time.Second
 func (a *App) Repos(ctx context.Context, p appconversation.Place) (RepoList, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
-	roots, err := a.places.HostRoots(ctx, p)
+	at, git, err := a.at(ctx, p)
 	if err != nil {
 		return RepoList{}, err
 	}
 	discoverCtx, cancelDiscover := context.WithTimeout(ctx, reposDiscoveryBudget)
 	defer cancelDiscover()
-	out := RepoList{Roots: make([]RepoView, 0, len(roots))}
+	out := RepoList{Roots: make([]RepoView, 0, len(at.Folders))}
 	seen := map[string]bool{}
 scan:
-	for _, root := range roots {
+	for _, root := range at.Folders {
 		view := RepoView{Path: root}
-		repo, err := a.git.Locate(ctx, root)
+		repo, err := git.Locate(ctx, root)
 		switch {
 		case err == nil:
 			view.Available, view.RepoRoot = true, repo.Root
@@ -231,7 +243,7 @@ scan:
 			out.Roots = append(out.Roots, view)
 			continue
 		}
-		found, err := a.git.Discover(discoverCtx, root)
+		found, err := git.Discover(discoverCtx, root)
 		var unavailable *dservice.GitUnavailable
 		switch {
 		case isContextEnd(err) && ctx.Err() != nil:
@@ -269,7 +281,7 @@ func (a *App) Status(ctx context.Context, p appconversation.Place, root string) 
 	if err != nil {
 		return StatusView{}, err
 	}
-	st, err := a.git.Status(ctx, repo.Root)
+	st, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return StatusView{}, gitError(err)
 	}
@@ -280,14 +292,14 @@ func (a *App) Status(ctx context.Context, p appconversation.Place, root string) 
 func (a *App) Stage(ctx context.Context, p appconversation.Place, root string, paths []string) (StatusView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
-	return a.mutate(ctx, p, root, paths, stageable, a.git.Stage)
+	return a.mutate(ctx, p, root, paths, stageable, dservice.Git.Stage)
 }
 
 // Unstage drops each path's index change and keeps the working tree.
 func (a *App) Unstage(ctx context.Context, p appconversation.Place, root string, paths []string) (StatusView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
-	return a.mutate(ctx, p, root, paths, unstageable, a.git.Unstage)
+	return a.mutate(ctx, p, root, paths, unstageable, dservice.Git.Unstage)
 }
 
 // StageAll records every working-tree change in the index at once. A live
@@ -297,14 +309,14 @@ func (a *App) Unstage(ctx context.Context, p appconversation.Place, root string,
 func (a *App) StageAll(ctx context.Context, p appconversation.Place, root string) (StatusView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
-	return a.mutateAll(ctx, p, root, stageAllClear, a.git.StageAll)
+	return a.mutateAll(ctx, p, root, stageAllClear, dservice.Git.StageAll)
 }
 
 // UnstageAll drops every index change and keeps the working tree.
 func (a *App) UnstageAll(ctx context.Context, p appconversation.Place, root string) (StatusView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
-	return a.mutateAll(ctx, p, root, nil, a.git.UnstageAll)
+	return a.mutateAll(ctx, p, root, nil, dservice.Git.UnstageAll)
 }
 
 // stageAllClear is StageAll's veto over the live status: one conflicted path
@@ -320,12 +332,12 @@ func stageAllClear(st dservice.GitStatus) error {
 // veto refuse it before anything is staged, runs the port verb, and answers
 // a second reading taken after it. A nil veto stages unconditionally.
 func (a *App) mutateAll(ctx context.Context, p appconversation.Place, root string,
-	veto func(dservice.GitStatus) error, act func(context.Context, string) error) (StatusView, error) {
+	veto func(dservice.GitStatus) error, act func(dservice.Git, context.Context, string) error) (StatusView, error) {
 	listed, repo, err := a.locate(ctx, p, root)
 	if err != nil {
 		return StatusView{}, err
 	}
-	live, err := a.git.Status(ctx, repo.Root)
+	live, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return StatusView{}, gitError(err)
 	}
@@ -334,10 +346,10 @@ func (a *App) mutateAll(ctx context.Context, p appconversation.Place, root strin
 			return StatusView{}, err
 		}
 	}
-	if err := act(ctx, repo.Root); err != nil {
+	if err := act(repo.git, ctx, repo.Root); err != nil {
 		return StatusView{}, gitError(err)
 	}
-	after, err := a.git.Status(ctx, repo.Root)
+	after, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return StatusView{}, gitError(err)
 	}
@@ -350,9 +362,9 @@ func (a *App) Discard(ctx context.Context, p appconversation.Place, root string,
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
 	if untracked {
-		return a.mutate(ctx, p, root, paths, deletable, a.git.Delete)
+		return a.mutate(ctx, p, root, paths, deletable, dservice.Git.Delete)
 	}
-	return a.mutate(ctx, p, root, paths, restorable, a.git.Restore)
+	return a.mutate(ctx, p, root, paths, restorable, dservice.Git.Restore)
 }
 
 // Diff compares one path at the two revisions its live record names: the
@@ -361,15 +373,15 @@ func (a *App) Discard(ctx context.Context, p appconversation.Place, root string,
 func (a *App) Diff(ctx context.Context, p appconversation.Place, root, path string, staged bool) (DiffView, error) {
 	ctx, cancel := context.WithTimeout(ctx, localTimeout)
 	defer cancel()
-	repoRoot, before, after, err := a.diffRevisions(ctx, p, root, path, staged)
+	repo, before, after, err := a.diffRevisions(ctx, p, root, path, staged)
 	if err != nil {
 		return DiffView{}, err
 	}
-	left, err := a.git.Content(ctx, repoRoot, path, before, diffLimit)
+	left, err := repo.git.Content(ctx, repo.Root, path, before, diffLimit)
 	if err != nil {
 		return DiffView{}, gitError(err)
 	}
-	right, err := a.git.Content(ctx, repoRoot, path, after, diffLimit)
+	right, err := repo.git.Content(ctx, repo.Root, path, after, diffLimit)
 	if err != nil {
 		return DiffView{}, gitError(err)
 	}
@@ -385,7 +397,7 @@ func (a *App) DiffMedia(ctx context.Context, p appconversation.Place, root, path
 	if side != "before" && side != "after" {
 		return nil, "", apperror.New(400, "side must be before or after", nil)
 	}
-	repoRoot, before, after, err := a.diffRevisions(ctx, p, root, path, staged)
+	repo, before, after, err := a.diffRevisions(ctx, p, root, path, staged)
 	if err != nil {
 		return nil, "", err
 	}
@@ -393,7 +405,7 @@ func (a *App) DiffMedia(ctx context.Context, p appconversation.Place, root, path
 	if side == "after" {
 		revision = after
 	}
-	file, err := a.git.Content(ctx, repoRoot, path, revision, diffMediaLimit)
+	file, err := repo.git.Content(ctx, repo.Root, path, revision, diffMediaLimit)
 	if err != nil {
 		return nil, "", gitError(err)
 	}
@@ -416,23 +428,23 @@ func (a *App) DiffMedia(ctx context.Context, p appconversation.Place, root, path
 
 // diffRevisions is the shared use-case decision for which two live git
 // revisions the dialog compares.
-func (a *App) diffRevisions(ctx context.Context, p appconversation.Place, root, path string, staged bool) (string, dservice.GitRevision, dservice.GitRevision, error) {
+func (a *App) diffRevisions(ctx context.Context, p appconversation.Place, root, path string, staged bool) (repository, dservice.GitRevision, dservice.GitRevision, error) {
 	if strings.TrimSpace(path) == "" {
-		return "", "", "", apperror.New(400, "a path is required", nil)
+		return repository{}, "", "", apperror.New(400, "a path is required", nil)
 	}
 	_, repo, err := a.locate(ctx, p, root)
 	if err != nil {
-		return "", "", "", err
+		return repository{}, "", "", err
 	}
-	live, err := a.git.Status(ctx, repo.Root)
+	live, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
-		return "", "", "", gitError(err)
+		return repository{}, "", "", gitError(err)
 	}
 	before, after, ok := baseline(live.Changes, path, staged)
 	if !ok {
-		return "", "", "", changed(path)
+		return repository{}, "", "", changed(path)
 	}
-	return repo.Root, before, after, nil
+	return repo, before, after, nil
 }
 
 // Commit records the staged changes under message, then answers the commit
@@ -450,18 +462,18 @@ func (a *App) Commit(ctx context.Context, p appconversation.Place, root, message
 	if err != nil {
 		return CommitView{}, err
 	}
-	live, err := a.git.Status(ctx, repo.Root)
+	live, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return CommitView{}, gitError(err)
 	}
 	if !slices.ContainsFunc(live.Changes, unstageable) {
 		return CommitView{}, apperror.NewCoded(409, "conflict", "there is nothing staged to commit", nil)
 	}
-	made, err := a.git.Commit(ctx, repo.Root, message)
+	made, err := repo.git.Commit(ctx, repo.Root, message)
 	if err != nil {
 		return CommitView{}, gitError(err)
 	}
-	after, err := a.git.Status(ctx, repo.Root)
+	after, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return CommitView{}, gitError(err)
 	}
@@ -472,14 +484,14 @@ func (a *App) Commit(ctx context.Context, p appconversation.Place, root, message
 func (a *App) Pull(ctx context.Context, p appconversation.Place, root string) (OpView, error) {
 	ctx, cancel := context.WithTimeout(ctx, networkTimeout)
 	defer cancel()
-	return a.transfer(ctx, p, root, a.git.Pull)
+	return a.transfer(ctx, p, root, dservice.Git.Pull)
 }
 
 // Push sends the current branch to its upstream.
 func (a *App) Push(ctx context.Context, p appconversation.Place, root string) (OpView, error) {
 	ctx, cancel := context.WithTimeout(ctx, networkTimeout)
 	defer cancel()
-	return a.transfer(ctx, p, root, a.git.Push)
+	return a.transfer(ctx, p, root, dservice.Git.Push)
 }
 
 // Message asks the utility model for a commit message for the staged
@@ -501,14 +513,14 @@ func (a *App) Message(request context.Context, p appconversation.Place, root str
 	system := prompt.SystemPrompt(enum.TextTaskCommitMessage.Prompt(""))
 	budget := messageBudget(window, maxOutput, len(system))
 	readLimit := min(budget+(1<<20), maxDiffRead)
-	staged, cut, err := a.git.Staged(ctx, repo.Root, readLimit)
+	staged, cut, err := repo.git.Staged(ctx, repo.Root, readLimit)
 	if err != nil {
 		return "", gitError(err)
 	}
 	if strings.TrimSpace(staged) == "" {
 		return "", apperror.NewCoded(409, "conflict", "stage some changes first — there is nothing to describe", nil)
 	}
-	live, err := a.git.Status(ctx, repo.Root)
+	live, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return "", gitError(err)
 	}
@@ -516,12 +528,12 @@ func (a *App) Message(request context.Context, p appconversation.Place, root str
 	if live.Detached {
 		branch = "(detached)"
 	}
-	commits, err := a.git.RecentCommits(ctx, repo.Root, messageCommits)
+	commits, err := repo.git.RecentCommits(ctx, repo.Root, messageCommits)
 	if err != nil {
 		a.log.Warn("recent commits unreadable; generating the message without them", "error", err)
 		commits = nil
 	}
-	stats, err := a.git.StagedStat(ctx, repo.Root)
+	stats, err := repo.git.StagedStat(ctx, repo.Root)
 	if err != nil {
 		return "", gitError(err)
 	}
@@ -532,12 +544,20 @@ func (a *App) Message(request context.Context, p appconversation.Place, root str
 	if err != nil {
 		return "", err
 	}
+	owners := dservice.ProjectsHolding(projects, listed, repo.Root)
+	if repo.git != a.git {
+		// A path in a container says nothing about a folder here.
+		owners = nil
+		if repo.project != "" {
+			owners = []string{repo.project}
+		}
+	}
 	// The call outlives the request that started it: a browser can drop a
 	// silent connection while the model writes, and the same question asked
 	// again joins the running call instead of paying for a second one. The
 	// prompt is part of the key, so a changed index is a new call.
-	call := dservice.WithContentOf(dservice.WithoutProjectContent(context.WithoutCancel(ctx)), dservice.ProjectsHolding(projects, listed, repo.Root)...)
-	key := strings.Join([]string{p.ConversationID, listed, repo.Root, user}, "\x00")
+	call := dservice.WithContentOf(dservice.WithoutProjectContent(context.WithoutCancel(ctx)), owners...)
+	key := strings.Join([]string{p.ConversationID, p.TargetID, listed, repo.Root, user}, "\x00")
 	// The task's time limit (enum.TextTaskCommitMessage) stays under the ten
 	// minutes the browser waits, and above the provider adapters' own idle
 	// limits, so a slow model finishes and a stalled one fails with its own
@@ -563,54 +583,56 @@ func (a *App) Message(request context.Context, p appconversation.Place, root str
 	return message, nil
 }
 
+// at answers the place's folders and the git that serves them.
+func (a *App) at(ctx context.Context, p appconversation.Place) (appconversation.OwnerPlace, dservice.Git, error) {
+	at, err := a.places.OwnerPlace(ctx, p)
+	if err != nil || at.Container == "" {
+		return at, a.git, err
+	}
+	if a.container == nil {
+		return at, nil, apperror.NewCoded(400, "remote_thread", "this thread works in a container", nil)
+	}
+	git, err := a.container(ctx, at.Container)
+	return at, git, err
+}
+
 // locate resolves root to the place's own folder and to the repository git
 // reports for it. The place's spelling is kept, so answers name the folder the
-// way the place lists it.
-func (a *App) locate(ctx context.Context, p appconversation.Place, root string) (string, dservice.GitRepo, error) {
-	listed, err := a.placeFolder(ctx, p, root)
-	if err != nil {
-		return "", dservice.GitRepo{}, err
-	}
-	repo, err := a.git.Locate(ctx, listed)
-	if err != nil {
-		return "", dservice.GitRepo{}, gitError(err)
-	}
-	return listed, repo, nil
-}
-
-// placeFolder returns the place's own spelling of root. Both sides are cleaned
-// before they are compared, so a trailing slash does not matter.
-func (a *App) placeFolder(ctx context.Context, p appconversation.Place, root string) (string, error) {
+// way the place lists it: one of its folders, or a repository nested in one.
+func (a *App) locate(ctx context.Context, p appconversation.Place, root string) (string, repository, error) {
 	if strings.TrimSpace(root) == "" {
-		return "", notPlaceFolder()
+		return "", repository{}, notPlaceFolder()
 	}
-	roots, err := a.places.HostRoots(ctx, p)
+	at, git, err := a.at(ctx, p)
 	if err != nil {
-		return "", err
+		return "", repository{}, err
 	}
-	want := filepath.Clean(root)
-	for _, listed := range roots {
-		if filepath.Clean(listed) == want {
-			return listed, nil
+	out := repository{git: git}
+	if at.Container != "" {
+		out.project = at.ProjectID
+	}
+	want := at.Clean(root)
+	for _, listed := range at.Folders {
+		if at.Clean(listed) == want {
+			if out.GitRepo, err = git.Locate(ctx, listed); err != nil {
+				return "", repository{}, gitError(err)
+			}
+			return listed, out, nil
 		}
 	}
-	for _, listed := range roots {
-		if !within(listed, want) {
+	for _, listed := range at.Folders {
+		// A nested repository is accepted only when git reports the path as
+		// its own root, so a subfolder of another repository or a symlink
+		// out of the folder is refused.
+		if !at.Within(listed, want) {
 			continue
 		}
-		if repo, err := a.git.Locate(ctx, want); err == nil && filepath.Clean(repo.Root) == want {
-			return want, nil
+		if repo, err := git.Locate(ctx, want); err == nil && at.Clean(repo.Root) == want {
+			out.GitRepo = repo
+			return want, out, nil
 		}
 	}
-	return "", notPlaceFolder()
-}
-
-// within reports whether path lies under folder, by its spelling. A nested
-// repository is accepted only when git reports the path as its own root, so
-// a subfolder of another repository or a symlink out of the folder is refused.
-func within(folder, path string) bool {
-	rel, err := filepath.Rel(filepath.Clean(folder), path)
-	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return "", repository{}, notPlaceFolder()
 }
 
 func notPlaceFolder() error {
@@ -622,7 +644,7 @@ func notPlaceFolder() error {
 // batch is checked before the port is called. The answer is a second reading,
 // taken after the operation.
 func (a *App) mutate(ctx context.Context, p appconversation.Place, root string, paths []string,
-	holds func(dservice.GitChange) bool, act func(context.Context, string, []string) error) (StatusView, error) {
+	holds func(dservice.GitChange) bool, act func(dservice.Git, context.Context, string, []string) error) (StatusView, error) {
 	if err := checkBatch(paths); err != nil {
 		return StatusView{}, err
 	}
@@ -630,7 +652,7 @@ func (a *App) mutate(ctx context.Context, p appconversation.Place, root string, 
 	if err != nil {
 		return StatusView{}, err
 	}
-	live, err := a.git.Status(ctx, repo.Root)
+	live, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return StatusView{}, gitError(err)
 	}
@@ -639,10 +661,10 @@ func (a *App) mutate(ctx context.Context, p appconversation.Place, root string, 
 			return StatusView{}, changed(path)
 		}
 	}
-	if err := act(ctx, repo.Root, paths); err != nil {
+	if err := act(repo.git, ctx, repo.Root, paths); err != nil {
 		return StatusView{}, gitError(err)
 	}
-	after, err := a.git.Status(ctx, repo.Root)
+	after, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return StatusView{}, gitError(err)
 	}
@@ -652,16 +674,16 @@ func (a *App) mutate(ctx context.Context, p appconversation.Place, root string, 
 // transfer runs a network command over the repository and answers its output
 // with a fresh reading.
 func (a *App) transfer(ctx context.Context, p appconversation.Place, root string,
-	run func(context.Context, string) (string, error)) (OpView, error) {
+	run func(dservice.Git, context.Context, string) (string, error)) (OpView, error) {
 	listed, repo, err := a.locate(ctx, p, root)
 	if err != nil {
 		return OpView{}, err
 	}
-	out, err := run(ctx, repo.Root)
+	out, err := run(repo.git, ctx, repo.Root)
 	if err != nil {
 		return OpView{}, gitError(err)
 	}
-	after, err := a.git.Status(ctx, repo.Root)
+	after, err := repo.git.Status(ctx, repo.Root)
 	if err != nil {
 		return OpView{}, gitError(err)
 	}

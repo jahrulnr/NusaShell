@@ -29,6 +29,13 @@ func ToolFailureText(err error) string {
 	if machine, ok := errors.AsType[*dservice.SSHConnectError](err); ok {
 		return "error: cannot use the SSH machine " + strconv.Quote(machine.Machine) + ": " + strings.TrimPrefix(ToolFailureText(machine.Err), "error: ")
 	}
+	// Docker's own errors are written for people already.
+	if box, ok := errors.AsType[*dservice.DockerUseError](err); ok {
+		return "error: " + box.Error()
+	}
+	if call, ok := errors.AsType[*dservice.DockerCallError](err); ok {
+		return "error: " + call.Error()
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timed out: the tool's own time limit ran out before it finished. The target or this host may be busy; try again."
 	}

@@ -18,13 +18,11 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/jahrulnr/nusashell/infrastructure/service/remote"
 	"github.com/jahrulnr/nusashell/infrastructure/system"
 )
 
 const (
-	// drainWait is how long output may keep coming once the command itself
-	// has exited: a child it left behind can hold the stream open.
-	drainWait = 2 * time.Second
 	// noiseMax bounds what a login shell may print before our first line.
 	noiseMax = 64 << 10
 	// cancelGrace is how long a stopped start still waits for the process
@@ -37,27 +35,11 @@ const (
 // the channel open too. A variable so a test can shorten it.
 var startWait = 20 * time.Second
 
-// Command is one process to start on the target.
-type Command struct {
-	Script string
-	// Dir is the working directory: absolute, "~", or under "~/"; "" is
-	// the home directory.
-	Dir string
-	// Stdin feeds the process; nil reads end of file at once. A TTY command
-	// is written to through Process.Write instead.
-	Stdin io.Reader
-	TTY   bool
-	// Env adds variables to the remote environment.
-	Env map[string]string
-}
-
-// Exit is how a process ended. Err means nobody knows: the connection was
-// lost, or the process was killed here.
-type Exit struct {
-	Code   int
-	Signal string
-	Err    error
-}
+// Command and Exit are the shared shape of a command on another machine.
+type (
+	Command = remote.Command
+	Exit    = remote.Exit
+)
 
 // Process is one running command. Read drains its merged output.
 type Process struct {
@@ -378,59 +360,7 @@ func (p *Process) end(exit Exit) {
 // with it, and answers how it ended. A child left behind that keeps the
 // output open without writing is waited for only briefly.
 func (p *Process) Drain(w io.Writer) Exit {
-	copied := make(chan struct{})
-	moved := make(chan struct{}, 1)
-	go func() {
-		defer close(copied)
-		buf := make([]byte, 32<<10)
-		for {
-			n, err := p.Read(buf)
-			if n > 0 {
-				_, _ = w.Write(buf[:n])
-				select {
-				case moved <- struct{}{}:
-				default:
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	exit := p.Wait()
-	// A confirmed exit may keep streaming — a child it left behind can
-	// hold the stream open — so output still arriving earns another
-	// quiet window. An end nobody confirmed gets an absolute bound:
-	// output flowing does not extend it.
-	confirmed := exit.Err == nil
-	quiet := time.NewTimer(drainWait)
-	defer quiet.Stop()
-	for {
-		select {
-		case <-copied:
-			return exit
-		case <-moved:
-			if confirmed {
-				quiet.Reset(drainWait)
-			}
-			continue
-		case <-quiet.C:
-		}
-		break
-	}
-	// The close frees the reader once the host answers it.
-	_ = p.ch.Close()
-	select {
-	case <-copied:
-		return exit
-	case <-time.After(drainWait):
-	}
-	// A host that never answers the close gets its transport closed —
-	// the pool dials again on the next call. The dead transport is what
-	// finishes the reader, so it is waited for rather than abandoned.
-	p.conn.close()
-	<-copied
-	return exit
+	return remote.Drain(p, w, p.Wait, func() { _ = p.ch.Close() }, p.conn.close)
 }
 
 func (p *Process) done() bool {
@@ -529,7 +459,7 @@ func (p *Process) signalKill() error {
 	select {
 	case <-p.exited:
 		return p.unconfirmed()
-	case <-time.After(drainWait):
+	case <-time.After(remote.DrainWait):
 	}
 	return cmp.Or(sigErr, errors.New("the remote process did not end"))
 }

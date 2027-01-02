@@ -23,6 +23,7 @@ import { COULD_NOT_CHECK, bindingName, catalogChecked, catalogFailed, chipName, 
 import { providerDisplay } from '../lib/providers.js';
 import { AWAY_REASON } from '../lib/disclosures.js';
 import { roomFusion, sideEffort, fusionHasAgent, fusionSides, sidePicked, SIDES, leadOf } from '../lib/fusions.js';
+import { CONTAINER_NOTE, loadDockerTemplates, offComputer, putContainer } from '../lib/docker.js';
 import { rootOf } from '../lib/place.js';
 
 const ALL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -286,15 +287,15 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     ? { runtime: '', agentId: '', providerId: '', modelId: '', effort: 'default', upstream: '', ...(value || {}) }
     : selection(room);
   const studio = !simple && studioKind(room);
-  // A room on an SSH machine runs there, but agents only ever run on this
-  // computer: under the pick every agent row and every fusion carrying an
+  // A room on an SSH machine or in a container runs there, but agents only
+  // ever run on this computer: under the pick every agent row and every fusion carrying an
   // agent — lead or sidekick — stays listed, disabled, with its reason —
   // the same away mechanism the local-models rule uses.
-  const sshRule = !simple && !studio && sel.environment === 'ssh';
+  const awayRule = !simple && !studio && offComputer(sel.environment);
   // A stored SSH room the owner just moved back to this computer in the
   // picker is still on its machine until the next message carries the
   // move; agents stay disabled with the reason that says so.
-  const sshMove = !simple && !studio && sel.environment === 'local'
+  const awayMove = !simple && !studio && sel.environment === 'local'
     && (room?.info?.environment || 'local') !== 'local';
   // Fusions are a scope of their own now, equal to a provider: a room
   // picker lists the catalog as held, a form field only when the caller
@@ -561,8 +562,8 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     // away there: NusaShell cannot see where an agent sends content.
     const awayFor = (r) => {
       if (r.kind !== 'agent') return !localRule ? '' : (r.away || '');
-      if (sshRule) return 'ssh';
-      if (sshMove) return 'ssh_move';
+      if (awayRule) return 'ssh';
+      if (awayMove) return 'ssh_move';
       return localRule ? 'agent' : '';
     };
     const modelItem = (r, key, showProvider) => ({ key, t: 'model', row: r, showProvider, active: rowActive(r), pinned: pinnedRowKeys.has(rowKey(r)), away: awayFor(r) });
@@ -595,8 +596,8 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
     const fusionMatch = (f) => searchMatches([f.name, f.description, ...fusionSides(f).map(([, side]) => sideLabel(s, side))].join(' '), q);
     const fusionAway = (f) => {
       if (fusionHasAgent(f)) {
-        if (sshRule) return 'ssh';
-        if (sshMove) return 'ssh_move';
+        if (awayRule) return 'ssh';
+        if (awayMove) return 'ssh_move';
       }
       return localRule && f.away ? f.away : '';
     };
@@ -622,7 +623,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       const rankPool = scope === 'sec:recent' ? recentRows : catalog.flat;
       const ranked = rankModels(rankPool, q, { scope: scope === 'sec:recent' ? '' : scope, pinKeys: pins, recentKeys: recents });
       for (const r of ranked) {
-        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: sshRule ? 'ssh' : (sshMove ? 'ssh_move' : (localRule ? 'agent' : '')) });
+        if (r.__bare) out.push({ key: 'q:bare:' + r.agentId, t: 'bare', row: r, active: sel.runtime === 'agent' && sel.agentId === r.agentId && !sel.modelId, away: awayRule ? 'ssh' : (awayMove ? 'ssh_move' : (localRule ? 'agent' : '')) });
         else if (r.__unknown) out.push({ key: 'q:unknown:' + r.agentId, t: 'note', note: 'agent-unknown', row: r });
         else out.push(modelItem(r, 'q:' + rowKey(r), true));
       }
@@ -712,13 +713,13 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       for (const r of shown) out.push(modelItem(r, 'grp:' + gk + ':' + rowKey(r), false));
       if (grp.rows.length > PICKER_GROUP_VISIBLE) out.push({ key: 'more:' + gk, t: 'more', grp, expanded: open, total: grp.rows.length });
       if (grp.unknown) out.push({ key: 'ast:' + gk + ':unknown', t: 'note', note: 'agent-unknown', grp });
-      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: sshRule ? 'ssh' : (sshMove ? 'ssh_move' : (localRule ? 'agent' : '')) });
+      if (grp.bare) out.push({ key: 'bare:' + gk, t: 'bare', grp, active: sel.runtime === 'agent' && sel.agentId === grp.id && !sel.modelId, away: awayRule ? 'ssh' : (awayMove ? 'ssh_move' : (localRule ? 'agent' : '')) });
     }
     if (!loading && !nothing && !catalog.groups.length && !(fusionPick && fusionOffer.length > 0)) {
       out.push({ key: 'note:empty', t: 'note', note: 'empty' });
     }
     return out;
-  }, [catalog, recentRows, pinRows, pinnedRowKeys, fusionOffer, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, sshRule, sshMove,
+  }, [catalog, recentRows, pinRows, pinnedRowKeys, fusionOffer, q, scope, pinsKey, recentsKey, expandedKey, selKey, roomInfo, simple, allowFusion, studio, localRule, awayRule, awayMove,
     provs.status, provs.error, agents.status, agents.error]);
   itemsRef.current = items;
 
@@ -1274,54 +1275,138 @@ function sshMachineOptions(s, awayReason, boundId) {
   return opts;
 }
 
-// RunsOnField is the "Runs on" select the workspace picker shows once a
-// machine exists (or the room is already bound to one): This computer, or
-// a saved SSH machine. Picking either clears the workspace — a local path
-// means nothing on the machine and a machine path nothing here — and the
-// turn carries the environment pair only when it differs from the room's.
-export function RunsOnField({ room }) {
+// containerOptions offers the containers that exist and, after them, a new
+// one from each template. They carry a prefix, so a value names its kind.
+const IN = 'docker:', NEW = 'new:';
+function containerOptions(s, awayReason, boundId) {
+  const items = s.dockerContainers?.items || [];
+  const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const row = (value, text, icon) => ({
+    value, text, search: text, disabled: !!awayReason,
+    html: `<span class="ns-machine-row"${awayReason ? ` title="${esc(awayReason)}" data-away="${esc(awayReason)}"` : ''}>${iconSVG(icon, 13)}<span class="ns-machine-name">${esc(text)}</span></span>`,
+  });
+  const opts = items.map((c) => row(IN + c.id, c.name, 'box'));
+  if (boundId && !items.some((c) => c.id === boundId)) opts.push({ value: IN + boundId, text: 'Deleted container', disabled: true });
+  return [...opts, ...(s.dockerTemplates?.items || []).map((t) => row(NEW + t.id, `New container from ${t.name}`, 'plus'))];
+}
+
+// useNewContainer makes a container of a template and hands it over. A
+// template nobody built yet builds first, which the field shows.
+function useNewContainer(onMade) {
+  const s = useStore();
+  const [wanted, setWanted] = useState('');
+  const [error, setError] = useState('');
+  const made = useRef(onMade);
+  made.current = onMade;
+  const template = (s.dockerTemplates?.items || []).find((t) => t.id === wanted) || null;
+  const make = async (id) => {
+    setError('');
+    setWanted(id);
+    try {
+      const c = await api.createDockerContainer(id);
+      putContainer(c);
+      setWanted('');
+      made.current(c);
+    } catch (e) {
+      if (e?.code !== 'docker_not_built') { setError(errorText(e)); setWanted(''); return; }
+      try { await api.buildDockerTemplate(id); } catch (err) { setError(errorText(err)); setWanted(''); }
+      void loadDockerTemplates({ quiet: true });
+    }
+  };
+  const phase = template?.job?.phase || '';
+  const building = useRef(false);
+  useEffect(() => {
+    if (!wanted) { building.current = false; return; }
+    if (phase === 'running') { building.current = true; return; }
+    if (!building.current) return;
+    building.current = false;
+    if (template?.job?.phase === 'failed') { setError(template.job.error || 'The build failed.'); setWanted(''); return; }
+    void make(wanted);
+  }, [wanted, phase]);
+  return { make, error, busy: !!wanted, building: phase === 'running', name: template?.name || '', step: template?.job?.step || '', stop: () => setWanted('') };
+}
+
+// RunsOnField is the "Runs on" select the workspace picker shows once there
+// is somewhere else to work (or the room is already bound to it): This
+// computer, a container, a new one from a template, or a saved SSH machine.
+// A pick clears the workspace — a local path means nothing elsewhere and a
+// path there nothing here — and the turn carries the environment pair only
+// when it differs from the room's. A project thread has no SSH machines to
+// pick: its folders are on this computer.
+export function RunsOnField({ room, inProject = false }) {
   const s = useStore();
   const sel = selection(room);
-  const items = s.sshTargets?.items || [];
+  const items = inProject ? [] : s.sshTargets?.items || [];
   const onMachine = sel.environment === 'ssh';
-  const boundId = onMachine ? (sel.environmentTargetId || '') : '';
-  const removed = !!boundId && s.sshTargets?.status === 'ready' && !items.some((t) => t.id === boundId);
-  // An ssh binding that names no target can't run until one is picked;
-  // it shows as its own disabled row rather than impersonating This
-  // computer.
+  const inContainer = sel.environment === 'docker';
+  const boundId = onMachine || inContainer ? (sel.environmentTargetId || '') : '';
+  const removed = onMachine && !!boundId && s.sshTargets?.status === 'ready' && !items.some((t) => t.id === boundId);
+  const deleted = inContainer && !!boundId && s.dockerContainers?.status === 'ready' && !s.dockerContainers.items.some((c) => c.id === boundId);
+  // A binding that names no target can't run until one is picked; it shows
+  // as its own disabled row rather than impersonating This computer.
   const UNBOUND = '__ssh-unbound__';
-  const value = onMachine ? (boundId || UNBOUND) : '';
+  const value = !onMachine && !inContainer ? '' : !boundId ? UNBOUND : inContainer ? IN + boundId : boundId;
   // Agents run on this computer only — picked directly or carried by the
   // selected fusion — so a machine stays off while either holds. The
   // fusion's reason wins when both do: it is the binding the owner sees.
   const selFusion = sel.fusionId ? (s.fusions?.items || []).find((f) => f.id === sel.fusionId) : null;
   const fusionAgent = !!(selFusion && fusionHasAgent(selFusion));
   const agentBound = sel.runtime === 'agent' || fusionAgent;
-  const awayReason = fusionAgent ? 'Not available with this fusion' : 'Not available with an agent';
+  const awayReason = agentBound ? (fusionAgent ? 'Not available with this fusion' : 'Not available with an agent') : '';
   const options = [
     { value: '', text: 'This computer' },
-    ...(onMachine && !boundId ? [{ value: UNBOUND, text: 'No machine picked', disabled: true }] : []),
-    ...sshMachineOptions(s, agentBound ? awayReason : '', boundId),
+    ...(value === UNBOUND ? [{ value: UNBOUND, text: inContainer ? 'No container picked' : 'No machine picked', disabled: true }] : []),
+    ...containerOptions(s, awayReason, inContainer ? boundId : ''),
+    ...(inProject ? [] : sshMachineOptions(s, awayReason, onMachine ? boundId : '')),
   ];
+  const fresh = useNewContainer((c) => setSelection(room, { environment: 'docker', environmentTargetId: c.id, workspace: '' }));
   const pick = (v) => {
     if (v === UNBOUND) return;
+    if (v.startsWith(NEW)) { void fresh.make(v.slice(NEW.length)); return; }
+    fresh.stop();
     if (v) {
-      setSelection(room, { environment: 'ssh', environmentTargetId: v, workspace: '' });
+      setSelection(room, v.startsWith(IN)
+        ? { environment: 'docker', environmentTargetId: v.slice(IN.length), workspace: '' }
+        : { environment: 'ssh', environmentTargetId: v, workspace: '' });
       return;
     }
     // Back on this computer. A room already bound local keeps its folder —
-    // the round trip reverts clean and nothing is sent; a room leaving ssh
-    // clears to the local default, the same way the contract's environment
-    // change drops the old driver's workspace path.
+    // the round trip reverts clean and nothing is sent; a room leaving
+    // another machine clears to the local default, the same way the
+    // contract's environment change drops the old driver's workspace path.
     const wasRemote = (room.info?.environment || 'local') !== 'local';
     setSelection(room, { environment: 'local', environmentTargetId: '', workspace: wasRemote ? '' : undefined });
   };
   return html`<div class="flex flex-col gap-1">
-    <${Select} label="Runs on" value=${value} options=${options} onChange=${pick} search=${items.length > 6} />
+    <${Select} key=${fresh.busy ? 'busy' : 'idle'} label="Runs on" value=${value} options=${options} onChange=${pick} search=${options.length > 7} />
+    ${fresh.busy && html`<div role="status" class="flex items-center gap-2 text-xs text-muted px-0.5"><${Spinner} size=${12} />
+      <span class="flex-1 min-w-0 truncate">${fresh.building ? `Building ${fresh.name} first${fresh.step ? `: ${fresh.step}` : ''}…` : 'Making a container…'}</span></div>`}
+    ${fresh.error && html`<div role="alert" class="text-xs text-bad px-0.5 break-words">${fresh.error} <a class="text-accent hover:underline" href="#/settings/docker">Docker machines</a></div>`}
     ${agentBound && html`<div class="text-2xs text-faint px-0.5">${fusionAgent
       ? 'This fusion uses an agent, and agents run on this computer only. Pick another model to use a machine.'
       : 'Agents run on this computer only. Pick a provider model to use a machine.'}</div>`}
     ${removed && html`<div class="text-2xs text-faint px-0.5">The machine this thread works on was removed.</div>`}
+    ${deleted && html`<div class="text-2xs text-faint px-0.5">The container this thread works in was deleted.</div>`}
+  </div>`;
+}
+
+// runsElsewhere says whether the "Runs on" select has anything to offer, or
+// shows where the room already is.
+export function runsElsewhere(s, sel, inProject) {
+  return offComputer(sel.environment) || (s.dockerTemplates?.items || []).length > 0 || (s.dockerContainers?.items || []).length > 0
+    || (!inProject && (s.sshTargets?.items || []).length > 0);
+}
+
+// ContainerPanel takes the folder browser's place for a thread in a
+// container: it works in the container's own folder.
+export function ContainerPanel({ id, inProject = false }) {
+  const s = useStore();
+  const c = (s.dockerContainers?.items || []).find((x) => x.id === id);
+  if (!c) return null;
+  return html`<div class="px-3 py-3 flex flex-col gap-2 text-sm">
+    <div class="flex items-center gap-2 min-w-0"><${Icon} name="folder" size=${14} class="shrink-0 text-faint" /><span class="min-w-0 flex-1 truncate font-mono text-xs">${c.settings.folder}</span></div>
+    <p class="text-xs text-muted">${CONTAINER_NOTE}${inProject ? ' The project’s folders stay out of it; its instructions and board still apply, and its threads can message each other.' : ''}</p>
+    <div><a class="text-xs text-accent hover:underline" href="#/settings/docker">Docker machines</a></div>
   </div>`;
 }
 
@@ -1373,6 +1458,7 @@ export function WorkspaceBody({ room, studio, onDone }) {
   const outDir = studio === 'speech' ? 'audio' : studio;
   const base = s.boss?.workspace || 'NusaBoss workspace';
   const machines = s.sshTargets?.items || [];
+  const container = !studio && sel.environment === 'docker' ? sel.environmentTargetId : '';
   // Studio, NusaBoss, sandboxed, and agent-bound rooms only ever run on
   // this computer — the server refuses a remote binding on them, so the
   // select never offers one. A sandboxed room's flag lives on its info.
@@ -1380,7 +1466,7 @@ export function WorkspaceBody({ room, studio, onDone }) {
   const localOnlyRoom = boss || !!room?.info?.sandboxed;
   const onMachine = !studio && !localOnlyRoom && sel.environment === 'ssh';
   const machine = onMachine ? machines.find((t) => t.id === sel.environmentTargetId) : null;
-  const showRunsOn = !studio && !localOnlyRoom && (machines.length > 0 || onMachine);
+  const showRunsOn = !studio && !localOnlyRoom && runsElsewhere(s, sel, false);
   const [tab, setTab] = useState('browse');
   const [recent, setRecent] = useState(() => readRecentFolders());
   const [recentError, setRecentError] = useState(null);
@@ -1449,7 +1535,7 @@ export function WorkspaceBody({ room, studio, onDone }) {
   return html`<div class="flex flex-col flex-1 min-h-0">
     ${studio && html`<div class="px-3 pt-2.5 text-xs text-faint truncate shrink-0">Default: ${base}/${outDir}</div>`}
     ${showRunsOn && html`<div class="px-3 pt-2.5 shrink-0"><${RunsOnField} room=${room} /></div>`}
-    ${onMachine
+    ${container && !localOnlyRoom ? html`<${ContainerPanel} id=${container} />` : onMachine
       ? machine && html`<${MachineFolderField} room=${room} machine=${machine} onDone=${onDone} />`
       : html`
     <div role="tablist" aria-label="Folder picker" class="flex gap-1 px-3 pt-2 border-b border-line shrink-0">
