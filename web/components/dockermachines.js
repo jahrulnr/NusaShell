@@ -6,10 +6,11 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs';
 import { askConfirm, emit, state, toast, useStore } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
-import { containerState, CONTAINER_NOTE, jobRunning, loadDocker, loadDockerContainers, loadDockerTemplates, putContainer, templateState } from '../lib/docker.js';
+import { containerState, CONTAINER_NOTE, jobRunning, loadDocker, loadDockerContainers, loadDockerHosts, loadDockerTemplates, putContainer, templateState } from '../lib/docker.js';
 import { useFreshness } from '../lib/freshness.js';
 import { searchMatches } from '../lib/search.js';
 import { formatBytes } from '../lib/offline.js';
+import { DockerHosts } from './dockerhosts.js';
 import { Icon } from './icons.js';
 import { cx, Button, Card, Checkbox, CommandsBlock, Dialog, Disclosure, EmptyState, ErrorBlock, ExternalLink, Field, PageHeader, relTime, Row, Section, Select, Spinner, TextArea, TextInput, Toggle } from './ui.js';
 import { WindowedList } from './windowed-list.js';
@@ -134,29 +135,22 @@ function limitsText(limits) {
   return off.length ? `This Docker does not enforce ${off.join(' and ')} limits, so a container can use all there is.` : '';
 }
 
-// EndpointPicker chooses which Docker new containers go to.
+// EndpointPicker chooses which of this computer's Dockers new containers go
+// to.
 function EndpointPicker({ data, onData }) {
-  const OTHER = '__other__';
   const known = [...data.choices];
   if (data.chosen && !known.some((c) => c.id === data.chosen)) known.push({ id: data.chosen, name: data.chosen, host: data.chosen });
-  const [typing, setTyping] = useState(false);
-  const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const choose = async (id) => {
-    if (id === OTHER) { setTyping(true); return; }
     setBusy(true);
     const next = await attempt(() => api.chooseDocker(id));
     setBusy(false);
-    if (next) { setTyping(false); onData(next); }
+    if (next) onData(next);
   };
   const auto = data.chosen ? 'Same as the docker command' : `Same as the docker command (${data.endpoint.name || data.endpoint.host})`;
   return html`<div class="flex flex-col gap-2 w-full sm:w-72">
-    <${Select} label="Which Docker" value=${typing ? OTHER : data.chosen} disabled=${busy} onChange=${choose}
-      options=${[{ value: '', text: auto }, ...known.map((c) => ({ value: c.id, text: c.name === c.host ? c.host : `${c.name} (${c.host})` })), { value: OTHER, text: 'Another address…' }]} />
-    ${typing && html`<form class="flex gap-2" onSubmit=${(e) => { e.preventDefault(); if (address.trim()) choose(address.trim()); }}>
-      <${TextInput} autofocus aria-label="Docker’s address" value=${address} placeholder="unix:///run/user/1000/docker.sock" onInput=${(e) => setAddress(e.target.value)} />
-      <${Button} type="submit" busy=${busy} disabled=${!address.trim()}>Use</${Button}>
-    </form>`}
+    <${Select} label="Which Docker" value=${data.chosen} disabled=${busy} onChange=${choose}
+      options=${[{ value: '', text: auto }, ...known.map((c) => ({ value: c.id, text: c.name === c.host ? c.host : `${c.name} (${c.host})` }))]} />
   </div>`;
 }
 
@@ -208,11 +202,12 @@ const idleChoices = (now) => (IDLE.some((x) => x.value === now) ? IDLE : [{ valu
 // TemplateDialog creates or edits a template. start is the form's first
 // content: an existing template, a starter, or an imported file.
 function TemplateDialog({ base, start, onClose, onSaved }) {
+  const hosts = state.dockerHosts.items;
   const s = start.settings;
   const [f, setF] = useState(() => ({
     name: start.name, from: start.image ? 'image' : 'dockerfile', dockerfile: start.dockerfile || '', image: start.image || '',
     folder: s.folder, memory: String((s.memoryMb || 0) / 1024), cpus: String(s.cpus || 0), internet: s.internet, setup: s.setup || '',
-    env: envText(s.env), idle: s.idleMinutes || 0,
+    env: envText(s.env), idle: s.idleMinutes || 0, hostId: start.hostId || '',
     secrets: (s.secrets || []).map((name) => ({ name, value: '', kept: !!base })),
   }));
   const [version, setVersion] = useState(base?.updatedAt);
@@ -231,7 +226,7 @@ function TemplateDialog({ base, start, onClose, onSaved }) {
     if ([f.memory, f.cpus].some((v) => !(number(v) >= 0))) { setError('Memory and processors are numbers.'); return; }
     const secrets = f.secrets.filter((x) => x.name.trim());
     const body = {
-      name: f.name.trim(), dockerfile: f.from === 'dockerfile' ? f.dockerfile : '', image: f.from === 'image' ? f.image.trim() : '',
+      name: f.name.trim(), hostId: f.hostId, dockerfile: f.from === 'dockerfile' ? f.dockerfile : '', image: f.from === 'image' ? f.image.trim() : '',
       settings: { folder: f.folder.trim(), memoryMb: Math.round(number(f.memory) * 1024), cpus: number(f.cpus), internet: f.internet, setup: f.setup.trim(),
         env, secrets: secrets.map((x) => x.name.trim()), idleMinutes: f.idle },
       secretValues: Object.fromEntries(secrets.filter((x) => x.value).map((x) => [x.name.trim(), x.value])),
@@ -267,6 +262,8 @@ function TemplateDialog({ base, start, onClose, onSaved }) {
               placeholder=${'FROM ubuntu:26.04\nRUN apt-get update && apt-get install -y git'} onInput=${(e) => set({ dockerfile: e.target.value })} /></${Field}>`
         : html`<${Field} label="Image" id="dt-image" hint="From Docker Hub, or from a registry of your own. A private one wants a sign-in under Registries.">
             <${TextInput} id="dt-image" value=${f.image} placeholder="registry.example.com/team/app:1.2" spellcheck="false" autocapitalize="off" onInput=${(e) => set({ image: e.target.value })} /></${Field}>`}
+      ${hosts.length > 0 && html`<${Field} label="Runs on" hint="Where it is built, and where its containers run."><${Select} label="Runs on" value=${f.hostId} onChange=${(hostId) => set({ hostId })}
+        options=${[{ value: '', text: 'This computer' }, ...hosts.map((h) => ({ value: h.id, text: h.name }))]} /></${Field}>`}
       <label class="flex items-center gap-4 cursor-pointer">
         <span class="flex-1 min-w-0"><span class="block text-sm font-medium">Internet</span>
           <span class="block text-xs text-muted mt-0.5">Needed to install programs and clone projects. Off, nothing in the container can be sent out.</span></span>
@@ -317,6 +314,7 @@ const fromText = (t) => (t.image ? t.image : (/^\s*FROM\s+(?:--\S+\s+)*(\S+)/im.
 
 function TemplateRow({ t, size, dockerReady, onEdit }) {
   const st = templateState(t);
+  const host = t.hostId ? state.dockerHosts.items.find((h) => h.id === t.hostId)?.name || 'another host' : '';
   const running = jobRunning(t.job);
   const remove = async () => {
     if (!await askConfirm({ title: `Delete ${t.name}?`, body: 'Its Dockerfile, settings, and secrets are deleted. Containers made from it stay.', confirm: 'Delete', danger: true })) return;
@@ -335,10 +333,10 @@ function TemplateRow({ t, size, dockerReady, onEdit }) {
       <span class="shrink-0 size-9 inline-flex items-center justify-center rounded-lg bg-raised text-muted"><${Icon} name="layers" size=${18} /></span>
       <span class="flex-1 min-w-0 basis-40">
         <span class="flex items-center gap-2 min-w-0"><span class="font-medium truncate">${t.name}</span><${Badge} ...${st} /></span>
-        <span class="block text-xs text-muted truncate mt-0.5"><span class="font-mono">${fromText(t)}</span>${size ? ` · ${formatBytes(size)}` : ''}${t.settings.internet ? '' : ' · no internet'}${t.state !== 'not_built' && !t.git ? ' · without Git' : ''}</span>
+        <span class="block text-xs text-muted truncate mt-0.5"><span class="font-mono">${fromText(t)}</span>${size ? ` · ${formatBytes(size)}` : ''}${host ? ` · on ${host}` : ''}${t.settings.internet ? '' : ' · no internet'}${t.state !== 'not_built' && !t.git ? ' · without Git' : ''}</span>
       </span>
       <span class="flex items-center gap-0.5 shrink-0 max-sm:order-3 max-sm:basis-full max-sm:ps-12" data-act>
-        <button type="button" class=${rowButton} disabled=${running || !dockerReady} onClick=${build}>${t.state === 'not_built' || failed ? 'Build' : 'Rebuild'}</button>
+        <button type="button" class=${rowButton} disabled=${running || !(dockerReady || t.hostId)} onClick=${build}>${t.state === 'not_built' || failed ? 'Build' : 'Rebuild'}</button>
         <button type="button" class=${rowButton} onClick=${onEdit}>Edit</button>
         <a class=${cx(rowButton, 'inline-flex items-center')} href=${api.dockerTemplateFile(t.id)} download>Export</a>
         <button type="button" class=${cx(rowButton, 'hover:text-bad')} onClick=${remove}>Delete</button>
@@ -463,7 +461,7 @@ function ContainerRow({ c, size }) {
         ${renaming === null
           ? html`<span class="flex items-center gap-2 min-w-0"><span class="font-medium truncate">${c.name}</span><${Badge} ...${st} /></span>`
           : html`<form class="flex gap-2" onSubmit=${rename}><${TextInput} dense autofocus aria-label="Container’s name" maxLength=${80} value=${renaming} onInput=${(e) => setRenaming(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Escape') setRenaming(null); }} /><${Button} type="submit" class="!h-7 !text-xs" busy=${busy === 'rename'}>Save</${Button}></form>`}
-        <span class="block text-xs text-muted truncate mt-0.5">${c.templateName || 'Its template was deleted'}${size ? ` · ${formatBytes(size)}` : ''} · used ${relTime(c.usedAt)}${c.endpoint ? ` · on ${c.endpoint}` : ''}</span>
+        <span class="block text-xs text-muted truncate mt-0.5">${c.templateName || 'Its template was deleted'}${size ? ` · ${formatBytes(size)}` : ''} · used ${relTime(c.usedAt)}${c.host ? ` · on ${c.host}` : ''}</span>
       </span>
       <span class="flex items-center gap-0.5 shrink-0 max-sm:order-3 max-sm:basis-full max-sm:ps-12" data-act>
         ${c.state === 'running' && html`<button type="button" class=${rowButton} disabled=${!!busy} onClick=${stop}>${busy === 'stop' ? 'Stopping…' : 'Stop'}</button>`}
@@ -527,7 +525,7 @@ function Registries({ dockerReady }) {
     if (!await askConfirm({ title: `Sign out of ${host}?`, body: 'The docker command on this computer is signed out too. Images that are here already keep working.', confirm: 'Sign out' })) return;
     if (await attempt(async () => { await api.signOutDockerRegistry(host); return true; })) await read();
   };
-  return html`<${Section} title="Registries" desc="Where images come from. Public ones need no sign-in." action=${html`<${Button} disabled=${!dockerReady} onClick=${() => setAdding(true)}>Sign in</${Button}>`}>
+  return html`<${Section} title="Registries" desc="Where images come from. Public ones need no sign-in. A sign-in here serves every host." action=${html`<${Button} disabled=${!dockerReady} onClick=${() => setAdding(true)}>Sign in</${Button}>`}>
     ${!dockerReady ? html`<p class="text-sm text-faint">Docker has to work first.</p>`
       : st.status === 'loading' ? html`<${Waiting} rows=${1} />`
         : st.status === 'error' ? html`<${ErrorBlock} title="Could not read the sign-ins" message=${st.error} onRetry=${read} />`
@@ -544,26 +542,28 @@ export function DockerMachines() {
   const docker = state.docker;
   const [guide, setGuide] = useState(false);
   const [usage, setUsage] = useState(null);
+  // working: some Docker may hold containers, this computer's or another.
   const ready = docker.data?.state === 'ready';
-  useEffect(() => { void loadDocker({ quiet: true }); void loadDockerTemplates({ quiet: true }); void loadDockerContainers({ quiet: true }); }, []);
+  const working = ready || state.dockerHosts.items.length > 0;
+  useEffect(() => { void loadDocker({ quiet: true }); void loadDockerHosts({ quiet: true }); void loadDockerTemplates({ quiet: true }); void loadDockerContainers({ quiet: true }); }, []);
   // Docker starts and stops, and containers with it, outside NusaShell.
   useEffect(() => {
     const t = setInterval(() => {
       if (document.hidden) return;
       void loadDocker({ quiet: true });
-      if (ready) void loadDockerContainers({ quiet: true });
+      if (working) void loadDockerContainers({ quiet: true });
     }, ready ? 10_000 : 4000);
     return () => clearInterval(t);
-  }, [ready]);
+  }, [ready, working]);
   useEffect(() => {
-    if (!ready) return undefined;
+    if (!working) return undefined;
     let live = true;
     api.dockerUsage().then((u) => { if (live) setUsage(u); }, () => {}); // sizes are an extra; rows do without
     return () => { live = false; };
-  }, [ready]);
+  }, [working]);
   const setData = (data) => { docker.data = data; emit(); void loadDockerTemplates({ quiet: true }); void loadDockerContainers({ quiet: true }); };
   return html`<div>
-    <${PageHeader} title="Docker machines" desc="Separate Linux computers inside this one. A thread in a container works on its own files and cannot touch yours." />
+    <${PageHeader} title="Docker machines" desc="Separate Linux computers inside this one, or on a server of yours. A thread in a container works on its own files and cannot touch yours." />
     <div class="flex flex-col gap-8">
       ${docker.status === 'loading' && !docker.data && html`<${Waiting} rows=${1} />`}
       ${docker.status === 'error' && !docker.data && html`<${ErrorBlock} title="Could not look at Docker" message=${docker.error} onRetry=${loadDocker} />`}
@@ -571,9 +571,10 @@ export function DockerMachines() {
         ? html`<${DockerCard} data=${docker.data} onData=${setData} onGuide=${() => setGuide(true)} />`
         : html`<div class="flex flex-col gap-3"><${SetupCard} data=${docker.data} onGuide=${() => setGuide(true)} />
             ${(docker.data.chosen || docker.data.choices.length > 1) && html`<${Card}><${Row} title="Which Docker" desc="Another one on this computer may work already."><${EndpointPicker} data=${docker.data} onData=${setData} /></${Row}></${Card}>`}</div>`)}
+      <${DockerHosts} />
       <${Templates} dockerReady=${ready} sizes=${usage?.templates} />
       <${Containers} sizes=${usage?.containers} />
-      <${Registries} dockerReady=${ready} />
+      <${Registries} dockerReady=${working && docker.data?.state !== 'missing'} />
     </div>
     ${guide && docker.data && html`<${Guide} guide=${docker.data.guide} onClose=${() => setGuide(false)} />`}
   </div>`;

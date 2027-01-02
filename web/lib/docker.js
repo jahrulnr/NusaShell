@@ -28,6 +28,7 @@ async function load(slot, read, quiet) {
 
 const quietly = (opts) => opts?.quiet === true;
 export const loadDocker = (opts) => load(state.docker, async () => ({ data: await api.docker() }), quietly(opts));
+export const loadDockerHosts = (opts) => load(state.dockerHosts, async () => ({ items: (await api.dockerHosts()).items || [] }), quietly(opts));
 export const loadDockerTemplates = (opts) => load(state.dockerTemplates, async () => {
   const res = await api.dockerTemplates();
   return { items: res.items || [], starters: res.starters || [] };
@@ -36,6 +37,7 @@ export const loadDockerContainers = (opts) => load(state.dockerContainers, async
 
 // Only what a screen has read is read again.
 const fresh = (slot, read) => () => { if (slot.status !== 'loading' || seqs.has(slot)) void read({ quiet: true }); };
+onResourceChange('docker-host', fresh(state.dockerHosts, loadDockerHosts));
 onResourceChange('docker-template', fresh(state.dockerTemplates, loadDockerTemplates));
 onResourceChange('docker-container', fresh(state.dockerContainers, loadDockerContainers));
 

@@ -40,7 +40,7 @@ const missing = (x) => docker({
 const BASE = { 'GET /api/roots': { data: [] } };
 // A route answers every path that starts with it, so the longest goes first.
 const routes = (x) => mockApi(Object.fromEntries(Object.entries({
-  'GET /api/docker': docker(), 'GET /api/docker/templates': { items: [], starters: [] }, 'GET /api/docker/containers': { items: [] },
+  'GET /api/docker': docker(), 'GET /api/docker/hosts': { items: [] }, 'GET /api/docker/templates': { items: [], starters: [] }, 'GET /api/docker/containers': { items: [] },
   'GET /api/docker/registries': { items: [] }, 'GET /api/docker/usage': { templates: {}, containers: {} }, 'GET /api/docker/containers/dkr_1/ports': { items: [] }, ...BASE, ...x,
 }).sort((a, b) => b[0].length - a[0].length)));
 
@@ -60,6 +60,7 @@ beforeEach(() => {
   state.toasts = [];
   state.newProjectId = '';
   state.docker = Object.assign(state.docker, { status: 'loading', data: null, error: null });
+  Object.assign(state.dockerHosts, { status: 'loading', items: [], error: null });
   Object.assign(state.dockerTemplates, { status: 'loading', items: [], starters: [], error: null });
   Object.assign(state.dockerContainers, { status: 'loading', items: [], error: null });
   state.sshTargets = { items: [], status: 'ready', error: null };
@@ -68,6 +69,54 @@ beforeEach(() => {
   state.providers = { items: [{ id: 'p', name: 'P', broken: false, models: [{ id: 'm', name: 'M', listed: true }] }], status: 'ready', error: null };
 });
 afterEach(() => { if (host) { render(null, host); host.remove(); host = null; } mockApi(); });
+
+// ---------- other hosts ----------
+
+const hostOf = (x) => ({ id: 'dhost_1', name: 'Server', machineId: '', address: 'tcp://10.0.0.4:2375', certs: '', open: true, updatedAt: '2027-01-02T00:00:00Z', ...x });
+
+test('each host is looked at by itself, and one that is off holds up nothing', async () => {
+  let answer;
+  routes({
+    'GET /api/docker/hosts': { items: [hostOf(), hostOf({ id: 'dhost_2', name: 'Attic', open: false, certs: '/certs' })] },
+    'GET /api/docker/hosts/dhost_1/status': { state: 'ready', product: 'Docker', version: '29.1', arch: 'arm64', cpus: 1 },
+    'GET /api/docker/hosts/dhost_2/status': () => new Promise((done) => { answer = () => done({ state: 'stopped', message: 'Docker does not answer: no route to host' }); }),
+    'GET /api/docker/templates': { items: [template({ hostId: 'dhost_1' })], starters: [] },
+    'GET /api/docker/containers': { items: [container({ hostId: 'dhost_1', host: 'Server' })] },
+  });
+  mount(html`<${DockerMachines} />`);
+  await until(() => text().includes('Docker 29.1 · arm64 · 1 processor'), 'the host that answers shows what it is');
+  assert.equal(text().match(/anyone who can reach this address is root/g).length, 1, 'the host without certificates is warned about');
+  assert.match(text(), /ubuntu:26\.04 · on Server/);
+  assert.match(text(), /used .* · on Server/);
+  assert.ok(doc.querySelector('[aria-label="Connecting to Attic"]'));
+  answer();
+  await until(() => text().includes('no route to host'), 'why the other one cannot be used');
+});
+
+test('a host goes through a saved SSH machine, or an address that is warned about without certificates', async () => {
+  const machines = [{ id: 'ssh_1', name: 'Box', username: 'me', host: '10.0.0.4' }];
+  state.sshTargets.items = machines;
+  routes({ 'GET /api/ssh-targets': { items: machines }, 'POST /api/docker/hosts': hostOf({ machineId: 'ssh_1', address: '', open: false }), 'GET /api/docker/hosts/dhost_1/status': { state: 'ready' } });
+  mount(html`<${DockerMachines} />`);
+  await until(() => text().includes('Only this computer'), 'the empty list');
+  button('Add host').click();
+  await sleep(20);
+  const type = async (id, value) => { const el = doc.getElementById(id); el.value = value; el.dispatchEvent({ type: 'input' }); await sleep(20); };
+  const choose = async (label, value) => { const el = [...doc.querySelectorAll('select')].find((x) => x.getAttribute('aria-label') === label); el._slim.events.afterChange([{ value }]); await sleep(20); };
+  await type('dh-name', 'Server');
+  await choose('Connect through', 'address');
+  await type('dh-address', '/run/docker.sock');
+  assert.ok(!doc.getElementById('dh-certs'), 'a socket has no certificates');
+  await type('dh-address', 'server:2375');
+  assert.match(text(), /Without certificates, anyone/);
+  await type('dh-certs', '/certs');
+  assert.doesNotMatch(text(), /Without certificates, anyone/);
+  await choose('Connect through', 'machine');
+  doc.getElementById('docker-host-form').dispatchEvent({ type: 'submit', preventDefault() {} });
+  await until(() => sent('POST', '/api/docker/hosts').length, 'the host is saved');
+  assert.deepEqual(sent('POST', '/api/docker/hosts')[0].body, { name: 'Server', machineId: 'ssh_1', address: '', certs: '' });
+  await until(() => text().includes('SSH machine Box'), 'the row names the machine');
+});
 
 // ---------- Docker itself ----------
 

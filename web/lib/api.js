@@ -497,6 +497,11 @@ export const api = {
   // rides the docker.update socket frame.
   docker: () => request('GET', '/api/docker', { timeout: 60_000 }),
   chooseDocker: (endpoint) => request('PUT', '/api/docker/endpoint', { body: { endpoint }, timeout: 60_000 }),
+  dockerHosts: () => request('GET', '/api/docker/hosts'),
+  createDockerHost: (body) => request('POST', '/api/docker/hosts', { body }),
+  updateDockerHost: (hid, body) => request('PUT', `/api/docker/hosts/${id(hid)}`, { body }),
+  deleteDockerHost: (hid, forget) => request('DELETE', `/api/docker/hosts/${id(hid)}` + q({ forget: forget ? 'true' : '' })),
+  dockerHostStatus: (hid) => request('GET', `/api/docker/hosts/${id(hid)}/status`, { timeout: 60_000 }),
   setupDocker: (action, acceptTerms) => request('POST', '/api/docker/setup', { body: { action, acceptTerms }, timeout: 60_000 }),
   stopDockerJob: (jid) => request('DELETE', `/api/docker/jobs/${id(jid)}`),
   // Measuring what Docker keeps on disk can take minutes.

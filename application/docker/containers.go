@@ -86,6 +86,8 @@ type ContainerView struct {
 	SetupLog     string                     `json:"setupLog,omitempty"`
 	Threads      []Thread                   `json:"threads"`
 	Ports        []PortView                 `json:"ports"`
+	// HostID is the saved host it is on, empty on this computer.
+	HostID string `json:"hostId,omitempty"`
 	// Host names the Docker it is on when that is a saved host, or another
 	// one of this computer than the one in use.
 	Host      string    `json:"host,omitempty"`
@@ -141,7 +143,7 @@ func (a *App) Containers(ctx context.Context) ([]ContainerView, error) {
 func (a *App) containerView(ctx context.Context, c aggregate.DockerContainer, template string, threads []Thread) ContainerView {
 	v := ContainerView{ID: c.ID(), Name: c.Name(), TemplateID: c.TemplateID(), TemplateName: template, State: ContainerNew,
 		Settings: settingsView(c.Settings()), Setup: c.Setup(), SetupLog: c.SetupLog(), Threads: threads,
-		Ports: a.openPorts(c.ID()), CreatedAt: c.CreatedAt(), UsedAt: c.UsedAt()}
+		HostID: hostID(c.Endpoint()), Ports: a.openPorts(c.ID()), CreatedAt: c.CreatedAt(), UsedAt: c.UsedAt()}
 	if v.Threads == nil {
 		v.Threads = []Thread{}
 	}

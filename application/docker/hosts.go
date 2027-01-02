@@ -184,5 +184,15 @@ func (a *App) places(ctx context.Context) (func(endpoint string) string, error) 
 	return func(endpoint string) string { return names[endpoint] }, nil
 }
 
-// onHost reports an endpoint on another saved Docker.
-func onHost(endpoint string) bool { return strings.HasPrefix(endpoint, aggregate.DockerHostPrefix) }
+// hostID answers the saved host of an endpoint, "" for a Docker of this
+// computer.
+func hostID(endpoint string) string {
+	id, _ := strings.CutPrefix(endpoint, aggregate.DockerHostPrefix)
+	if id == endpoint {
+		return ""
+	}
+	return id
+}
+
+// onHost reports an endpoint on a saved host.
+func onHost(endpoint string) bool { return hostID(endpoint) != "" }

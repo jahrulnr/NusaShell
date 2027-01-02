@@ -316,6 +316,58 @@ func TestDockerMachinesInTheUI(t *testing.T) {
 	})
 }
 
+// An owner adds a Docker at an address, is told what an unprotected one
+// means, and puts a template on it.
+func TestDockerHostsInTheUI(t *testing.T) {
+	browser := uiBrowser(t)
+	socket, _, _ := secondDocker(t)
+	address, _ := plainTCP(t, socket)
+	f := newServerFixture(t, func(_, _ string, _ int, _ []string) scriptAnswer { return scriptAnswer{content: "ok"} })
+	p := newUIPage(t, browser, f.url+"/#/settings/docker")
+	p.see("Only this computer")
+	p.click("Add host")
+	p.see("There is no SSH machine yet")
+	p.picture("host-ssh")
+	p.click("Connect through")
+	p.click("An address")
+	p.do(chromedp.SendKeys("#dh-name", "Home server"), chromedp.SendKeys("#dh-address", address))
+	p.see("Without certificates, anyone")
+	p.picture("host-address")
+	p.click("Add host")
+	p.see("tcp://" + address)
+	p.see("processor")
+
+	// One that is off, beside it.
+	if code, raw := f.apiPost("/api/docker/hosts", `{"name":"Attic","address":"127.0.0.1:1"}`); code != http.StatusCreated {
+		t.Fatalf("POST host = %d %s", code, raw)
+	}
+	p.see("Does not answer")
+	p.click("New template")
+	p.see("Ubuntu with Git")
+	p.js(`[...document.querySelectorAll('dialog button')].find((b) => b.textContent.startsWith('Empty')).click()`)
+	p.see("Create and build")
+	p.do(chromedp.SendKeys("#dt-name", "Far"), chromedp.SendKeys("#dt-file", "FROM alpine/git:latest\n"))
+	p.click("Runs on")
+	p.click("Home server")
+	p.picture("template-on-host")
+	p.click("Create and build")
+	p.see("on Home server")
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		_, raw := f.apiGet("/api/docker/templates")
+		if strings.Contains(string(raw), `"state":"ready"`) {
+			break
+		}
+		if strings.Contains(string(raw), `"phase":"failed"`) || time.Now().After(deadline) {
+			t.Fatalf("templates = %s", raw)
+		}
+	}
+	p.picture("hosts-dark")
+	p.theme("light")
+	p.picture("hosts-light")
+	p.size(390, 844, 2)
+	p.picture("hosts-phone")
+}
+
 func (f *serverFixture) apiDelete(path string) {
 	f.t.Helper()
 	req, err := http.NewRequest(http.MethodDelete, f.url+path, nil)
