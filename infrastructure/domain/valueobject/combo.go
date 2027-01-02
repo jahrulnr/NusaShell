@@ -12,11 +12,6 @@ import (
 // model stores a combo this way. No provider may take the id.
 const ComboProviderID = "combo"
 
-// NewComboBinding builds the route that runs a combo.
-func NewComboBinding(comboID string) (RuntimeBinding, error) {
-	return NewHarnessBinding(ComboProviderID, comboID)
-}
-
 // Combo is the id of the combo the route names, "" when it names a model, an
 // agent, or a media model.
 func (b RuntimeBinding) Combo() string {
