@@ -11,13 +11,15 @@ import (
 )
 
 // EntryQuery picks catalog entries. Marketplace "" is every marketplace. Every
-// word of Text must match. All includes the entries NusaShell cannot install.
+// word of Text must match. All includes the entries NusaShell cannot install,
+// and Uninstalled leaves out the plugins the owner already has.
 type EntryQuery struct {
 	Marketplace string
 	Text        string
 	Category    string
 	Tier        string
 	All         bool
+	Uninstalled bool
 	Limit       int
 	Offset      int
 }
@@ -92,6 +94,9 @@ func (a *App) Entries(ctx context.Context, q EntryQuery) (EntryPage, error) {
 	}
 	kept := matches[:0]
 	for _, m := range matches {
+		if q.Uninstalled && m.row.Installed {
+			continue
+		}
 		if !m.row.Installable && !m.row.Installed && !q.All {
 			if (q.Category == "" || q.Category == m.row.Category) && (q.Tier == "" || q.Tier == m.row.Tier) {
 				page.Hidden++

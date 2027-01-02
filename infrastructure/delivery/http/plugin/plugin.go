@@ -415,7 +415,7 @@ func (s *server) installTool(c *gin.Context) {
 
 // entries pages through the catalogs: limit defaults to 50 and caps at 100.
 func (s *server) entries(c *gin.Context) {
-	q := appplugin.EntryQuery{Marketplace: c.Query("marketplace"), Text: c.Query("q"), Category: c.Query("category"), Tier: c.Query("tier"), All: c.Query("all") == "true", Limit: 50}
+	q := appplugin.EntryQuery{Marketplace: c.Query("marketplace"), Text: c.Query("q"), Category: c.Query("category"), Tier: c.Query("tier"), All: c.Query("all") == "true", Uninstalled: c.Query("uninstalled") == "true", Limit: 50}
 	for name, value := range map[string]*int{"limit": &q.Limit, "offset": &q.Offset} {
 		raw := c.Query(name)
 		if raw == "" {
