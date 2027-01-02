@@ -427,7 +427,8 @@ function RoleCard({ role, value, d, noProvider, onSaved }) {
   const picked = value?.provider && value?.model
     ? s.providers.items.find((p) => p.id === value.provider)?.models.find((m) => m.id === value.model) : null;
   const efforts = picked?.supportedEfforts?.length ? picked.supportedEfforts : EFFORTS;
-  const effort = value?.effort || '';
+  // A generated config file spells the default out.
+  const effort = value?.effort === 'default' ? '' : value?.effort || '';
   const effortUnsupported = !!effort && !efforts.includes(effort);
   // Keep an effort the model no longer declares selectable, marked as such:
   // dropping it from the list would make the select fall back to the first

@@ -915,7 +915,7 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
           <span class="truncate">${grp.name}</span>
           ${grp.kind === 'agent' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">ACP</span>`
             : grp.kind === 'fusion' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">Lead + sidekick</span>`
-            : grp.kind === 'combo' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">Goes on to the next model</span>` : null}
+            : grp.kind === 'combo' ? html`<span class="shrink-0 rounded px-1 border border-line text-2xs leading-4">The next one takes over</span>` : null}
           ${grp.broken && html`<span class="text-bad">· broken</span>`}
           ${grp.status === 'loading' && html`<${Spinner} size=${11} />`}
         </div>`;
@@ -1080,20 +1080,20 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       </div>`}
       <div class="shrink-0 bg-raised flex border-t border-line">
         <a href=${'#/settings/providers' + (sel.providerId ? '/' + encodeURIComponent(sel.providerId) : '')} onClick=${onClose}
-          class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover">
-          <${Icon} name="server" size=${14} /> Providers
+          class="flex-1 flex items-center max-sm:justify-center gap-2 px-3 max-sm:px-1 h-9 text-muted hover:text-fg hover:bg-hover">
+          <${Icon} name="server" size=${14} class="max-sm:hidden" /> Providers
         </a>
         ${!studio && html`<a href="#/settings/agents" onClick=${onClose}
-          class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
-          <${Icon} name="bot" size=${14} /> Agents
+          class="flex-1 flex items-center max-sm:justify-center gap-2 px-3 max-sm:px-1 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
+          <${Icon} name="bot" size=${14} class="max-sm:hidden" /> Agents
         </a>`}
         ${(!simple || allowCombo) && !studio && html`<a href="#/settings/combos" onClick=${onClose}
-          class="flex-1 flex items-center justify-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
-          <${Icon} name="shuffle" size=${14} /> Combos
+          class="flex-1 flex items-center max-sm:justify-center gap-2 px-3 max-sm:px-1 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
+          <${Icon} name="shuffle" size=${14} class="max-sm:hidden" /> Combos
         </a>`}
         ${(!simple || allowFusion) && !studio && html`<a href="#/settings/fusions" onClick=${onClose}
-          class="flex-1 flex items-center gap-2 px-3 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
-          <${Icon} name="link" size=${14} /> Fusions
+          class="flex-1 flex items-center max-sm:justify-center gap-2 px-3 max-sm:px-1 h-9 text-muted hover:text-fg hover:bg-hover border-l border-line">
+          <${Icon} name="link" size=${14} class="max-sm:hidden" /> Fusions
         </a>`}
       </div>`;
 }
