@@ -109,6 +109,10 @@ func ApplyPendingSelection(ctx context.Context, d Deps, conv *aggregate.Conversa
 	// pick with the notice a refused pick gets — applying it would store a value
 	// nothing honours, and dropping it silently would hide the refusal from the
 	// owner. An unset marker is no pick and is stored as the room's own.
+	if conv.ComboID() != "" {
+		// A combo's models bring their own settings.
+		sel.Effort, sel.Upstream, sel.Options = nil, nil, nil
+	}
 	dropped := agentPickFields(conv.Runtime(), sel.Effort, sel.Upstream)
 	if len(dropped) > 0 {
 		notice(agentPickMessage(dropped) + ", so it is not applied")
@@ -207,6 +211,16 @@ func AgentPickRefusal(kind enum.Runtime, effort *enum.Effort, upstream *string) 
 		return nil
 	}
 	return apperror.New(400, agentPickMessage(what)+": effort and upstream are settings of a provider room", nil)
+}
+
+// ComboPickRefusal refuses an effort, an upstream, or a session option picked
+// for a room on a model combo: each of its models brings its own, so the pick
+// would sit in the record where no turn reads it.
+func ComboPickRefusal(comboID string, effort *enum.Effort, upstream *string, options int) error {
+	if comboID == "" || (!effortPick(effort) && !upstreamPick(upstream) && options == 0) {
+		return nil
+	}
+	return apperror.New(400, "this thread runs a model combo, and each of its models brings its own settings: change them in Settings → Combos", nil)
 }
 
 // userReason is the public half of an app error — what a notice may say without

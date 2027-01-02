@@ -650,7 +650,8 @@ func (a *App) heartbeatBinding(ctx context.Context) (*HeartbeatBinding, bool) {
 		return nil, false
 	}
 	if !unbound(info) {
-		return &HeartbeatBinding{AgentID: info.AgentID, ProviderID: info.ProviderID, ModelID: info.ModelID, FusionID: info.LedFusion()}, false
+		agentID, providerID, modelID := info.Route()
+		return &HeartbeatBinding{AgentID: agentID, ProviderID: providerID, ModelID: modelID, FusionID: info.LedFusion()}, false
 	}
 	if a.route != nil {
 		if rt := a.route(); rt != (Route{}) {
@@ -663,7 +664,7 @@ func (a *App) heartbeatBinding(ctx context.Context) (*HeartbeatBinding, bool) {
 // unbound reports a room that has no runtime yet: its first event turn runs on
 // the owner's default for new threads, and keeps it.
 func unbound(info drepo.ConversationInfo) bool {
-	return info.Kind().UsesProviderRoute() && info.ProviderID == ""
+	return info.Unrouted()
 }
 
 // busy reports whether NusaBoss is working: a turn runs, or one waits.

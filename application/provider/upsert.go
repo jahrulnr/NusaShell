@@ -95,6 +95,9 @@ func (app *ProviderApp) write(ctx context.Context, in ProviderInput) error {
 		}
 		thresholds = t
 	}
+	if strings.EqualFold(strings.TrimSpace(in.ID), valueobject.ComboProviderID) {
+		return apperror.New(400, "the provider id “combo” is taken by model combos; choose another", nil)
+	}
 	if Managed(in.ID) {
 		stored, err := app.providers.Inspect(ctx, in.ID)
 		if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {

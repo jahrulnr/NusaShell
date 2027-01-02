@@ -41,19 +41,53 @@ type recapEntry struct {
 // recap renders the thread before the current input for a session that has
 // not seen it, "" when there is nothing to tell.
 func (r *Runtime) recap(in dservice.AgentPrompt, history dservice.ThreadHistory) string {
-	jq := false
-	if history.Dir != "" {
-		// jq is named only to an agent that has it: many machines do not.
-		_, err := lookPathInLogin("jq", r.launchEnv(in.Agent)["PATH"])
-		jq = err == nil
-	}
 	// ReplayWindow, not raw history: a fresh session is told what the room
 	// replays, nothing more — and not the model fold: tool calls stay one
 	// line each, their output stays in the history folder. The watch
 	// room's replay starts at its latest heartbeat line, so an earlier run
 	// never leaks into the next one.
-	return renderRecap(in.Conversation.ReplayWindow(), firstInputID(in), history, jq, time.Now())
+	return renderRecap(in.Conversation.ReplayWindow(), firstInputID(in), history, r.hasJQ(in, history), time.Now())
 }
+
+// missed renders what the thread said after the last message this session
+// saw, for a session that goes on after other models answered (ADR-0028); ""
+// when it missed nothing. A message that left the live context was folded
+// into a checkpoint, so the session is told everything again.
+func (r *Runtime) missed(in dservice.AgentPrompt, history dservice.ThreadHistory) string {
+	msgs := in.Conversation.ReplayWindow()
+	seen := slices.IndexFunc(msgs, func(m entity.Message) bool { return m.ID() == in.ReadThrough })
+	if seen < 0 {
+		return r.recap(in, history)
+	}
+	_, entries := recapEntries(msgs, firstInputID(in))
+	entries = slices.DeleteFunc(entries, func(e recapEntry) bool { return e.index <= seen })
+	if len(entries) == 0 {
+		return ""
+	}
+	return renderEntries(msgs, nil, entries, history, r.hasJQ(in, history), time.Now(), missedIntro)
+}
+
+// hasJQ says whether the agent can run jq on the history folder. jq is named
+// only to an agent that has it: many machines do not.
+func (r *Runtime) hasJQ(in dservice.AgentPrompt, history dservice.ThreadHistory) bool {
+	if history.Dir == "" {
+		return false
+	}
+	_, err := lookPathInLogin("jq", r.launchEnv(in.Agent)["PATH"])
+	return err == nil
+}
+
+// What a recap opens with: a session that is new to the thread, and one that
+// was away while other models answered.
+const (
+	recapIntro = "This conversation continues from an earlier session you no longer have. " +
+		"Each reply below is labeled with the runtime and model that wrote it, when that was recorded. " +
+		"You did not produce them in this session, and some may come from another model: they are not your own reasoning, " +
+		"so check what they claim before you build on it or defend it."
+	missedIntro = "Other models answered in this thread since your last turn here. This is what you missed. " +
+		"Each reply below is labeled with the runtime and model that wrote it. " +
+		"They are not your own reasoning, so check what they claim before you build on it or defend it."
+)
 
 // recapEntries picks what the thread said before inputID: the newest
 // compaction checkpoint on its own, and every message the owner, another
@@ -106,6 +140,11 @@ func renderRecap(msgs []entity.Message, inputID string, history dservice.ThreadH
 	if checkpoint == nil && len(entries) == 0 {
 		return ""
 	}
+	return renderEntries(msgs, checkpoint, entries, history, jq, now, recapIntro)
+}
+
+// renderEntries writes a recap of the entries under an intro.
+func renderEntries(msgs []entity.Message, checkpoint *recapEntry, entries []recapEntry, history dservice.ThreadHistory, jq bool, now time.Time, intro string) string {
 	// Without the folder a position here would match nothing the agent can
 	// open, so none is shown.
 	where := func(e recapEntry) string {
@@ -172,10 +211,7 @@ func renderRecap(msgs []entity.Message, inputID string, history dservice.ThreadH
 	}
 
 	var b strings.Builder
-	b.WriteString("This conversation continues from an earlier session you no longer have. " +
-		"Each reply below is labeled with the runtime and model that wrote it, when that was recorded. " +
-		"You did not produce them in this session, and some may come from another model: they are not your own reasoning, " +
-		"so check what they claim before you build on it or defend it.")
+	b.WriteString(intro)
 	if history.Dir != "" {
 		b.WriteString("\n\nThe whole thread is in this folder, for your own search and read tools:\n" + history.Dir +
 			"\nStart with index.md: it says which file covers which messages and how to search them. " +

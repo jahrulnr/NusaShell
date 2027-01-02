@@ -998,6 +998,10 @@ takes a fusion — and a PATCH combining
 the conflicting leaf (`models.threads.fusion cannot be combined with
 models.threads.agent`, and the same for `provider`, `model`, `effort`).
 
+`models.threads`, `models.chat`, and `models.utility` also take a
+[model combo](#model-combos): `provider` `combo` and `model` the combo's id,
+with no real `effort`. Every other role is `400`.
+
 `models.utility` is the one app role an agent may serve: it names either
 an `agent` — with `model` as the agent's optional model pick — or a
 `provider`+`model` pair, never both, and no `effort` or `fusion`. Its
@@ -2103,6 +2107,36 @@ fails with `400` `agent_unavailable` until the owner rebinds. When
 hard-fails rather than inventing a runtime switch.
 
 Per-turn fallback does not rewrite the room row; only an owner pick does.
+
+## Model combos
+
+A combo (ADR-0028) is an ordered list of provider models and ACP agents that
+stand in for each other. `GET`/`POST /api/combos` and `PUT`/`DELETE
+/api/combos/{id}` manage them; schemas in `openapi.yaml`. Every place that
+stores a provider and a model takes one as `providerId` `combo` with `modelId`
+the combo's id: `turn.send`, `PATCH /api/conversations/{id}`, automations,
+personas, contacts, `FusionSide`, and the three Settings roles above. `combo`
+is therefore refused as a provider's own id.
+
+- **The room** has `comboId` beside the binding of the member that served last,
+  which decides `runtime`, the context footer, and every cost and telemetry row.
+  Naming another model or agent takes the room off the combo; a `turn.send` that
+  names the member that served last does not. An effort, upstream, or session
+  option on such a room is `400`: each member has its own, edited on the combo.
+- **The starter** is chosen once per turn from `mode`, and each turn chooses
+  again. A rate limit, used-up quota, outage, timeout, refused credential,
+  refused request, or deleted member hands the turn to the next one. The owner's
+  Stop, a blocking hook, a storage error, and the tool-call limit do not.
+- **The record** is a `bindingFallback` line with `combo` in place of `reason`
+  and `role`, announced live as `turn.switched`.
+- **Places:** `skips` says per member, and `refused` for the whole combo, what
+  cannot run on this computer (`here`), on an SSH machine or in a container
+  (`remote`), and in a project with local models only (`localOnly`). A turn or a
+  save in such a place answers `400` `combo_unavailable` with the same sentence.
+- **Nobody answered:** `503` `combo_exhausted`. A combo of which only one member
+  was asked answers with that member's own error.
+- **`bindingStatus`** of a room on a combo is `ok` while one member still exists.
+  After that, or once the combo is deleted, it is the last member's own.
 
 ## Agent model ids
 

@@ -1250,7 +1250,7 @@ func (a *App) newAgentRoute(ctx context.Context, by valueobject.BoardActor) (Thr
 		if err != nil {
 			return ThreadRoute{}, err
 		}
-		route = ThreadRoute{Agent: info.AgentID, Provider: info.ProviderID, Model: info.ModelID}
+		route.Agent, route.Provider, route.Model = info.Route()
 		if effort := enum.Effort(info.Effort); !effort.IsUnset() {
 			route.Effort = effort
 		}

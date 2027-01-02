@@ -29,6 +29,7 @@ import { Icon } from './icons.js';
 import { cx, Button, Checkbox, ErrorBlock, Marker, ShowMoreBar } from './ui.js';
 import { FeedbackButtons } from './feedback.js';
 import { fallbackNoticeText, replyName } from '../lib/binding.js';
+import { switchText } from '../lib/combos.js';
 import { AUTO_CONTINUE_LIMIT } from '../lib/disclosures.js';
 
 // Expansion state survives re-renders and remounts, keyed by item id.
@@ -1292,7 +1293,7 @@ export function Transcript({ room, scroller, away, onAnchorLost }) {
   // where its live segment sits, so the text that streamed before it stays
   // above it. The row is then not drawn again in its history place.
   const liveItems = liveSegments(r.live, hist);
-  const moved = new Set(liveItems.filter((x) => x.kind === 'user' || x.kind === 'event').map((x) => x.id));
+  const moved = new Set(liveItems.filter((x) => x.kind === 'user' || x.kind === 'event' || x.kind === 'fallback').map((x) => x.id));
   // Neighbouring text is one block: a part boundary is where the store seals a
   // step, not where the answer breaks. Joining before group() also keeps the
   // copy button's text identical to what was written.
@@ -1550,7 +1551,7 @@ export function Transcript({ room, scroller, away, onAnchorLost }) {
       // A turn that ran on a fallback says so once, in its own row above the
       // answer. It is a record, not a message: no avatar, no bubble, no Retry,
       // no timestamp, no danger colour.
-      case 'fallback': return html`<p key=${it.id} data-fallback-line class="py-1 text-sm text-muted">${fallbackNoticeText(it.fallback, state)}</p>`;
+      case 'fallback': return html`<p key=${it.id} data-fallback-line class="py-1 text-sm text-muted">${it.fallback?.combo ? switchText(it.fallback, state) : fallbackNoticeText(it.fallback, state)}</p>`;
       // A guard denial is the same kind of record — drawn from the server's
       // `guard` field, never from the line's body (that text is the feedback
       // a model reads) and never shown to a contact.

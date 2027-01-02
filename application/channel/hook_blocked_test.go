@@ -1,6 +1,7 @@
 package appchannel
 
 import (
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	"strings"
 	"testing"
 	"time"
@@ -41,5 +42,21 @@ func TestHookRefusedSteerTellsTheChat(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != "42: "+hookRefusedText {
 		t.Fatalf("chat got %q", got)
+	}
+}
+
+// A combo nobody answered for tells the chat to try again, and keeps which
+// models were asked for the owner.
+func TestExhaustedComboTellsTheChatNoModels(t *testing.T) {
+	e := newGuardE2E(t, func(string, string) stubAnswer { return stubAnswer{choice: "allow", confidence: new(0.9)} }, "unused", "unused")
+	chat, err := valueobject.NewChatRef("telegram", "42", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{appcombo.CodeExhausted, appcombo.CodeUnavailable} {
+		e.app.replyTurnError(t.Context(), chat, apperror.NewCoded(503, code, "None of the models in “Secret plan” could answer: acme/m ran out of quota.", nil))
+		if got := e.ch.take(); len(got) != 1 || got[0] != "42: "+comboSilentText {
+			t.Fatalf("%s: chat got %q", code, got)
+		}
 	}
 }

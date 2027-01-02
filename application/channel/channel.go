@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	appcontact "github.com/jahrulnr/nusashell/application/contact"
 	appconversation "github.com/jahrulnr/nusashell/application/conversation"
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -82,6 +83,9 @@ type Runtime struct {
 	ProviderID string
 	ModelID    string
 	Effort     enum.Effort
+	// Combo is the name of the model combo the ids name; "" for anything
+	// else.
+	Combo string
 }
 
 func (r Runtime) empty() bool { return r.Kind == "" }
@@ -92,6 +96,9 @@ func (r Runtime) String() string {
 			return r.AgentID + "/" + r.ModelID + " (ACP)"
 		}
 		return r.AgentID + " (ACP)"
+	}
+	if r.Combo != "" {
+		return r.Combo + " (model combo)"
 	}
 	return r.ProviderID + "/" + r.ModelID + " (API)"
 }
@@ -835,7 +842,7 @@ func (a *App) runTurn(ctx context.Context, in dservice.InboundMessage, convID, b
 		}
 		// A room nobody has bound yet (the resident room before the owner
 		// picked its model) runs on the chat default, as a new room would.
-		if err == nil && rt.empty() && info.Kind().UsesProviderRoute() && info.ProviderID == "" {
+		if err == nil && rt.empty() && info.Unrouted() {
 			if rt, err = a.catalog.Default(ctx); err != nil || rt.empty() {
 				a.reply(ctx, chat, "No model or agent is set up yet. Add a provider or an agent in NusaShell first.")
 				return
@@ -970,8 +977,17 @@ func (a *App) replyTurnError(ctx context.Context, chat valueobject.ChatRef, err 
 		a.reply(ctx, chat, "Stopped.")
 		return
 	}
+	// Nobody in the chat can do anything about which models were asked, and
+	// a group need not know them: the room keeps the whole account.
+	if ae.Code() == appcombo.CodeExhausted || ae.Code() == appcombo.CodeUnavailable {
+		a.reply(ctx, chat, comboSilentText)
+		return
+	}
 	a.reply(ctx, chat, "That did not go through: "+ae.Error())
 }
+
+// comboSilentText is what a chat hears when no model of a combo answered.
+const comboSilentText = "None of the models could answer just now. Please try again in a few minutes."
 
 // deliverAnswer sends one exact reply — the one a queued turn produced —
 // through the room's routing, under the access scope the caller resolved.

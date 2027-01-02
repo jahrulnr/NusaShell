@@ -7,6 +7,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact/htm-preact.mjs
 import { useStore, toast, askConfirm } from '../lib/store.js';
 import { api, errorText } from '../lib/api.js';
 import { loadPersonas, loadAgentModels, setPersona, selection, navigate, agentOptionMap, agentOptionList } from '../lib/chat.js';
+import { comboGone, comboName, comboOf } from '../lib/combos.js';
 import { groupCatalogModels, modelRowId, shortModelName } from '../lib/models.js';
 import { Icon } from './icons.js';
 import { cx, Button, ErrorBlock, Field, PageHeader, Select, Spinner, TextInput, Toggle, TextArea } from './ui.js';
@@ -40,6 +41,7 @@ function suggestionLabel(s, p) {
     const parts = [a?.name || p.agentId, base && (m ? shortModelName(m.name, base) : base), ...(p.agentOptions || []).map((o) => o.value)];
     return { text: parts.filter(Boolean).join(' · '), missing: s.agents.status === 'ready' && !a };
   }
+  if (comboOf(p)) return { text: comboName(s, comboOf(p)), missing: comboGone(s, comboOf(p)) };
   if (p.providerId && p.modelId) {
     const prov = s.providers.items.find((x) => x.id === p.providerId);
     const m = prov?.models.find((x) => x.id === p.modelId);
@@ -238,7 +240,9 @@ function PersonaEditor({ persona }) {
   // An aggregator lists the upstreams that serve the model; a provider that
   // routes nowhere lists none, and then there is nothing to pin.
   const [ups, setUps] = useState({ key: '', list: [], status: 'idle' });
-  const upKey = f.providerId && f.modelId ? f.providerId + '|' + f.modelId : '';
+  // A combo's models carry their own effort and upstream.
+  const combo = comboOf(f);
+  const upKey = f.providerId && f.modelId && !combo ? f.providerId + '|' + f.modelId : '';
   useEffect(() => {
     if (!upKey) return;
     let live = true;
@@ -355,23 +359,23 @@ function PersonaEditor({ persona }) {
       <div class="rounded-xl border border-line bg-panel px-4 py-3.5 flex flex-col gap-3">
         <div>
           <div class="text-sm font-medium">Model</div>
-          <p class="text-xs text-muted mt-0.5">Picking this persona switches the thread to this model${f.agentId ? ' and its session options' : f.providerId ? (upList.length || f.upstream ? ', effort, and upstream' : ' and effort') : ''}. You can still change them in the thread afterwards.</p>
+          <p class="text-xs text-muted mt-0.5">Picking this persona switches the thread to this model${f.agentId ? ' and its session options' : f.providerId && !combo ? (upList.length || f.upstream ? ', effort, and upstream' : ' and effort') : ''}. You can still change them in the thread afterwards.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <div class="rounded-lg border border-line bg-raised min-w-0 max-w-full">
-            <${ModelPicker} simple placement="bottom-start" value=${binding || { runtime: '' }}
+            <${ModelPicker} simple allowCombo placement="bottom-start" value=${binding || { runtime: '' }}
               onPick=${(v) => set(v.runtime === 'agent'
                 // Another agent offers other options; the same one keeps them.
                 ? { agentId: v.agentId, providerId: '', modelId: v.modelId || '', effort: '', upstream: '', agentOptions: v.agentId === f.agentId ? f.agentOptions : [] }
                 // Upstreams serve one model; another model starts on Auto.
                 : { agentId: '', providerId: v.providerId, modelId: v.modelId, agentOptions: [],
-                  effort: v.effort && v.effort !== 'default' ? v.effort : f.effort,
+                  effort: comboOf(v) ? '' : v.effort && v.effort !== 'default' ? v.effort : f.effort,
                   upstream: v.providerId === f.providerId && v.modelId === f.modelId ? f.upstream : '' })} />
           </div>
           ${hasModel && html`<${Button} kind="ghost" onClick=${() => set({ agentId: '', providerId: '', modelId: '', effort: '', upstream: '', agentOptions: [] })}>Keep the thread's model</${Button}>`}
           ${!hasModel && html`<span class="text-xs text-faint">None — the thread keeps its own model.</span>`}
         </div>
-        ${hasModel && f.providerId && html`<div class="grid sm:grid-cols-2 gap-3 border-t border-line pt-3">
+        ${hasModel && f.providerId && !combo && html`<div class="grid sm:grid-cols-2 gap-3 border-t border-line pt-3">
           <label class="flex flex-col gap-1 min-w-0">
             <span class="text-xs text-muted">Reasoning effort</span>
             <${Select} dense label="Reasoning effort" class="w-full" value=${f.effort || ''}

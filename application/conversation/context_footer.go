@@ -35,6 +35,9 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			if apperror.As(err).StatusCode() != apperror.StatusNotFound {
 				return stats, err
 			}
+		} else if combo := valueobject.ComboOf(providerID, modelID); combo != "" && combo == conv.ComboID() && (conv.ProviderID() != "" || !conv.Runtime().HarnessOwnsContext()) {
+			// The room's own combo: what it last ran on is what it holds.
+			return app.ContextFooterStats(ctx, convID, "", "")
 		} else if !conv.Runtime().HarnessOwnsContext() && providerID == "" {
 			stats.Agent = conv.AgentContext()
 			stats.Total = stats.Agent.Size()
@@ -79,6 +82,9 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 			}
 		}
 	}
+	if combo := valueobject.ComboOf(providerID, modelID); combo != "" {
+		providerID, modelID = comboFooterModel(ctx, deps, combo)
+	}
 	if providerID == "" || modelID == "" {
 		return stats, nil
 	}
@@ -92,4 +98,17 @@ func (app *ConversationApp) ContextFooterStats(ctx context.Context, convID, prov
 	}
 	stats.Total = model.CompactionInputAllowance()
 	return stats, nil
+}
+
+// comboFooterModel is the model a room is measured against before a combo
+// has served it: the first member that can run.
+func comboFooterModel(ctx context.Context, deps appjob.Deps, comboID string) (providerID, modelID string) {
+	if deps.Combos == nil {
+		return "", ""
+	}
+	_, members, err := deps.Combos.Usable(ctx, comboID, dservice.ComboPlace{Agents: true})
+	if err != nil {
+		return "", ""
+	}
+	return members[0].Binding().ProviderID(), members[0].Binding().ModelID()
 }

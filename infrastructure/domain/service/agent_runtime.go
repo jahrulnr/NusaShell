@@ -70,6 +70,11 @@ type AgentPrompt struct {
 	// when its own context is new, or was compacted. Nil, or an error, leaves
 	// the agent without the folder.
 	History func(ctx context.Context) (ThreadHistory, error)
+	// ReadThrough is the last message of the thread the agent's session has
+	// seen, when other models answered after it; "" when it saw them all. A
+	// session that goes on is told what came after it. The caller clears it
+	// once the agent answered.
+	ReadThrough string
 	// Inputs are the user messages this prompt carries, in history order.
 	// At least one, except a follow, which sends none.
 	Inputs []entity.Message

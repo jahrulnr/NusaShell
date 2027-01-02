@@ -61,7 +61,27 @@ type TurnEvent struct {
 	// from a part that happens to be zero-valued.
 	transcriptPart    entity.MessagePart
 	hasTranscriptPart bool
+	switched          Switched
 }
+
+// Switched is a combo's change of member as a running turn reports it.
+type Switched struct {
+	// RecordID is the stored line's message id; empty when the members that
+	// stepped aside are not worth a line.
+	RecordID string
+	Notice   valueobject.BindingFallbackNotice
+	// Cut reports that the member before it left a part of an answer, which
+	// the thread keeps.
+	Cut bool
+}
+
+// NewSwitchedEvent reports that a combo's next member goes on with the turn.
+func NewSwitchedEvent(s Switched) TurnEvent {
+	return TurnEvent{kind: enum.TurnEventSwitched, switched: s}
+}
+
+// Switched is the change of member a switched event reports.
+func (e TurnEvent) Switched() Switched { return e.switched }
 
 // NewStatusEvent reports a harness-side wait while no provider output is
 // moving. wait is the pause length, zero when the status has no deadline.

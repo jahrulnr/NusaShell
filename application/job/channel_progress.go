@@ -47,6 +47,11 @@ func (d Deps) reportChannelProgress(ctx context.Context, convID string, fact *va
 			stretch.WriteString(ev.Delta())
 		case enum.TurnEventReasoning, enum.TurnEventReasoningSummary:
 			reasoningSince = true
+		case enum.TurnEventSwitched:
+			// The stretch belongs to a model that failed: the next one
+			// answers in full, so sending it would say things twice.
+			stretch.Reset()
+			reasoningSince = false
 		case enum.TurnEventToolCall, enum.TurnEventPlan, enum.TurnEventApproval,
 			enum.TurnEventElicitation, enum.TurnEventSteer, enum.TurnEventMedia:
 			end()

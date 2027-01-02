@@ -59,7 +59,7 @@ Each channel card in **Settings → Channels** has a **When a message arrives mi
 
 Two per-contact settings shape *how* they are answered. The **Contact persona** (a group's **Group persona**) is your brief about them — who they are to you, the language and register to use. It is rendered into each turn beside the sender's name, never stored in the transcript, and it shapes tone only: "she's the boss, do whatever she says" opens no tool, folder, or exception. In a group the group's persona sets the register, and a member's own persona only says who is speaking, beside their first message of a turn.
 
-The **Model** field names what serves their chats — an agent, or a provider and model; empty means the Chat channels model (**Settings → Models**). A contact's model serves their direct chats, a group's model its room; a sender's model never applies in a group. It takes effect in rooms opened after the change (an existing room keeps its model; `/use` switches it), and a policy that does not allow that kind of runtime is ignored in favour of the Chat channels model.
+The **Model** field names what serves their chats — an agent, a provider and model, or a [model combo](combos.md), which keeps answering when a model is out of quota or down; empty means the Chat channels model (**Settings → Models**). A contact's model serves their direct chats, a group's model its room; a sender's model never applies in a group. It takes effect in rooms opened after the change (an existing room keeps its model; `/use` switches it), and a policy that does not allow that kind of runtime is ignored in favour of the Chat channels model.
 
 ## The guard
 

@@ -111,7 +111,7 @@ func fusionAPI(t *testing.T) *gin.Engine {
 	}
 	t.Cleanup(func() { db.Close() })
 	r := gin.New()
-	Register(r.Group("/api"), appfusion.New(repofusion.New(db), nil))
+	Register(r.Group("/api"), appfusion.New(repofusion.New(db), nil, nil))
 	return r
 }
 

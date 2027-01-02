@@ -12,6 +12,12 @@ const (
 
 func (e Environment) String() string { return string(e) }
 
+// RunsAgents reports whether an external agent can work in the environment.
+// An agent is a program on this computer with its own file and shell tools,
+// so it cannot work on another machine. Every rule about agents and places
+// asks this, never the environment's name.
+func (e Environment) RunsAgents() bool { return e == "" || e == EnvironmentLocal }
+
 // HasTarget reports whether a binding also names one machine: an SSH target
 // or a container.
 func (e Environment) HasTarget() bool { return e == EnvironmentSSH || e == EnvironmentDocker }

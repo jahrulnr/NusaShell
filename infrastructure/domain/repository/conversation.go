@@ -31,6 +31,13 @@ type ConversationInfo struct {
 	PersonaID string
 	// FusionID is the fusion the room leads; empty = none.
 	FusionID string
+	// ComboID is the model combo the room's turns run on; empty = the bound
+	// runtime itself. The binding fields are then the member that served
+	// last.
+	ComboID string
+	// ParkedSessions are the sessions the combo's other agents hold for the
+	// room, by agent id.
+	ParkedSessions map[string]valueobject.AgentSession
 	// Marks is the room's stored role marks as one value: resident, the
 	// watch room's resident, the sidekick's lead, and the sandbox mark.
 	Marks valueobject.RoomMarks
@@ -221,6 +228,21 @@ func (i ConversationInfo) HostWorkspace() string {
 		return ""
 	}
 	return i.Workspace
+}
+
+// Unrouted reports a room that has nothing to run on yet: no combo, no agent,
+// and no provider.
+func (i ConversationInfo) Unrouted() bool {
+	return i.ComboID == "" && i.Kind().UsesProviderRoute() && i.ProviderID == ""
+}
+
+// Route is what another room has to be given to run as this one does: an
+// agent and its model, or a provider and a model. A combo is given as one.
+func (i ConversationInfo) Route() (agentID, providerID, modelID string) {
+	if i.ComboID != "" {
+		return "", valueobject.ComboProviderID, i.ComboID
+	}
+	return i.AgentID, i.ProviderID, i.ModelID
 }
 
 // Kind is the room's runtime. A projection that already carries one wins,

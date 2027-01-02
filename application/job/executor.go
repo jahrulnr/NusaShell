@@ -132,13 +132,12 @@ func (harnessExec) snapshot(conv *aggregate.Conversation, askedProvider, askedMo
 	return ActiveBinding{Kind: enum.RuntimeHarness, ProviderID: askedProvider, ModelID: askedModel}
 }
 
-func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, _, _ string, onEvent event.TurnEventHandler) error {
+func (h harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, _, _ string, onEvent event.TurnEventHandler) error {
 	convID := j.ConvID()
 	prov, model, svc, fallback, err := d.resolveHarnessWithFallback(ctx, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
 	if err != nil {
 		return err
 	}
-	providerID, modelID := prov.ID(), model.ID()
 	if err := d.applySelection(ctx, &model, conv, j.Opts); err != nil {
 		return err
 	}
@@ -171,6 +170,9 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 		if err != nil {
 			return err
 		}
+		if err := comboTurnFrom(ctx).rebind(conv); err != nil {
+			return err
+		}
 	}
 	if workspace != "" {
 		conv.SetWorkspace(workspace)
@@ -180,31 +182,33 @@ func (harnessExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Co
 		return err
 	}
 	ctx = dservice.WithExtraFolders(ctx, extra)
+	j.room = conv
+	user := *conv.Last()
+	if err := comboTurnFrom(ctx).announce(ctx, conv, onEvent, false, false); err != nil {
+		return err
+	}
 	if fallback != nil {
 		if err := d.appendBindingFallbackNotice(ctx, convID, conv, *fallback); err != nil {
 			return err
 		}
 	}
-	j.fact.dispatched(providerID, modelID, fallback != nil, prov.ServiceKind())
-	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, j.mailbox(), j.Opts.Origin); err != nil {
-		return err
-	}
-	if fallback == nil {
-		conv.SetProviderID(providerID)
-		conv.SetModelID(modelID)
-	}
-	rememberSelection(conv, j.Opts)
-	return d.Convs.Save(ctx, conv)
+	j.fact.dispatched(prov.ID(), model.ID(), fallback != nil, prov.ServiceKind())
+	rt := resolvedRoute{prov: prov, model: model, svc: svc, providerID: prov.ID(), modelID: model.ID(), fallback: fallback}
+	err = d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, j.mailbox(), j.Opts.Origin)
+	return d.settleTurn(ctx, comboRun{conv: conv, driver: driver, user: user, onEvent: onEvent, box: j.mailbox(), origin: j.Opts.Origin, fact: j.fact}, h, rt, j.Opts, err)
 }
 
-func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error {
+func (h harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error {
 	convID := j.ConvID()
 	prov, model, svc, fallback, err := d.resolveHarnessWithFallback(ctx, convID, conv, driver, j.ProviderID, j.ModelID, &j.Opts)
 	if err != nil {
 		return err
 	}
-	providerID, modelID := prov.ID(), model.ID()
 	if err := d.applySelection(ctx, &model, conv, j.Opts); err != nil {
+		return err
+	}
+	user := turnInput(conv)
+	if err := comboTurnFrom(ctx).announce(ctx, conv, onEvent, false, false); err != nil {
 		return err
 	}
 	if fallback != nil {
@@ -212,16 +216,10 @@ func (harnessExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregat
 			return err
 		}
 	}
-	j.fact.dispatched(providerID, modelID, fallback != nil, prov.ServiceKind())
-	if err := d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, j.mailbox(), j.Opts.Origin); err != nil {
-		return err
-	}
-	if fallback == nil {
-		conv.SetProviderID(providerID)
-		conv.SetModelID(modelID)
-	}
-	rememberSelection(conv, j.Opts)
-	return d.Convs.Save(ctx, conv)
+	j.fact.dispatched(prov.ID(), model.ID(), fallback != nil, prov.ServiceKind())
+	rt := resolvedRoute{prov: prov, model: model, svc: svc, providerID: prov.ID(), modelID: model.ID(), fallback: fallback}
+	err = d.runTurn(ctx, convID, conv, driver, prov, model, svc, onEvent, j.mailbox(), j.Opts.Origin)
+	return d.settleTurn(ctx, comboRun{conv: conv, driver: driver, user: user, onEvent: onEvent, box: j.mailbox(), origin: j.Opts.Origin, fact: j.fact}, h, rt, j.Opts, err)
 }
 
 func (harnessExec) replace(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, _ entity.Message, opts *SendOptions, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin, _ string) error {
@@ -245,7 +243,7 @@ func (agentExec) refuse(effort *enum.Effort, upstream *string) error {
 }
 
 func (agentExec) rejectEnvironment(conv *aggregate.Conversation) error {
-	if conv.Environment() != enum.EnvironmentLocal {
+	if !conv.Environment().RunsAgents() {
 		return RoomMoveError(aggregate.ErrAgentNeedsLocal, "")
 	}
 	return nil
@@ -281,8 +279,8 @@ func (agentExec) snapshot(conv *aggregate.Conversation, _, askedModel string) Ac
 	return ActiveBinding{Kind: enum.RuntimeAgent, AgentID: conv.AgentID(), ModelID: askedModel}
 }
 
-func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, prevAgent, prevSession string, onEvent event.TurnEventHandler) error {
-	convID := j.ConvID()
+func (a agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conversation, driver EnvironmentDriver, sealed bool, prevAgent, prevSession string, onEvent event.TurnEventHandler) error {
+	convID, ct := j.ConvID(), comboTurnFrom(ctx)
 	// The owner's UserPromptSubmit hooks judge an edited message like a sent
 	// one, before the rewrite is stored (ADR-0023 §6, §8): a block changes
 	// nothing and ends the edit with the hook's reason.
@@ -307,17 +305,33 @@ func (agentExec) edit(ctx context.Context, d Deps, j *Edit, conv *aggregate.Conv
 		if err := d.bindSide(ctx, conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
 			return err
 		}
+		if err := ct.rebind(conv); err != nil {
+			return err
+		}
+	}
+	j.room = conv
+	user := *conv.Last()
+	if ct != nil {
+		// A member that is no agent may have to go on with this turn, and its
+		// file tools need the project's folders.
+		extra, err := d.applyProject(ctx, conv)
+		if err != nil {
+			return err
+		}
+		ctx = dservice.WithExtraFolders(ctx, extra)
+		if err := ct.announce(ctx, conv, onEvent, false, false); err != nil {
+			return err
+		}
 	}
 	j.fact.dispatched("", "", false, enum.ServiceUnknown)
-	err := d.runAgentTurn(ctx, convID, conv, driver, *conv.Last(), onEvent, j.mailbox(), j.Opts.Origin, "")
-	d.retireAgentSession(convID, prevAgent, prevSession, conv)
-	if err != nil {
-		return err
+	err := d.runAgentTurn(ctx, convID, conv, driver, user, onEvent, j.mailbox(), j.Opts.Origin, "")
+	if ct == nil {
+		d.retireAgentSession(convID, prevAgent, prevSession, conv)
 	}
-	return d.Convs.Save(ctx, conv)
+	return d.settleTurn(ctx, comboRun{conv: conv, driver: driver, user: user, onEvent: onEvent, box: j.mailbox(), origin: j.Opts.Origin, fact: j.fact}, a, resolvedRoute{}, j.Opts, err)
 }
 
-func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error {
+func (a agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.Conversation, driver EnvironmentDriver, onEvent event.TurnEventHandler) error {
 	// Hook reminders stored after the owner's message are not the message,
 	// and neither is the interrupted assistant output a failed attempt
 	// left — a steer fold or a partial reply. Both are skipped to find
@@ -326,8 +340,12 @@ func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.
 	// already replied, and there is nothing to retry.
 	msgs := conv.Messages()
 	idx := len(msgs) - 1
+	ct := comboTurnFrom(ctx)
 	for idx >= 0 && ((msgs[idx].Role() == enum.RoleUser && msgs[idx].Reminder()) ||
-		(msgs[idx].Role() == enum.RoleAssistant && msgs[idx].FinishReason() == enum.FinishReasonInterrupted)) {
+		(msgs[idx].Role() == enum.RoleAssistant && msgs[idx].FinishReason() == enum.FinishReasonInterrupted) ||
+		// On a combo another member may have done finished work in this turn.
+		// The turn is still open: an answered one never reaches a resume.
+		(ct != nil && (msgs[idx].Role() != enum.RoleUser || !msgs[idx].UserType().AnswersPrompt()))) {
 		idx--
 	}
 	if idx < 0 {
@@ -345,12 +363,16 @@ func (agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregate.
 			again = append(again, m)
 		}
 	}
-	j.fact.dispatched("", "", false, enum.ServiceUnknown)
-	ctx = withHookResend(releasePause(ctx), again)
-	if err := d.runAgentTurn(ctx, j.ConvID(), conv, driver, last, onEvent, j.mailbox(), j.Opts.Origin, ""); err != nil {
+	if err := ct.announce(ctx, conv, onEvent, false, false); err != nil {
 		return err
 	}
-	return d.Convs.Save(ctx, conv)
+	if err := ct.takeUp(ctx, conv, last.ID()); err != nil {
+		return err
+	}
+	j.fact.dispatched("", "", false, enum.ServiceUnknown)
+	ctx = withHookResend(releasePause(ctx), again)
+	err := d.runAgentTurn(ctx, j.ConvID(), conv, driver, last, onEvent, j.mailbox(), j.Opts.Origin, "")
+	return d.settleTurn(ctx, comboRun{conv: conv, driver: driver, user: last, onEvent: onEvent, box: j.mailbox(), origin: j.Opts.Origin, fact: j.fact}, a, resolvedRoute{}, j.Opts, err)
 }
 
 func (agentExec) replace(ctx context.Context, d Deps, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, line entity.Message, _ *SendOptions, onEvent event.TurnEventHandler, origin valueobject.TurnOrigin, askedModel string) error {

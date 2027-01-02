@@ -28,6 +28,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	"sync"
 
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/config"
@@ -348,6 +349,12 @@ func WithToolOutputs(outputs drepo.ToolOutput) Option {
 // WithFusions lets rooms lead the fusion the owner picked for them.
 func WithFusions(fusions drepo.Fusion) Option {
 	return func(app *ConversationApp) { app.deps.Fusions = fusions }
+}
+
+// WithCombos lets a room, a fusion side, and the utility role run on a model
+// combo.
+func WithCombos(combos *appcombo.Catalog) Option {
+	return func(app *ConversationApp) { app.deps.Combos = combos }
 }
 
 // WithModelInputs sets the public model database lookup the fusion side

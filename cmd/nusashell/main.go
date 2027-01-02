@@ -148,6 +148,8 @@ func main() {
 			os.Exit(admin.SSH(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "persona":
 			os.Exit(admin.Persona(args[1:], os.Stdin, os.Stdout, os.Stderr))
+		case "combo":
+			os.Exit(admin.Combo(args[1:], os.Stdout, os.Stderr))
 		case "fusion":
 			os.Exit(admin.Fusion(args[1:], os.Stdin, os.Stdout, os.Stderr))
 		case "config":
@@ -228,6 +230,7 @@ Usage:
   ` + admin.CLIName + ` password         set the owner password for WebUI logins
   ` + admin.CLIName + ` ssh <...>        machines threads run on over SSH — list/add/edit/delete/check/trust
   ` + admin.CLIName + ` persona <...>    personas in local storage — list/show/create/edit/delete/reset
+  ` + admin.CLIName + ` combo <...>      model combos in local storage — list/show/create/edit/delete
   ` + admin.CLIName + ` fusion <...>     fusion definitions in local storage — list/show/create/edit/delete
   ` + admin.CLIName + ` config <...>     inspect and patch the config file — show/path/set/unset/validate
   ` + admin.CLIName + ` python [args...] run Python; reuse a suitable host interpreter or download a private standalone runtime

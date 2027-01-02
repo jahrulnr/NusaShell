@@ -886,3 +886,29 @@ func TestLocalOnlyRoomTitleStaysOutOfIncidents(t *testing.T) {
 		t.Fatal("the incident never reached NusaBoss")
 	}
 }
+
+// One member of a combo failing is what the combo is for: the streak counts
+// the turns nobody answered, against the combo and not against its members.
+func TestRuntimeFailingNamesTheCombo(t *testing.T) {
+	r := newRig(t)
+	room := otherRoom(t, r)
+	auto := valueobject.TurnOrigin{Kind: enum.TurnOriginAutomation, Name: "nightly"}
+	for i := range threadFailingAfter {
+		fact := providerFact()
+		fact.ProviderID = fmt.Sprintf("p%d", i) // whoever was asked last
+		fact.ComboID, fact.ComboName = "combo_t", "Always answers"
+		r.app.TurnFinished(room, "send", auto, true, apperror.New(503, "none of the models could answer", nil), fact)
+	}
+	r.deliver()
+	select {
+	case opts := <-r.runner.runs:
+		if ev := opts.AcceptedRecord.Event(); ev.Key != "runtime.failing.combo.combo-t" && ev.Key != "runtime.failing.combo.combo_t" {
+			t.Fatalf("event key = %q; want the combo's", ev.Key)
+		}
+		if !strings.Contains(opts.AcceptedRecord.Content(), "the model combo “Always answers”") {
+			t.Fatalf("event body = %q; want the combo named", opts.AcceptedRecord.Content())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a combo failing in a row never reached NusaBoss")
+	}
+}

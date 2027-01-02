@@ -26,3 +26,18 @@ func TestModelRoleKind(t *testing.T) {
 		}
 	}
 }
+
+// A combo is stored in a role's provider and model leaves; deleting one asks
+// which roles that leaves with nothing.
+func TestComboRoles(t *testing.T) {
+	var c ModelsConfig
+	c.Threads.Provider, c.Threads.Model = "combo", "combo_1"
+	c.Chat.Provider, c.Chat.Model = "combo", "combo_2"
+	c.Utility.Provider, c.Utility.Model = "gw", "combo_1"
+	if got := c.ComboRoles("combo_1"); len(got) != 1 || got[0] != "New threads" {
+		t.Errorf("roles on combo_1 = %q", got)
+	}
+	if got := c.ComboRoles(""); len(got) != 0 {
+		t.Errorf("roles on no combo = %q", got)
+	}
+}

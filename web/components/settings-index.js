@@ -16,6 +16,7 @@ const PAGE_WORDS = {
   providers: 'api key endpoint base url openrouter openai anthropic gemini ollama connect',
   models: 'default model voice embedding',
   llama: 'local offline gguf hugging face ollama gpu vulkan cuda download model llm',
+  combos: 'fallback backup failover round robin random rate limit quota model',
   fusions: 'pair lead sidekick',
   tools: 'mcp server browser chrome',
   web: 'search engine internet brave',

@@ -20,6 +20,10 @@ type TurnFact struct {
 	AgentID    string       `json:"agentId,omitempty"`
 	ProviderID string       `json:"providerId,omitempty"`
 	ModelID    string       `json:"modelId,omitempty"`
+	// ComboID is the model combo the room's turns run on, and ComboName how
+	// the owner knows it; the ids above are then the member that served.
+	ComboID   string `json:"comboId,omitempty"`
+	ComboName string `json:"comboName,omitempty"`
 	// FallbackProviderID/FallbackModelID name what actually answered when
 	// resolution is fallback; they stay empty otherwise.
 	FallbackProviderID string `json:"fallbackProviderId,omitempty"`

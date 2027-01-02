@@ -2504,6 +2504,19 @@ func TestAgentPageWatchBaselineErrorScansNoPorts(t *testing.T) {
 	}
 }
 
+// agentPageWaitMark waits until the thread's foreground page is recorded: the
+// watch writes the mark after the tab was added, so a test that saw the tab
+// may still be ahead of it.
+func agentPageWaitMark(t *testing.T, app *App, convID string) {
+	t.Helper()
+	agentPageWaitFor(t, "the opened-page mark", func() bool {
+		app.pageMu.Lock()
+		defer app.pageMu.Unlock()
+		_, marked := app.agentOpened[convID]
+		return marked
+	})
+}
+
 func TestAgentPageWatchAgentOpenedMark(t *testing.T) {
 	agentPageShrinkClocks(t)
 	app, ports, br := agentPageFixture(t)
@@ -2513,6 +2526,7 @@ func TestAgentPageWatchAgentOpenedMark(t *testing.T) {
 	w.Report("at " + rawurl)
 	ports.add(port, "127.0.0.1", dservice.PortHolder{PID: 424242, Marker: "agent:ag1", Readable: true})
 	agentPageWaitFor(t, "open", func() bool { return br.addedLen() == 1 })
+	agentPageWaitMark(t, app, "c1")
 	// The state's active tab is the opened one → AgentOpened marks.
 	st := dservice.BrowserState{Tabs: br.Tabs("c1")}
 	if !app.agentOpenedForeground("c1", st) {
@@ -2556,6 +2570,7 @@ func TestAgentPageWatchRedirectMarksLandedURL(t *testing.T) {
 	w.Report("at " + printed)
 	ports.add(port, "127.0.0.1", agentPageConvHolder("c1"))
 	agentPageWaitFor(t, "open", func() bool { return br.addedLen() == 1 })
+	agentPageWaitMark(t, app, "c1")
 	add := br.lastAdd()
 	if add.load.URL != printed {
 		t.Fatalf("navigated url = %q, want the printed target %q — redirects are the browser's own walk", add.load.URL, printed)
@@ -2609,6 +2624,7 @@ func TestAgentPageWatchDirectMarksPrintedURL(t *testing.T) {
 	w.Report("at " + printed)
 	ports.add(port, "127.0.0.1", agentPageConvHolder("c1"))
 	agentPageWaitFor(t, "open", func() bool { return br.addedLen() == 1 })
+	agentPageWaitMark(t, app, "c1")
 	st := dservice.BrowserState{Tabs: br.Tabs("c1")}
 	if !app.agentOpenedForeground("c1", st) {
 		t.Fatal("a direct page must mark AgentOpened on its printed URL")

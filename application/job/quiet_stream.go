@@ -44,6 +44,12 @@ func holdQuietReply(onEvent event.TurnEventHandler) event.TurnEventHandler {
 			}
 			onEvent(ev)
 			return
+		case enum.TurnEventSwitched:
+			// Another model starts its own answer: what the one before it
+			// was still holding back is not part of it.
+			collected, released = "", false
+			onEvent(ev)
+			return
 		case enum.TurnEventClock, enum.TurnEventContext, enum.TurnEventTitle, enum.TurnEventNotice:
 			onEvent(ev)
 			return

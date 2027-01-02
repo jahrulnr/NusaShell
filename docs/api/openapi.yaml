@@ -138,6 +138,8 @@ tags:
     description: Personas — how a thread's assistant works, picked per thread.
   - name: contacts
     description: Who may talk to the assistant on WhatsApp and Telegram — contacts, groups, stranger rules, and senders turned away (ADR-0015).
+  - name: combo
+    description: Model combos — models that stand in for each other, asked one after another until one answers.
   - name: fusion
     description: Fusions — a lead runtime and one persistent sidekick runtime working one thread together, with an optional critic that reviews.
   - name: browser
@@ -6831,6 +6833,75 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/combos:
+    get:
+      operationId: listCombos
+      tags: [combo]
+      summary: Every model combo
+      description: In creation order, each member with where it is passed over today.
+      responses:
+        "200":
+          description: The combos.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Combo" } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createCombo
+      tags: [combo]
+      summary: Create a model combo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ComboInput" }
+      responses:
+        "201":
+          description: The stored combo.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Combo" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/combos/{comboId}:
+    parameters:
+      - { name: comboId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: updateCombo
+      tags: [combo]
+      summary: Rewrite a model combo
+      description: Replaces every field. Everything that runs on the combo uses the new list from its next turn.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ComboInput" }
+      responses:
+        "200":
+          description: The stored combo.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Combo" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      operationId: deleteCombo
+      tags: [combo]
+      summary: Delete a model combo
+      description: A room on it goes on with the member that answered last. `409` `combo_in_use` while a Settings → Models role runs on it; the detail names the roles. An automation or a fusion side whose combo is gone fails with a message that says so.
+      responses:
+        "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/fusions:
     get:
       operationId: listFusions
@@ -12614,7 +12685,11 @@ components:
         records one turn which used binding fallback. Clients render from this
         record, not by parsing `content`. Distinct from a failed turn — the
         turn completed on the replacement binding.
-      required: [reason, role, from, to]
+
+        A model combo writes the same record when a turn did not run on the
+        member it started with: `combo` is then present, `reason` and `role`
+        are not, and a later member may still have taken over after it.
+      required: [from, to]
       properties:
         reason:
           type: string
@@ -12639,6 +12714,23 @@ components:
             agentId: { type: string }
             providerId: { type: string }
             modelId: { type: string }
+        combo:
+          type: object
+          required: [id, name, passed]
+          properties:
+            id: { type: string }
+            name: { type: string, description: The combo's name when it happened. }
+            passed:
+              type: array
+              description: The members that stepped aside before `to`, in order. A member the place always rules out is left out.
+              items:
+                type: object
+                required: [reason]
+                properties:
+                  agentId: { type: string }
+                  providerId: { type: string }
+                  modelId: { type: string }
+                  reason: { $ref: "#/components/schemas/ComboReason" }
     SystemEvent:
       type: object
       description: 'Present beside `userType: "event"` (and on a `turn.steer` frame that delivers one): the typed provenance of a system event. The body is the event detail; a client draws the event card from these fields, never from the text.'
@@ -13668,6 +13760,69 @@ components:
           description: Opt the persona into the learned style block. An owner-made persona defaults to false; a built-in reset returns the shipped value.
         updatedAt: { type: string, format: date-time, description: The version the edit was based on; a persona that moved since is `409`. Omit to skip the check. }
       additionalProperties: false
+    ComboMemberInput:
+      type: object
+      description: One model of a combo — an ACP agent (`agentId`, with `modelId` the agent's model) or a provider model (`providerId` and `modelId`), never both, and never another combo.
+      properties:
+        agentId: { type: string }
+        providerId: { type: string }
+        modelId: { type: string }
+        effort: { type: string, enum: ["", default, none, minimal, low, medium, high, xhigh, max], description: Provider models only (`400` on an agent). Empty is the model's configured effort. }
+        options:
+          type: array
+          description: Agents only (`400` on a provider model). The agent's session options as {id, value} in apply order.
+          items: { $ref: "#/components/schemas/ConfigSelection" }
+      additionalProperties: false
+    ComboReason:
+      type: string
+      enum: [missing_provider, missing_model, missing_agent, agent_place, not_allowed, not_local, rate_limited, quota, credential, unreachable, timeout, refused, broke_off, too_long, no_images, failed]
+      description: 'Why a member did not answer. Skipped without being asked: `missing_provider`, `missing_model`, `missing_agent` (deleted), `agent_place` (agents run on this computer only), `not_allowed` (the contact may not use agents), `not_local` (the project uses local models only). Asked last: `no_images`, `too_long`. Asked and failed: the rest; `broke_off` is a reply cut after some text, and `failed` any other fault.'
+    Combo:
+      type: object
+      required: [id, name, description, mode, members, refused, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string, maxLength: 40 }
+        description: { type: string, maxLength: 160 }
+        mode: { type: string, enum: [ordered, round_robin, random], description: Which member a turn starts with. The rest of the list stands behind it, in order, wrapping round. }
+        members:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            allOf:
+              - $ref: "#/components/schemas/ComboMemberInput"
+              - type: object
+                required: [skips, images]
+                properties:
+                  skips:
+                    type: object
+                    description: Where the member is passed over and why, one reason per place; a place is absent where the member runs.
+                    properties:
+                      here: { $ref: "#/components/schemas/ComboReason" }
+                      remote: { $ref: "#/components/schemas/ComboReason" }
+                      localOnly: { $ref: "#/components/schemas/ComboReason" }
+                  contextWindow: { type: integer, description: The history a provider model takes, in tokens. Absent for an agent. }
+                  images: { type: boolean, description: The member takes image input. Always true for an agent, which is handed the file. }
+        refused:
+          type: object
+          description: Why the combo cannot be picked in a place where no member runs, as a sentence for the owner; a place is absent where one does.
+          properties:
+            here: { type: string, description: On this computer. }
+            remote: { type: string, description: On an SSH machine or in a container. }
+            localOnly: { type: string, description: In a project that uses local models only. }
+        updatedAt: { type: string, format: date-time, description: The version a rewrite is based on. }
+      additionalProperties: false
+    ComboInput:
+      type: object
+      required: [name, members]
+      properties:
+        name: { type: string, maxLength: 40 }
+        description: { type: string, maxLength: 160 }
+        mode: { type: string, enum: ["", ordered, round_robin, random], default: ordered }
+        members: { type: array, minItems: 1, maxItems: 20, description: "First to last. The same model twice is `400`.", items: { $ref: "#/components/schemas/ComboMemberInput" } }
+        updatedAt: { type: string, format: date-time, description: The version the edit was based on; a combo that moved since is `409`. Omit to skip the check. }
+      additionalProperties: false
     FusionSide:
       type: object
       description: One side of a fusion — an ACP agent (`agentId`, with `modelId` the agent's model) or a provider model (`providerId` and `modelId`), never both. The side runs every turn with its own settings — the fusion owns them, and the rooms that run it ignore their own picks — so a provider side takes an `effort` and an agent side takes its session `options`.
@@ -13930,6 +14085,9 @@ components:
         fusionId:
           type: string
           description: The fusion the room leads; absent for a room that runs alone. The lead gets the fusion tools (the `fusion` MCP server for an agent). A room whose fusion was deleted runs alone from its next turn.
+        comboId:
+          type: string
+          description: The model combo the room's turns run on; absent for a room on one model. `providerId`, `modelId`, `agentId`, and `runtime` are then the member that answered last. A turn or a PATCH picks the combo as `providerId` `combo` with `modelId` the combo's id, and leaves it by naming another model or agent. A room whose combo was deleted runs on that last member.
         sidekickOf:
           type: string
           description: Present on a sidekick room — the lead room that opened it. Sidekick rooms are left out of the room list and deleted with their lead.

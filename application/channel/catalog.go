@@ -1,12 +1,17 @@
 package appchannel
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
+	"slices"
+	"strings"
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
 	appprovider "github.com/jahrulnr/nusashell/application/provider"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // Agents lists configured agents. *appagent.AgentApp satisfies it.
@@ -27,6 +32,8 @@ type Providers interface {
 type ConfiguredCatalog struct {
 	Agents    Agents
 	Providers Providers
+	// Combos are the names of the model combos by id; nil lists none.
+	Combos    func(ctx context.Context) (map[string]string, error)
 	Preferred func() Runtime
 }
 
@@ -51,7 +58,8 @@ func (c ConfiguredCatalog) Default(ctx context.Context) (Runtime, error) {
 	return choices[0].Runtime, nil
 }
 
-// Choices lists agents first, then each usable provider's listed models.
+// Choices lists agents first, then each usable provider's listed models, then
+// the model combos by name.
 func (c ConfiguredCatalog) Choices(ctx context.Context) ([]Choice, error) {
 	var out []Choice
 	if c.Agents != nil {
@@ -79,6 +87,18 @@ func (c ConfiguredCatalog) Choices(ctx context.Context) ([]Choice, error) {
 				}
 				out = append(out, Choice{Runtime: Runtime{Kind: enum.RuntimeHarness, ProviderID: p.ID, ModelID: m.ID()}, Name: label + " (API)"})
 			}
+		}
+	}
+	if c.Combos != nil {
+		names, err := c.Combos(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids := slices.SortedFunc(maps.Keys(names), func(a, b string) int {
+			return cmp.Or(strings.Compare(strings.ToLower(names[a]), strings.ToLower(names[b])), strings.Compare(a, b))
+		})
+		for _, id := range ids {
+			out = append(out, Choice{Runtime: Runtime{Kind: enum.RuntimeHarness, ProviderID: valueobject.ComboProviderID, ModelID: id, Combo: names[id]}, Name: names[id] + " (model combo)"})
 		}
 	}
 	return out, nil

@@ -26,7 +26,7 @@ func newApp(t *testing.T) (*App, *repofusion.Repository) {
 	}
 	t.Cleanup(func() { db.Close() })
 	repo := repofusion.New(db)
-	return New(repo, nil), repo
+	return New(repo, nil, nil), repo
 }
 
 func pairInput() Input {
@@ -154,7 +154,7 @@ func TestWaitSettingsDefaultExplicitAndReset(t *testing.T) {
 
 	// A new use case over the same store — the restart path — reads the
 	// stored values back.
-	reopened := New(repo, nil)
+	reopened := New(repo, nil, nil)
 	views, err := reopened.List(ctx)
 	if err != nil || len(views) != 1 {
 		t.Fatalf("reopened list = %+v, %v", views, err)
@@ -264,7 +264,7 @@ func TestCriticIsOptionalAndNeverSetsAway(t *testing.T) {
 	if err := providers.Save(t.Context(), &cloudProv); err != nil {
 		t.Fatal(err)
 	}
-	app := New(repofusion.New(db), providers)
+	app := New(repofusion.New(db), providers, nil)
 	ctx := t.Context()
 
 	in := Input{

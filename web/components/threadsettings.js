@@ -7,6 +7,7 @@ import { state, useStore } from '../lib/store.js';
 import { selection, studioKind, studioParams, studioOptions, agentOptionMap, agentChipVisible, sessionOptionValue } from '../lib/chat.js';
 import { groupCatalogModels, modelRowId } from '../lib/models.js';
 import { catalogChecked, chipName } from '../lib/binding.js';
+import { comboName, comboOf } from '../lib/combos.js';
 import { roomFusion, sideEffort } from '../lib/fusions.js';
 import { generationSummary, useStudioCaps, GenerationBody } from './studio.js';
 import { ContainerPanel, ModelBody, RunsOnField, runsElsewhere, WorkspaceBody, EffortField, contextRing, agentModelLabel } from './pickers.js';
@@ -29,7 +30,7 @@ export function threadSettingsLabel(room, { fresh: _fresh, studio } = {}) {
   const provs = s.providers;
   const cur = sel.runtime === 'agent' ? null : provs.items.find((g) => g.id === sel.providerId)?.models.find((m) => m.id === sel.modelId);
   const owned = roomFusion(info, sel, s.fusions);
-  const storedLabel = sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId)
+  const storedLabel = comboOf(sel) ? comboName(s, comboOf(sel)) : sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId)
     : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
   const model = owned?.role === 'lead' && owned.fusion ? owned.fusion.name
     : chipName(storedLabel, info, catalogChecked(s, info.runtime || sel.runtime));
