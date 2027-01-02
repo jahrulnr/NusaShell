@@ -161,10 +161,9 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 	}
 	wireModel := conv.ModelInRoom(providerID, model.ApplyUnknownContextDefaults())
 	ctx = dservice.WithModelInputs(ctx, wireModel)
-	// The call surface is live config: a stored conversation can predate
-	// the catalog, so apply the current set every turn — never trust what
-	// the record hydrated. Without this the wire carries no tools and the
-	// model invents names it was never offered. The catalog already
+	// The call surface is live config and no stored conversation holds it, so
+	// apply the current set every turn. Without this the wire carries no tools
+	// and the model invents names it was never offered. The catalog already
 	// carries the harness's ToolPermissionSystem tools (e.g. workspace)
 	// so the pin's call name resolves — they stay off the wire's list —
 	// and the compaction contract's schema, which only the fold executes:
