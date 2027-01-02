@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptrace"
@@ -412,7 +413,8 @@ func (d Deps) boundFirstWord(ctx context.Context, cancel context.CancelFunc, pro
 		if err == nil || !silent.Load() {
 			return err
 		}
-		return apperror.NewCoded(http.StatusGatewayTimeout, codeNoFirstWord, "the provider did not answer in time", err)
+		// The call's own error says it was canceled, which reads as a Stop.
+		return apperror.NewCoded(http.StatusGatewayTimeout, codeNoFirstWord, "the provider did not answer in time", fmt.Errorf("no answer began within %s", comboFirstWord))
 	}
 }
 

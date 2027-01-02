@@ -345,7 +345,7 @@ func (a agentExec) resume(ctx context.Context, d Deps, j *Resume, conv *aggregat
 		(msgs[idx].Role() == enum.RoleAssistant && msgs[idx].FinishReason() == enum.FinishReasonInterrupted) ||
 		// On a combo another member may have done finished work in this turn.
 		// The turn is still open: an answered one never reaches a resume.
-		(ct != nil && !msgs[idx].UserType().AnswersPrompt())) {
+		(ct != nil && (msgs[idx].Role() != enum.RoleUser || !msgs[idx].UserType().AnswersPrompt()))) {
 		idx--
 	}
 	if idx < 0 {
