@@ -45,7 +45,7 @@ const (
 	lineDelivery      = "delivery"
 	lineMessagePart   = "message_part"
 	// A reply while it is written, and the live output of a running call
-	// (ADR-0030).
+	// (ADR-0031).
 	lineReplyStream = "reply_stream"
 	lineToolStream  = "tool_stream"
 	// A background finish the room was told about, and the finishes it read

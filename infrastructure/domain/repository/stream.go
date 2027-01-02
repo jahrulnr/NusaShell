@@ -11,7 +11,7 @@ import (
 )
 
 // ReplyStreamHead identifies a stream in a room's history: a reply being
-// written, or the live output of one tool call (ADR-0030). The id is
+// written, or the live output of one tool call (ADR-0031). The id is
 // reserved before the first piece lands, so a crash mid-stream and the
 // eventual assistant message share one identity.
 type ReplyStreamHead struct {
@@ -48,7 +48,7 @@ type ReplyStream struct {
 }
 
 // ReplyStreams appends a reply to the room's history while it is being
-// written (ADR-0030). A stream is open until its message is committed — a
+// written (ADR-0031). A stream is open until its message is committed — a
 // tool preview until the call's output is — and ordinary readers do not see
 // an open one: it is what a crash leaves behind.
 type ReplyStreams interface {

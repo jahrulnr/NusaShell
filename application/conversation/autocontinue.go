@@ -272,7 +272,7 @@ func (app *ConversationApp) ContinueSweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Stream recovery precedes death-settle and eligibility (ADR-0030): a room
+	// Stream recovery precedes death-settle and eligibility (ADR-0031): a room
 	// the previous process died under may hold a reply without its end, and
 	// materializing it is what lets the interruption tail below read the
 	// truth. A stream is only ever written by a turn, which stores running

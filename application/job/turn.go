@@ -614,7 +614,7 @@ func (d Deps) runTurn(ctx context.Context, convID string, conv *aggregate.Conver
 			author.ProviderID = prov.ID()
 		}
 		before := len(conv.Messages())
-		// One recorder per provider step (ADR-0030) writes every
+		// One recorder per provider step (ADR-0031) writes every
 		// client-visible transcript event into the history, so a hard death
 		// mid-stream keeps what the owner watched. Each Send attempt gets a
 		// child ctx so a storage failure can cut that call promptly; it is a
@@ -1379,7 +1379,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 		// model deserves honest results — while context
 		// cancellation aborts the whole turn.
 		//
-		// The call's live output is recorded as it arrives (ADR-0030): a
+		// The call's live output is recorded as it arrives (ADR-0031): a
 		// hard death mid-tool leaves recoverable evidence on this
 		// message's pending call instead of a blank row. One recorder and one execution child context per call;
 		// pmu serializes the recorder, the streamed-prefix bookkeeping,

@@ -263,7 +263,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	var lastUpdate int64
 	var rateAttempts int
 	var reports turnReports
-	// stream is the running Prompt/Follow attempt's recorder (ADR-0030), nil
+	// stream is the running Prompt/Follow attempt's recorder (ADR-0031), nil
 	// between attempts. While it is set, emit records every transcript event —
 	// the runtime's stream and the broker callbacks (approvals, elicitations,
 	// steer folds) share this one path, so a resolution the owner watches land
@@ -846,7 +846,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			})
 		}
 		attempted := conv.ModelID()
-		// One recorder per Prompt/Follow attempt (ADR-0030) writes the
+		// One recorder per Prompt/Follow attempt (ADR-0031) writes the
 		// agent's streamed transcript events into the history, so a hard
 		// death mid-prompt keeps what the owner watched. Arming stream under
 		// the shared mutex makes emit itself the recording path for every

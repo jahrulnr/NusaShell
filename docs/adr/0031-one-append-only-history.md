@@ -1,4 +1,4 @@
-# ADR-0030: A conversation has one append-only history, and streaming writes into it
+# ADR-0031: A conversation has one append-only history, and streaming writes into it
 
 ## Status
 
@@ -13,8 +13,9 @@ and the refusal to start over one damaged room (§6). The rest of ADR-0018 still
 holds: a reply reserves its id before its first piece, recovery never runs a tool
 again, and a reply that could not be stored never passes for a whole one.
 
-`meta.json` is rewritten as before. It is small and does not grow with the
-thread, and it is out of scope here.
+`meta.json` is rewritten as before and is out of scope here. It does not grow
+with the thread, but it holds the tool list and the system head, about 67 KB in
+a room with the default tools, so it is the next thing worth looking at.
 
 ## Context
 

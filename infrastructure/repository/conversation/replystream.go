@@ -16,7 +16,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
-// A reply is written into the room's history while it streams (ADR-0030):
+// A reply is written into the room's history while it streams (ADR-0031):
 // reply_stream lines carry its pieces, and the message line that commits it
 // holds only what they do not. tool_stream lines do the same for the live
 // output of a call, closed by its tool_output patch.

@@ -33,7 +33,7 @@ const (
 const previewCutNote = "\n[the rest of this output was not recorded]"
 
 // replyStream writes one step's reply into the room's history while it streams
-// (ADR-0030), under the id the finished message will have. The caller
+// (ADR-0031), under the id the finished message will have. The caller
 // serializes record; the recorder's own lock covers its flush timer. It never
 // touches the Conversation aggregate (ADR-0008), only the storage port.
 //

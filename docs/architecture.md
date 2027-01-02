@@ -359,7 +359,7 @@ is reused. Each iteration:
 - **Call the provider.** `svc.Send(ctx, conv, prov, key, accountID, wireModel, captureEvent)`
   — one attempt. It reads `conv` and changes nothing: the reply it answers
   is recorded once with `conv.ApplyReply(reply)`, beside an error too.
-  `captureEvent` is the ADR-0030 boundary: an event that becomes
+  `captureEvent` is the ADR-0031 boundary: an event that becomes
   transcript data goes into the room's history as `reply_stream` lines
   while the reply is written. Text and tool output are shown at once and
   written within a second; a steer, a decision, and media are written
@@ -476,7 +476,7 @@ product's event stream.
 On disk the whole time: `data/conversations/<id>/` holds `meta.json`,
 `active.jsonl` (the live tail), and numbered sealed segments. Messages,
 their patches, the pieces of a reply while it streams, and background
-finishes share one append-only line stream (ADR-0030); line writes are
+finishes share one append-only line stream (ADR-0031); line writes are
 fsynced, while whole-file replacement goes through tmp+fsync+rename. At
 boot, before death-settle or input drain, a stream without its end becomes
 an interrupted reply, or failed output on the exact tool call it
@@ -494,7 +494,7 @@ An agent room's turns ride the same path to `job.Send`, then branch to
 implemented over ACP in `infrastructure/service/agent/`, one child
 process per agent, one live session per room. `runAgentTurn` serializes
 the runtime's callbacks and records every transcript event the same way
-(ADR-0030) — text, media, plan entries, tool activity, and resolved
+(ADR-0031) — text, media, plan entries, tool activity, and resolved
 approval, elicitation, or steer parts — while still leaving every
 `Conversation` mutation to the turn owner under ADR-0008. What makes the
 agent path its own lifecycle is that the session outlives the turn: the agent keeps

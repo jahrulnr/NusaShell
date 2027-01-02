@@ -110,8 +110,7 @@ func (app *ConversationApp) CompletionSweep(ctx context.Context) error {
 	}
 	leads := map[string]bool{}
 	for _, info := range infos {
-		leads[info.Marks.SidekickOf] = true
-		leads[info.Marks.CriticOf] = true
+		leads[info.Marks.Parent()] = true
 	}
 	for _, info := range infos {
 		if info.FusionID == "" && !leads[info.ID] {

@@ -11,7 +11,7 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// A background finish is one line in the room's own history (ADR-0030). It is
+// A background finish is one line in the room's own history (ADR-0031). It is
 // read when a message carries its receipt, or when a completion_read line names
 // it, and waits until then. Nothing keeps a second list: what waits and what is
 // known are both answers the lines give.

@@ -2,9 +2,9 @@
 
 ## Status
 
-**Partly replaced by [ADR-0030](0030-one-append-only-history.md) — 2027-01-02.**
+**Partly replaced by [ADR-0031](0031-one-append-only-history.md) — 2027-01-02.**
 There is no `stream.jsonl` any more: a reply streams into the room's own history.
-ADR-0030 lists which parts below still hold.
+ADR-0031 lists which parts below still hold.
 
 **Accepted — 2026-12-19, ticket #302.** This decision composes with
 ADR-0004, ADR-0005, and ADR-0008. It does not re-open ADR-0004's rejection

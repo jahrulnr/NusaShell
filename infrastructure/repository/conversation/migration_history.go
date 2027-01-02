@@ -22,7 +22,7 @@ const (
 	storedCompletionBook = "completions.json"
 )
 
-// migrateOneHistory moves both into active.jsonl (ADR-0030): what a crash left
+// migrateOneHistory moves both into active.jsonl (ADR-0031): what a crash left
 // of a reply or a tool's output becomes an open stream, which the boot that
 // follows recovers, and the background finishes become completion and
 // completion_read lines. Each file is backed up, its lines are published in one

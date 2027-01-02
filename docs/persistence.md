@@ -393,7 +393,7 @@ reports not found.
 ### A reply while it streams
 
 A reply goes into the history while it is being written
-([ADR-0030](adr/0030-one-append-only-history.md)). The first `reply_stream`
+([ADR-0031](adr/0031-one-append-only-history.md)). The first `reply_stream`
 line reserves the reply's id and names its author and start:
 
 ```json
