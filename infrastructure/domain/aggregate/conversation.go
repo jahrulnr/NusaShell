@@ -983,6 +983,26 @@ func (c *Conversation) MarkContinueAttempted() {
 	c.continueChain++
 }
 
+// CatchUpDue reports whether the bound agent may have gone on after this side
+// lost sight of its last turn: the server died under it, or the connection
+// broke. A stop or a planned restart ends the agent's work too.
+func (c *Conversation) CatchUpDue() bool {
+	i := c.interruption
+	return c.agentID != "" && c.agentSession != "" && i != nil &&
+		(i.Cause == enum.InterruptCauseDied || i.Cause == enum.InterruptCauseTransient)
+}
+
+// MarkCaughtUp records what the agent's history said, so that it is not read
+// again for the same interruption.
+func (c *Conversation) MarkCaughtUp(v enum.CatchUp) {
+	if c.interruption == nil {
+		return
+	}
+	i := *c.interruption
+	i.CaughtUp = v
+	c.interruption = &i
+}
+
 // SetPersona names the persona the room runs. The default one is stored as
 // "", so a room never picked a persona and a room that went back to the
 // default read the same.

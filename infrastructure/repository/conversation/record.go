@@ -138,6 +138,9 @@ type turnInterruptionRecord struct {
 	// Attempted marks that an automatic resume already ran for this
 	// interruption; omitted until one has.
 	Attempted bool `json:"attempted,omitempty"`
+	// CaughtUp is what the agent's own history said about the cut turn;
+	// omitted until it was read.
+	CaughtUp string `json:"caughtUp,omitempty"`
 }
 
 // mediaOptionsRecord stores a studio room's generation options in the same
@@ -244,7 +247,7 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		m.Failure = &turnFailureRecord{Status: f.Status, Code: f.Code, Message: f.Message, At: f.At, AfterText: f.AfterText}
 	}
 	if i, ok := conv.Interruption(); ok {
-		m.Interruption = &turnInterruptionRecord{Cause: i.Cause.String(), At: i.At, Attempted: i.Attempted}
+		m.Interruption = &turnInterruptionRecord{Cause: i.Cause.String(), At: i.At, Attempted: i.Attempted, CaughtUp: i.CaughtUp.String()}
 	}
 	m.ContinueChain = conv.ContinueChain()
 	m.CompletionHold = conv.CompletionHeld()

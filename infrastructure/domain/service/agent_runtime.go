@@ -50,6 +50,10 @@ type AgentPrompt struct {
 	// Conversation is the live room. Prompt appends exactly one assistant
 	// message to it and records the agent's session handle on it.
 	Conversation *aggregate.Conversation
+	// SessionOpened hears that Conversation now names another session than it
+	// did, before anything is prompted in it. Prompt calls it on its caller's
+	// goroutine.
+	SessionOpened func()
 	// Workspace is the directory the agent works in.
 	Workspace string
 	// ExtraFolders are further directories the agent may work in (a
@@ -356,6 +360,14 @@ const (
 // wire error or its status.
 var ErrAgentSessionLost = errors.New("agent session lost")
 
+// ErrAgentHistoryUnsupported marks an agent that cannot hand over the history
+// of a session: it offers neither session/load nor the read extension.
+var ErrAgentHistoryUnsupported = errors.New("the agent cannot hand over a session's history")
+
+// MissingToolResult stands in for the result of a call the agent's history
+// leaves open: the session ended, or the agent does not keep it.
+const MissingToolResult = "(no result in the agent's history)"
+
 // ErrAgentModelRefused marks a model pick the agent would not take: the
 // pre-wire refusal of an id it never advertised (400) and its own refusal of
 // the wire change (502). A room never keeps such a binding.
@@ -388,10 +400,12 @@ type AgentRuntime interface {
 	// Sessions lists the sessions the agent keeps, whichever client opened
 	// them, newest first.
 	Sessions(ctx context.Context, agent *aggregate.Agent) (AgentSessionList, error)
-	// SessionHistory reads one of those sessions whole and leaves it as it
-	// is: nothing is prompted and no thread is bound to it. The messages
-	// carry no times of their own.
-	SessionHistory(ctx context.Context, agent *aggregate.Agent, sessionID string) (AgentSession, []entity.Message, error)
+	// SessionHistory reads one session whole and leaves it as it is: nothing
+	// is prompted and no thread is bound to it. The messages carry no times
+	// of their own. folder is where the session works; "" looks it up in the
+	// agent's list. An agent that cannot hand a session over answers
+	// ErrAgentHistoryUnsupported.
+	SessionHistory(ctx context.Context, agent *aggregate.Agent, sessionID, folder string) (AgentSession, []entity.Message, error)
 	// Options lists the agent's session options for a room: its live
 	// session's when one runs, else the best fallback evidence available. State
 	// says what the answer means and source says where it came from.

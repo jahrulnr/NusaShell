@@ -205,6 +205,9 @@ export const api = {
   // room's agent commands, native first, each with this room's availability.
   // Without a conversationId it answers the native set, every row off.
   commands: (params) => request('GET', '/api/commands' + q(params || {}), { timeout: 20_000 }),
+  // Reads the agent's own history of a thread whose turn was cut, and adds what
+  // the thread lacks. The agent may have to start for it.
+  catchUp: (cid, again = false) => request('POST', `/api/conversations/${id(cid)}/catch-up`, { body: { again }, timeout: LONG_TIMEOUT_MS }),
   // runCommand runs one native command — an action, not a turn. Compaction can
   // fold a lot of history, so it gets the long budget.
   runCommand: (cid, body) => request('POST', `/api/conversations/${id(cid)}/commands`, { body, timeout: LONG_TIMEOUT_MS }),

@@ -428,6 +428,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			}
 			fresh = true
 		}
+		if conv, err = d.catchUpFirst(ctx, conv, onEvent); err != nil {
+			return err
+		}
 		fact.loaded(ctx, conv, d.Projects)
 		// An accepted send on an existing room that dies before its turn
 		// starts still owes the room the failure outcome — the completion

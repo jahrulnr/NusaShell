@@ -12,6 +12,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
@@ -101,7 +102,7 @@ func TestSessionHistoryBecomesMessages(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			rt, a, trace := historyAgent(t, env)
-			session, got, err := rt.SessionHistory(ctx, a, "new")
+			session, got, err := rt.SessionHistory(ctx, a, "new", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +135,7 @@ func TestSessionHistoryBecomesMessages(t *testing.T) {
 			if c := got[1].ToolCalls()[0]; c.ID() != "t1" || c.Failed() || c.Output() != "exit 2" {
 				t.Fatalf("the finished call = %+v", c)
 			}
-			if c := got[4].ToolCalls()[0]; !c.Failed() || c.Output() != missingToolResult {
+			if c := got[4].ToolCalls()[0]; !c.Failed() || c.Output() != dservice.MissingToolResult {
 				t.Fatalf("the open call = %+v", c)
 			}
 			for _, m := range got {
@@ -159,7 +160,7 @@ func TestSessionHistoryOfAnUnlistedSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	rt, a, _ := historyAgent(t, nil)
-	if _, _, err := rt.SessionHistory(ctx, a, "another"); err == nil || !strings.Contains(err.Error(), "no longer lists") {
+	if _, _, err := rt.SessionHistory(ctx, a, "another", ""); err == nil || !strings.Contains(err.Error(), "no longer lists") {
 		t.Fatalf("err = %v", err)
 	}
 }

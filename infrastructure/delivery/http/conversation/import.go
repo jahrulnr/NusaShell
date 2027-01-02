@@ -32,6 +32,8 @@ type ImportSurface interface {
 	// install, and ImportAgentSession copies one into a new thread.
 	AgentSessions(ctx context.Context, agentID string) (appconversation.AgentSessionsView, error)
 	ImportAgentSession(ctx context.Context, agentID, sessionID string) (appconversation.SessionImport, error)
+	// CatchUp adds what a thread's agent did after its turn was cut.
+	CatchUp(ctx context.Context, convID string, again bool) (appconversation.CatchUpView, error)
 }
 
 // registerImport mounts the import routes. They are ordinary /api routes —
@@ -42,6 +44,7 @@ func registerImport(api *gin.RouterGroup, svc ImportSurface) {
 	api.POST("/conversations/import", h.confirm)
 	api.GET("/agents/:id/sessions", h.agentSessions)
 	api.POST("/agents/:id/sessions/import", h.importAgentSession)
+	api.POST("/conversations/:id/catch-up", h.catchUp)
 }
 
 type importHandler struct {
@@ -137,6 +140,25 @@ func (h *importHandler) importAgentSession(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, res)
+}
+
+func (h *importHandler) catchUp(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		Again bool `json:"again"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	view, err := h.svc.CatchUp(c.Request.Context(), id, body.Again)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
 }
 
 // readDocument enforces the transport contract — JSON content type, a

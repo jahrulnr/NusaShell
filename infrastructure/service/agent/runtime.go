@@ -1129,7 +1129,12 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 		return err
 	}
 	if !isolated {
-		in.Conversation.SetAgentSession(s.acpID)
+		if before := in.Conversation.AgentSession(); before != s.acpID {
+			in.Conversation.SetAgentSession(s.acpID)
+			if in.SessionOpened != nil {
+				in.SessionOpened()
+			}
+		}
 	} else {
 		// The isolated session is this turn's alone: it is released when
 		// the turn ends so the owner's stored handle — untouched above —

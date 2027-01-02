@@ -129,7 +129,7 @@ func (app *ConversationApp) ImportAgentSession(ctx context.Context, agentID, ses
 	}
 	ctx, cancel := context.WithTimeout(ctx, sessionReadTimeout)
 	defer cancel()
-	session, messages, err := deps.AgentRuntime.SessionHistory(ctx, agent, sessionID)
+	session, messages, err := deps.AgentRuntime.SessionHistory(ctx, agent, sessionID, "")
 	if err != nil {
 		return SessionImport{}, err
 	}
@@ -218,7 +218,7 @@ func sessionPlace(ctx context.Context, projects drepo.Project, folder string) (p
 // in it is not exact.
 func sessionNote(agent *aggregate.Agent, session dservice.AgentSession, at time.Time) (entity.Message, error) {
 	note, err := entity.NewMessage(enum.RoleUser, fmt.Sprintf(
-		"The messages below were imported from a session %s kept outside NusaShell. They are a copy, and going on here leaves that session as it is.\n\n"+
+		"The messages below were imported from a session in %s's own history. They are a copy, and going on here leaves that session as it is.\n\n"+
 			"- Folder: `%s`\n- Last active: %s. The agent gives no time for each message, so all of them show this one.\n- Session: `%s`",
 		agent.Name(), session.Folder, at.Format("2 Jan 2006 15:04 MST"), session.ID))
 	if err != nil {

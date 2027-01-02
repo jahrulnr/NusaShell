@@ -1143,6 +1143,14 @@ func (s *server) prompt(id json.RawMessage, sessionID string, prompt []struct {
 		s.mediaDemo(id, text.String())
 		return
 	}
+	if strings.Contains(text.String(), "cut-work-test") {
+		// Work that stops in the middle of a call, for a server that dies now.
+		s.chunk("I'll run the tests first.\n\nThen I'll look at the total.")
+		s.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "cut-1", "title": "npm test", "name": "Bash", "kind": "execute", "status": "in_progress", "rawInput": map[string]any{"command": "npm test"}})
+		<-cancel
+		s.respond(id, map[string]any{"stopReason": "cancelled"})
+		return
+	}
 	if strings.Contains(text.String(), "steer-hold") {
 		s.chunk("working ")
 		select {

@@ -927,6 +927,8 @@ func (app *ConversationApp) submit(convID string, j queuedJob, detached bool, re
 			x.Deps = deps
 		case *appjob.Clear:
 			x.Deps = deps
+		case *appjob.CatchUp:
+			x.Deps = deps
 		case *appjob.Fork:
 			x.Deps = deps
 		case *appjob.Annotate:

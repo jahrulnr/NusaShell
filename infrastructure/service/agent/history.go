@@ -22,10 +22,6 @@ import (
 // history, or one that never ends its pages, still answers.
 const maxListedSessions = 2000
 
-// missingToolResult stands in for the result of a call the agent's history
-// leaves open: the session ended, or the agent does not keep it.
-const missingToolResult = "(no result in the agent's history)"
-
 // Sessions lists the sessions the agent keeps on this computer, its own and
 // those other clients opened, newest first. It asks a process of its own and
 // ends it, so no thread's process is started, kept, or disturbed.
@@ -38,11 +34,11 @@ func (r *Runtime) Sessions(ctx context.Context, a *aggregate.Agent) (dservice.Ag
 	return listSessions(ctx, client)
 }
 
-// SessionHistory reads one listed session whole, without continuing it: the
+// SessionHistory reads one session whole, without continuing it: the
 // agent replays what it kept, and the replay becomes messages the way a live
 // turn's stream does. Nothing is prompted, and the session stays as it was.
 // The messages carry no times of their own, because ACP does not send them.
-func (r *Runtime) SessionHistory(ctx context.Context, a *aggregate.Agent, sessionID string) (dservice.AgentSession, []entity.Message, error) {
+func (r *Runtime) SessionHistory(ctx context.Context, a *aggregate.Agent, sessionID, folder string) (dservice.AgentSession, []entity.Message, error) {
 	h := &historyHandler{ctx: ctx, sessionID: sessionID}
 	if r.opts.Uploads != nil {
 		h.save = func(ctx context.Context, name, mediaType string, data []byte) (valueobject.Attachment, error) {
@@ -55,15 +51,21 @@ func (r *Runtime) SessionHistory(ctx context.Context, a *aggregate.Agent, sessio
 		return dservice.AgentSession{}, nil, err
 	}
 	defer end()
-	list, err := listSessions(ctx, client)
-	if err != nil {
-		return dservice.AgentSession{}, nil, err
+	found := dservice.AgentSession{ID: sessionID, Folder: folder}
+	if caps := client.Capabilities(); !caps.SupportsLoad() && !caps.SupportsSessionRead() {
+		return dservice.AgentSession{}, nil, dservice.ErrAgentHistoryUnsupported
 	}
-	i := slices.IndexFunc(list.Sessions, func(s dservice.AgentSession) bool { return s.ID == sessionID })
-	if i < 0 {
-		return dservice.AgentSession{}, nil, apperror.New(404, "the agent no longer lists this session", nil)
+	if folder == "" {
+		list, err := listSessions(ctx, client)
+		if err != nil {
+			return dservice.AgentSession{}, nil, err
+		}
+		i := slices.IndexFunc(list.Sessions, func(s dservice.AgentSession) bool { return s.ID == sessionID })
+		if i < 0 {
+			return dservice.AgentSession{}, nil, apperror.New(404, "the agent no longer lists this session", nil)
+		}
+		found = list.Sessions[i]
 	}
-	found := list.Sessions[i]
 	h.mu.Lock()
 	h.session = found
 	h.mu.Unlock()
@@ -256,7 +258,7 @@ func (h *historyHandler) closeLocked() {
 	for _, c := range msg.ToolCalls() {
 		out := c.Output()
 		if c.Failed() && out == "" {
-			out = missingToolResult
+			out = dservice.MissingToolResult
 		}
 		// The time the call took is not known, and the time since is not it.
 		_ = msg.SetStoredToolOutput(c.ID(), out, "")

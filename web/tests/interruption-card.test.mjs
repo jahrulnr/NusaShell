@@ -1,4 +1,4 @@
-import { calls, mockApi, sockets } from './env.mjs';
+import { calls, mockApi, sleep, sockets } from './env.mjs';
 import { doc, installDOM } from './dom.mjs';
 import { before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -220,4 +220,68 @@ test('the settings page carries the global auto-continue toggle', () => {
   assert.ok(leaf.desc.includes(AUTO_CONTINUE_LIMIT), 'setting lost the shared limit sentence');
   assert.match(leaf.desc, /Each room can override it from its interruption card/);
   assert.equal(convo.items.some((f) => f.key === 'conversation.auto_continue_window'), false, 'the retired window setting still renders');
+});
+
+const settle = () => sleep(20);
+const agentRoom = (id, interruption) => {
+  state.agents.items = [{ id: 'codex', name: 'Codex' }];
+  const r = chat.room(id);
+  Object.assign(r, interruptedRoom({ id, info: { id, runtime: 'agent', agentId: 'codex', lifecycle: 'interrupted', interruption: { cause: 'died', at: '2027-01-02T02:00:00Z', ...interruption } } }));
+  const view = html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`;
+  const host = mount(view);
+  return Object.assign(host, { redraw: async () => { await settle(); render(html`<${Transcript} room=${r} scroller=${{ current: doc.createElement('div') }} />`, host); } });
+};
+const looks = () => calls.filter((c) => c.url.endsWith('/catch-up')).map((c) => c.body);
+
+test('an agent thread the server died under looks for missed work once', async () => {
+  mockApi({
+    'POST /api/conversations/c_missed/catch-up': { state: 'added', messages: 1, results: 1, agentId: 'codex', sessionId: 's1' },
+    'GET /api/conversations/c_missed/messages': { messages: [{ id: 'u1', role: 'user', content: 'answer this' }, { id: 'a1', role: 'assistant', content: 'Fixed unseen.' }], effectiveStart: 0, total: 2 },
+  });
+  const host = agentRoom('c_missed');
+  try {
+    assert.match(host.textContent, /Checking what Codex did/);
+    await host.redraw();
+    assert.deepEqual(looks(), [{ again: false }]);
+    assert.match(host.textContent, /Codex went on after that/);
+    assert.match(host.textContent, /Fixed unseen\./, 'the added work is not shown');
+    button(host, 'Check again').click();
+    await settle();
+    assert.deepEqual(looks(), [{ again: false }, { again: true }]);
+  } finally { unmount(host); }
+});
+
+test('a cut that was looked into, or that ended the agent too, asks nothing', async () => {
+  mockApi({});
+  for (const [id, over, text] of [['c_known', { caughtUp: 'current' }, /nothing more/], ['c_plain', { cause: 'restart' }, /cannot resume/]]) {
+    const host = agentRoom(id, over);
+    try {
+      await settle();
+      assert.match(host.textContent, text);
+      assert.deepEqual(looks(), []);
+    } finally { unmount(host); }
+  }
+});
+
+test('a history that does not line up opens as a thread of its own', async () => {
+  mockApi({
+    'POST /api/conversations/c_other/catch-up': { state: 'unmatched', messages: 0, results: 0, agentId: 'codex', sessionId: 's1' },
+    'POST /api/agents/codex/sessions/import': { id: 'c_copy', title: 'x', messageCount: 2 },
+  });
+  const host = agentRoom('c_other', { caughtUp: 'unmatched' });
+  try {
+    button(host, 'Open it as a thread').click();
+    await settle();
+    assert.equal(location.hash, '#/c/c_copy');
+  } finally { unmount(host); }
+});
+
+test('a failed look says so and can be repeated', async () => {
+  mockApi({ 'POST /api/conversations/c_fail/catch-up': () => [502, { title: 'agent failed to start' }] });
+  const host = agentRoom('c_fail');
+  try {
+    await host.redraw();
+    assert.match(host.textContent, /could not be read/);
+    assert.ok(button(host, 'Try again'));
+  } finally { unmount(host); }
 });

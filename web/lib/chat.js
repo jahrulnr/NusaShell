@@ -2833,6 +2833,27 @@ const RECORD_FIELDS = ['title', 'projectId', 'pinned', 'resident', 'memoryOff', 
 const recordKey = (x) => (x ? RECORD_FIELDS.map((k) => (typeof x[k] === 'object' && x[k] !== null ? JSON.stringify(x[k]) : x[k]) ?? '').join('\u0000') : '');
 const sameRecords = (a, b) => !!a && !!b && recordKey(a) === recordKey(b);
 
+// catchUp asks the server to look into the agent's own history of a thread
+// whose turn was cut, and shows what that added. The look is kept on the room
+// under the cut it belongs to, so one card asks once.
+export async function catchUp(r, again = false) {
+  const at = r.info?.interruption?.at;
+  if (!at || r.catchUp?.busy) return;
+  const mine = { at, busy: true };
+  r.catchUp = mine;
+  emit();
+  try {
+    const found = await api.catchUp(r.id, again);
+    if (r.catchUp !== mine) return;
+    r.catchUp = { at, ...found };
+    if (found.messages || found.results) loadHistory(r, { force: true });
+  } catch (e) {
+    if (r.catchUp !== mine) return;
+    r.catchUp = { at, error: errorText(e) };
+  }
+  emit();
+}
+
 // applyRoomInfo stores a room's fresh record — the open room's info and every
 // list row that shows it. A row keeps the live-turn fields, which the record
 // projection does not carry, and replaces the rest rather than merging, so a
