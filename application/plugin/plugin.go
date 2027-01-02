@@ -3,6 +3,7 @@
 package appplugin
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -58,6 +59,8 @@ type Deps struct {
 	// Runs answers each hook's last run for the hooks view; nil reads as
 	// never run.
 	Runs dservice.HookRunner
+	// Tools installs the runtimes plugin servers start with; nil offers none.
+	Tools dservice.ToolInstaller
 }
 
 type App struct {
@@ -77,6 +80,7 @@ type App struct {
 	checker      dservice.PluginChecker
 	environment  dservice.CommandEnvironment
 	runs         dservice.HookRunner
+	tools        dservice.ToolInstaller
 	jobsMu       sync.Mutex
 	jobs         map[string]*programJob
 	programWarn  map[string]bool
@@ -105,7 +109,7 @@ func New(d Deps) *App {
 	}
 	return &App{plugins: d.Plugins, marketplaces: d.Marketplaces, files: d.Files, fetcher: d.Fetcher, secrets: d.Secrets,
 		accounts: d.Accounts, recommended: d.Recommended, lookPath: lookPath, goos: goos, now: now, log: log.With("component", "plugins"),
-		programs: d.Programs, checker: d.Checker, environment: d.Environment, runs: d.Runs, programWarn: map[string]bool{}}
+		programs: d.Programs, checker: d.Checker, environment: d.Environment, runs: d.Runs, tools: d.Tools, programWarn: map[string]bool{}}
 }
 
 // UseServersChanged registers the reload the MCP runtime needs after a
@@ -149,6 +153,17 @@ type MCPServerView struct {
 	URL         string   `json:"url,omitempty"`
 	Address     string   `json:"address,omitempty"`
 	ThreadEnv   string   `json:"threadEnv,omitempty"`
+	// Needs is the program this machine lacks to start the server: what its
+	// command, or the runner behind it, belongs to.
+	Needs *MissingProgram `json:"needs,omitempty"`
+}
+
+// MissingProgram is a program a plugin's server starts with that is not on this
+// machine. Tool names the runtime NusaShell can offer to install ("node" or
+// "uv"); it is empty for a program only the owner can get.
+type MissingProgram struct {
+	Command string `json:"command"`
+	Tool    string `json:"tool,omitempty"`
 }
 
 // MissingNeed is one requirement this machine does not meet, with the plain
@@ -170,6 +185,9 @@ type MarketplaceEntryView struct {
 	Needs            []valueobject.PluginNeed `json:"needs,omitempty"`
 	Installable      bool                     `json:"installable"`
 	Reason           string                   `json:"reason,omitempty"`
+	Unchecked        bool                     `json:"unchecked,omitempty"`
+	Tier             string                   `json:"tier,omitempty"`
+	Notes            []string                 `json:"notes,omitempty"`
 	Missing          []MissingNeed            `json:"missing,omitempty"`
 	Installed        bool                     `json:"installed"`
 	InstalledVersion string                   `json:"installedVersion,omitempty"`
@@ -192,13 +210,18 @@ type ProgramEntryView struct {
 	Size     int64  `json:"size"`
 }
 
+// MarketplaceView is one marketplace. Entries are the embedded catalog's: an
+// added one may hold thousands, so it answers how many there are and the rest
+// is paged through EntryPage.
 type MarketplaceView struct {
 	Name      string                   `json:"name"`
 	Builtin   bool                     `json:"builtin,omitempty"`
 	Source    valueobject.PluginSource `json:"source"`
 	Revision  string                   `json:"revision,omitempty"`
 	Problem   string                   `json:"problem,omitempty"`
-	Entries   []MarketplaceEntryView   `json:"entries"`
+	Entries   []MarketplaceEntryView   `json:"entries,omitempty"`
+	Total     int                      `json:"total"`
+	Usable    int                      `json:"usable"`
 	AddedAt   string                   `json:"addedAt,omitempty"`
 	UpdatedAt string                   `json:"updatedAt,omitempty"`
 }
@@ -229,8 +252,10 @@ type View struct {
 	Source      valueobject.PluginSource `json:"source"`
 	Enabled     bool                     `json:"enabled"`
 	Problem     string                   `json:"problem,omitempty"`
-	Components  ComponentView            `json:"components"`
-	Config      []ConfigView             `json:"config,omitempty"`
+	// Catalog is what the plugin's marketplace says about it now.
+	Catalog    *CatalogView  `json:"catalog,omitempty"`
+	Components ComponentView `json:"components"`
+	Config     []ConfigView  `json:"config,omitempty"`
 	// Program reports the pinned program a builtin package's nusashell
 	// block needs; nil for every other plugin.
 	Program *ProgramView `json:"program,omitempty"`
@@ -257,6 +282,16 @@ type View struct {
 	UpdatedAt   string     `json:"updatedAt"`
 }
 
+// CatalogView is an installed plugin's marketplace entry as the owner needs it
+// beside the plugin: the catalog's own warnings, the version an update would
+// bring, and why the catalog dropped the plugin, if it did.
+type CatalogView struct {
+	Notes    []string `json:"notes,omitempty"`
+	UpdateTo string   `json:"updateTo,omitempty"`
+	Removed  string   `json:"removed,omitempty"`
+	Gone     bool     `json:"gone,omitempty"`
+}
+
 type EnableResult struct {
 	View         View         `json:"view"`
 	MCPCommands  []MCPCommand `json:"mcpCommands"`
@@ -279,8 +314,18 @@ func (a *App) view(p *aggregate.Plugin) View {
 	v := View{ID: p.ID().String(), Name: m.Name, Marketplace: p.ID().Marketplace(), Version: p.Version(), Format: m.Format.String(),
 		Description: m.Description, Source: p.Source(), Enabled: p.Enabled(), Problem: problem,
 		InstalledAt: p.InstalledAt().UTC().Format(time.RFC3339Nano), UpdatedAt: p.UpdatedAt().UTC().Format(time.RFC3339Nano)}
+	v.Name = p.ID().Name()
+	if v.Marketplace != valueobject.RecommendedMarketplace && v.Marketplace != valueobject.DirectMarketplace {
+		if entry, found, err := a.marketplaceEntry(context.Background(), p); err == nil {
+			v.Catalog = &CatalogView{Notes: entry.Notes, Removed: entry.Removed, Gone: !found}
+			v.Title = entry.Title
+			if entryUpdates(entry, p) {
+				v.Catalog.UpdateTo = cmp.Or(entry.Version, shortCommit(entry.Source.SHA))
+			}
+		}
+	}
 	if v.Marketplace == valueobject.RecommendedMarketplace {
-		if entry, found, err := a.recommendedEntry(context.Background(), m.Name); err == nil && found {
+		if entry, found, err := a.recommendedEntry(context.Background(), p.ID().Name()); err == nil && found {
 			v.Title = entry.Title
 		} else if err != nil {
 			a.log.Warn("plugin title unavailable", "plugin", v.ID, "error", err)
@@ -341,7 +386,7 @@ func (a *App) view(p *aggregate.Plugin) View {
 		}
 		for _, name := range names {
 			server := c.MCPServers[name]
-			v.Components.MCPServers = append(v.Components.MCPServers, MCPServerView{Name: name, RuntimeName: sanitizeMCPName(p.ID().Name() + "_" + name), Type: server.NormalizedType(), Command: server.Command, Args: append([]string(nil), server.Args...), URL: server.URL, Address: addresses[name], ThreadEnv: server.ThreadEnv})
+			v.Components.MCPServers = append(v.Components.MCPServers, MCPServerView{Name: name, RuntimeName: sanitizeMCPName(p.ID().Name() + "_" + name), Type: server.NormalizedType(), Command: server.Command, Args: append([]string(nil), server.Args...), URL: server.URL, Address: addresses[name], ThreadEnv: server.ThreadEnv, Needs: a.serverNeeds(server)})
 		}
 	}
 	stored := valueobject.PluginConfigValues{}
@@ -388,6 +433,27 @@ func (a *App) view(p *aggregate.Plugin) View {
 	v.Config = append(v.Config, rows...)
 	v.Hooks = a.hooksView(context.Background(), p)
 	return v
+}
+
+// serverNeeds names the program a stdio server starts with when this machine
+// does not have it. A command inside the package, or one a variable names, is
+// not looked up.
+func (a *App) serverNeeds(server valueobject.PluginMCPServer) *MissingProgram {
+	command := server.Command
+	if server.NormalizedType() != "stdio" || command == "" || strings.ContainsAny(command, `/\$`) {
+		return nil
+	}
+	if _, err := a.lookPath(command); err == nil {
+		return nil
+	}
+	need := &MissingProgram{Command: command}
+	switch command {
+	case "node", "npm", "npx":
+		need.Tool = dservice.ToolNode
+	case "uv", "uvx":
+		need.Tool = dservice.ToolUV
+	}
+	return need
 }
 
 // maskedConfig resolves the effective user-config values for display: real
@@ -454,15 +520,71 @@ func (a *App) marketplaceView(ctx context.Context, m *aggregate.PluginMarketplac
 		return MarketplaceView{}, err
 	}
 	v := MarketplaceView{Name: m.Name(), Source: m.Source(), Revision: m.Revision(), Problem: m.Problem(),
-		AddedAt: m.AddedAt().UTC().Format(time.RFC3339Nano), UpdatedAt: m.UpdatedAt().UTC().Format(time.RFC3339Nano), Entries: []MarketplaceEntryView{}}
-	v.Entries = a.entryViews(m.Name(), false, m.Entries(), plugins)
-	return v, nil
+		AddedAt: m.AddedAt().UTC().Format(time.RFC3339Nano), UpdatedAt: m.UpdatedAt().UTC().Format(time.RFC3339Nano)}
+	return v.count(a.entryViews(m.Name(), false, m.Entries(), plugins)), nil
+}
+
+func (v MarketplaceView) count(entries []MarketplaceEntryView) MarketplaceView {
+	v.Total = len(entries)
+	for _, entry := range entries {
+		if entry.Installable {
+			v.Usable++
+		}
+	}
+	return v
+}
+
+// entryUpdates reports whether the entry now names another release of the
+// installed package. The recommended catalog ships inside NusaShell, so its
+// version is the release; every other catalog pins one in the source, and an
+// entry with no pin says nothing about it.
+func entryUpdates(entry valueobject.PluginMarketplaceEntry, p *aggregate.Plugin) bool {
+	if entry.Removed != "" || !entry.Source.SameOrigin(p.Source()) {
+		return false
+	}
+	if entry.Source.Kind == enum.PluginSourceBuiltin {
+		return entry.Version != "" && entry.Version != p.Version()
+	}
+	return entry.Installable && entry.Source.Pinned() && entry.Source != p.Source()
+}
+
+func shortCommit(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+// marketplaceEntry finds an installed plugin's entry in the stored catalog it
+// came from: by its name, or by its source for a plugin installed under the name
+// its package gives itself.
+func (a *App) marketplaceEntry(ctx context.Context, p *aggregate.Plugin) (valueobject.PluginMarketplaceEntry, bool, error) {
+	if a.marketplaces == nil {
+		return valueobject.PluginMarketplaceEntry{}, false, apperror.New(500, "plugin marketplace store is unavailable", nil)
+	}
+	m, err := a.marketplaces.Get(ctx, p.ID().Marketplace())
+	if err == nil && m.Problem() != "" {
+		err = errors.New(m.Problem())
+	}
+	if err != nil {
+		return valueobject.PluginMarketplaceEntry{}, false, err
+	}
+	for _, entry := range m.Entries() {
+		if entry.Name == p.ID().Name() {
+			return entry, true, nil
+		}
+	}
+	for _, entry := range m.Entries() {
+		if entry.Source.SameOrigin(p.Source()) {
+			return entry, true, nil
+		}
+	}
+	return valueobject.PluginMarketplaceEntry{}, false, nil
 }
 
 // entryViews projects raw marketplace entries into the list rows: machine
 // state (missing programs, OS support), the installed join, same-name installs
-// under other marketplaces, and — for the recommended catalog only — whether
-// an update to the entry's pin is available.
+// under other marketplaces, and whether the entry names a newer release.
 func (a *App) entryViews(market string, recommended bool, entries []valueobject.PluginMarketplaceEntry, plugins []*aggregate.Plugin) []MarketplaceEntryView {
 	installed := map[string]*aggregate.Plugin{}
 	byName := map[string][]*aggregate.Plugin{}
@@ -471,11 +593,26 @@ func (a *App) entryViews(market string, recommended bool, entries []valueobject.
 		byName[p.ID().Name()] = append(byName[p.ID().Name()], p)
 	}
 	out := make([]MarketplaceEntryView, 0, len(entries))
+	// Entries of one catalog share their needs, and each answer walks PATH.
+	lacks := map[string][]MissingNeed{}
+	missing := func(entry valueobject.PluginMarketplaceEntry) []MissingNeed {
+		if len(entry.Needs) > 0 {
+			return a.entryMissing(entry)
+		}
+		kind := entry.Source.Kind.String()
+		if _, ok := lacks[kind]; !ok {
+			lacks[kind] = a.entryMissing(entry)
+		}
+		return lacks[kind]
+	}
 	for _, entry := range entries {
 		row := MarketplaceEntryView{Name: entry.Name, Title: entry.Title, Description: entry.Description,
 			Version: entry.Version, Category: entry.Category, Publisher: entry.Publisher, Homepage: entry.Homepage,
 			Source: entry.Source, Needs: entry.Needs, Installable: entry.Installable, Reason: entry.Reason,
-			Missing: a.entryMissing(entry)}
+			Unchecked: entry.Unchecked, Tier: entry.Tier, Notes: entry.Notes}
+		if entry.Installable {
+			row.Missing = missing(entry)
+		}
 		if row.Installable {
 			if reason := a.systemsReason(entry); reason != "" {
 				row.Installable, row.Reason = false, reason
@@ -492,9 +629,7 @@ func (a *App) entryViews(market string, recommended bool, entries []valueobject.
 		}
 		if p := installed[entry.Name+"@"+market]; p != nil {
 			row.Installed, row.InstalledVersion, row.Enabled = true, p.Version(), p.Enabled()
-			if recommended && entry.Version != "" && entry.Version != p.Version() && entry.Source.SameOrigin(p.Source()) {
-				row.UpdateAvailable = true
-			}
+			row.UpdateAvailable = entryUpdates(entry, p)
 		}
 		for _, other := range byName[entry.Name] {
 			if other.ID().Marketplace() != market {
@@ -647,8 +782,8 @@ func (a *App) builtinMarketplace(ctx context.Context) (MarketplaceView, error) {
 	if err != nil {
 		return MarketplaceView{}, err
 	}
-	return MarketplaceView{Name: name, Builtin: true, Source: builtinMarketplaceSource,
-		Entries: a.entryViews(name, true, entries, plugins)}, nil
+	views := a.entryViews(name, true, entries, plugins)
+	return MarketplaceView{Name: name, Builtin: true, Source: builtinMarketplaceSource, Entries: views}.count(views), nil
 }
 
 // recommendedEntry finds one entry in the embedded catalog.
@@ -708,7 +843,7 @@ func (a *App) AddMarketplace(ctx context.Context, src valueobject.PluginSource) 
 	if src.Kind == enum.PluginSourceBuiltin {
 		return MarketplaceView{}, apperror.New(400, "a builtin marketplace ships with NusaShell and cannot be added", nil)
 	}
-	fetched, revision, cleanup, err := a.fetcher.Fetch(ctx, src)
+	fetched, revision, cleanup, err := a.fetcher.FetchMarketplace(ctx, src, nil)
 	if err != nil {
 		return MarketplaceView{}, pluginFetchError(err, "")
 	}
@@ -819,7 +954,7 @@ func (a *App) RefreshMarketplace(ctx context.Context, name string) (MarketplaceV
 	if err != nil {
 		return MarketplaceView{}, err
 	}
-	fetched, revision, cleanup, err := a.fetcher.Fetch(ctx, m.Source())
+	fetched, revision, cleanup, err := a.fetcher.FetchMarketplace(ctx, m.Source(), m.Entries())
 	if err != nil {
 		return MarketplaceView{}, pluginFetchError(err, "")
 	}
@@ -907,7 +1042,7 @@ func (a *App) InstallFromMarketplace(ctx context.Context, market, plugin string)
 			return View{}, apperror.NewCoded(409, "plugin_needs_program",
 				plugin+" cannot be installed on this machine yet: "+strings.Join(hints, " "), nil)
 		}
-		return a.Install(ctx, entry.Source, market)
+		return a.install(ctx, entry.Source, market, &entry)
 	}
 	return View{}, apperror.New(404, "plugin marketplace entry not found", nil)
 }
@@ -937,16 +1072,28 @@ func (a *App) Get(ctx context.Context, id valueobject.PluginID) (View, error) {
 // same retained source — a different origin for the same id is a conflict
 // before anything enters the cache.
 func (a *App) Install(ctx context.Context, src valueobject.PluginSource, marketplace string) (View, error) {
-	ready, err := a.fetchInstall(ctx, src, marketplace)
+	return a.install(ctx, src, marketplace, nil)
+}
+
+// install is Install with the catalog entry it came through, when there is one.
+func (a *App) install(ctx context.Context, src valueobject.PluginSource, marketplace string, entry *valueobject.PluginMarketplaceEntry) (View, error) {
+	name := ""
+	if entry != nil {
+		name = entry.Name
+	}
+	ready, err := a.fetchInstall(ctx, src, marketplace, name)
 	if err != nil {
 		return View{}, err
 	}
 	defer ready.cleanup()
+	if entry != nil && entry.Unchecked && ready.manifest.Format == enum.PluginFormatBare {
+		return View{}, apperror.NewCoded(409, "plugin_not_portable", name+" has no package NusaShell can run: it is made for the agent its marketplace belongs to. Nothing was installed.", nil)
+	}
 	var old *aggregate.Plugin
 	existing, err := a.plugins.Get(ctx, ready.id)
 	if err == nil {
 		old = existing
-		if existing.Source() != src {
+		if existing.Source() != src && (entry == nil || !entry.Source.SameOrigin(existing.Source())) {
 			return View{}, apperror.New(409, "plugin "+ready.id.String()+" is already installed from "+sourceSummary(existing.Source())+" — uninstall it first", nil)
 		}
 	} else if apperror.As(err).StatusCode() != 404 {
@@ -989,8 +1136,10 @@ type installReady struct {
 
 // fetchInstall performs only the parts before cache mutation: fetch, manifest
 // normalization, identity, and the version decision. Install and Update share
-// those decisions but apply different conflict and no-op rules after them.
-func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, marketplace string) (installReady, error) {
+// those decisions but apply different conflict and no-op rules after them. name
+// is what a marketplace calls the plugin; the package's own name may differ, and
+// the plugin keeps the one the owner picked it by. "" takes the package's.
+func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, marketplace, name string) (installReady, error) {
 	if marketplace == "" {
 		marketplace = valueobject.DirectMarketplace
 	}
@@ -1028,7 +1177,7 @@ func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, ma
 				fmt.Sprintf("%s has a marketplace manifest that could not be read: %s", sourceSummary(src), marketErr), nil)
 		}
 	}
-	id, err := valueobject.NewPluginID(manifest.Name, marketplace)
+	id, err := valueobject.NewPluginID(cmp.Or(name, manifest.Name), marketplace)
 	if err != nil {
 		cleanup()
 		return installReady{}, apperror.New(400, "invalid plugin identity", err)
@@ -1122,7 +1271,7 @@ func (a *App) RefreshMigratedEmail(ctx context.Context) error {
 	if !found || entry.Source.Kind != enum.PluginSourceBuiltin || !entry.Source.SameOrigin(p.Source()) {
 		return nil
 	}
-	ready, err := a.fetchInstall(ctx, entry.Source, valueobject.RecommendedMarketplace)
+	ready, err := a.fetchInstall(ctx, entry.Source, valueobject.RecommendedMarketplace, "")
 	if err != nil {
 		return err
 	}
@@ -1449,6 +1598,9 @@ func (a *App) MCPServers(ctx context.Context) ([]aggregate.MCPServer, error) {
 			if err == nil {
 				err = server.SetThreadEnv(launched.ThreadEnv)
 			}
+			if err == nil && transport == enum.MCPStdio {
+				err = server.SetCwd(launched.Cwd)
+			}
 			if err != nil {
 				a.log.Warn("plugin MCP server skipped", "plugin", p.ID().String(), "server", serverName, "name", name, "error", err)
 				continue
@@ -1658,7 +1810,27 @@ func (a *App) Update(ctx context.Context, id valueobject.PluginID) (View, bool, 
 			src = entry.Source
 		}
 	}
-	ready, err := a.fetchInstall(ctx, src, id.Marketplace())
+	name := ""
+	if id.Marketplace() != valueobject.RecommendedMarketplace && id.Marketplace() != valueobject.DirectMarketplace {
+		// The catalog decides which commit is current; the plugin's own source
+		// stays pinned to the one it was installed from.
+		entry, found, err := a.marketplaceEntry(ctx, p)
+		switch {
+		case err != nil:
+			a.log.Warn("plugin updated from its own source: marketplace unavailable", "plugin", id.String(), "error", err)
+		case entry.Removed != "":
+			return View{}, false, apperror.New(409, id.Name()+" was taken out of its marketplace: "+entry.Removed+" The installed version stays as it is.", nil)
+		case !found && src.Pinned():
+			return View{}, false, apperror.New(409, id.Name()+" is no longer in the marketplace "+id.Marketplace()+". The installed version keeps working.", nil)
+		case entry.Installable && entry.Source.SameOrigin(p.Source()):
+			src = entry.Source
+		}
+		name = id.Name()
+		if src == p.Source() && src.Pinned() && p.Problem() == "" {
+			return a.view(p), true, nil
+		}
+	}
+	ready, err := a.fetchInstall(ctx, src, id.Marketplace(), name)
 	if err != nil {
 		return View{}, false, err
 	}

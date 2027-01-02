@@ -60,7 +60,7 @@ func TestSpawn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := Spawn(exe, []string{"-test.run=^$"}, map[string]string{"MCP_TEST_SERVE": "1", "ECHO_SUFFIX": "stdio"})
+	conn, err := Spawn(exe, []string{"-test.run=^$"}, map[string]string{"MCP_TEST_SERVE": "1", "ECHO_SUFFIX": "stdio"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestSpawnResolvesACommandOnTheLoginPath(t *testing.T) {
 	writePathServer(t, bin, "mcp-login-only")
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", t.TempDir())
-	conn, err := Spawn("mcp-login-only", []string{"-test.run=^$"}, map[string]string{"MCP_TEST_SERVE": "1"})
+	conn, err := Spawn("mcp-login-only", []string{"-test.run=^$"}, map[string]string{"MCP_TEST_SERVE": "1"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestSpawnConfiguredPathOverridesTheLoginPath(t *testing.T) {
 	writePathServer(t, custom, "mcp-custom-path")
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", t.TempDir())
-	conn, err := Spawn("mcp-custom-path", []string{"-test.run=^$"}, map[string]string{"MCP_TEST_SERVE": "1", "PATH": custom})
+	conn, err := Spawn("mcp-custom-path", []string{"-test.run=^$"}, map[string]string{"MCP_TEST_SERVE": "1", "PATH": custom}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func spawnedWorkEnv(t *testing.T, env map[string]string) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses printenv")
 	}
-	conn, err := Spawn("printenv", []string{"NUSASHELL_WORK"}, env)
+	conn, err := Spawn("printenv", []string{"NUSASHELL_WORK"}, env, "")
 	if err != nil {
 		t.Fatal(err)
 	}

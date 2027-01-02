@@ -13,6 +13,10 @@ import (
 // marketplace manifest — distinct from a manifest that fails to parse.
 var ErrPluginMarketplaceNotFound = errors.New("plugin marketplace manifest not found")
 
+// PluginCatalogFile is where a marketplace directory holds a catalog NusaShell
+// translated itself (valueobject.PluginCatalog).
+const PluginCatalogFile = "nusashell-catalog.json"
+
 // Plugin stores installed plugin identity, origin, and state.
 type Plugin interface {
 	List(ctx context.Context) ([]*aggregate.Plugin, error)

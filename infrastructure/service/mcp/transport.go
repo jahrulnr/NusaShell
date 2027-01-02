@@ -25,8 +25,9 @@ import (
 // Closing the stream ends the process. Its stderr is discarded into a
 // small tail kept for errors. An inherited NUSASHELL_WORK never reaches
 // the child: the marker is this launch's own attribution, and a stale
-// one would name the wrong holder.
-func Spawn(command string, args []string, env map[string]string) (io.ReadWriteCloser, error) {
+// one would name the wrong holder. dir is where it starts; "" is this process's
+// own directory.
+func Spawn(command string, args []string, env map[string]string, dir string) (io.ReadWriteCloser, error) {
 	environ := os.Environ()
 	base := environ[:0]
 	for _, e := range environ {
@@ -40,7 +41,7 @@ func Spawn(command string, args []string, env map[string]string) (io.ReadWriteCl
 		return nil, fmt.Errorf("start %s: executable file not found in the login PATH", command)
 	}
 	cmd := exec.Command(resolved, args...)
-	cmd.Env = childEnv
+	cmd.Env, cmd.Dir = childEnv, dir
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

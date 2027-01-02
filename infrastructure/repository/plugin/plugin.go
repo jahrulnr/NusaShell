@@ -40,6 +40,19 @@ type Repository struct {
 	// from whatever goroutine it runs on, so the cache is one lock away.
 	digestMu sync.Mutex
 	digests  map[string]digestEntry
+	// catalogs keeps each translated catalog parsed: it holds thousands of
+	// entries and every read of a marketplace needs them. Its entries are
+	// shared, so nobody writes to them.
+	catalogMu sync.Mutex
+	catalogs  map[string]parsedCatalog
+}
+
+type parsedCatalog struct {
+	size    int64
+	changed time.Time
+	name    string
+	entries []valueobject.PluginMarketplaceEntry
+	diags   []string
 }
 
 func New(db *sql.DB, root string) *Repository { return &Repository{db: db, root: root} }
@@ -524,6 +537,20 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 		}
 	}
 	m.Components.MCPServers = mcpServers
+	// An Agent Plugins package has no settings of its own: the keys its servers
+	// read from the host's environment are the settings the owner fills in.
+	if format == enum.PluginFormatAgentPlugins && len(raw.UserConfig) == 0 {
+		settings := map[string]valueobject.PluginUserConfig{}
+		for _, server := range mcpServers {
+			for _, entry := range server.EnvSettings() {
+				entry.Required = entry.Required || settings[entry.Key].Required
+				settings[entry.Key] = entry
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(settings)) {
+			m.Components.UserConfig = append(m.Components.UserConfig, settings[name])
+		}
+	}
 
 	if len(raw.UserConfig) > 0 {
 		// The manifest's key order is the settings form's order — decode the
@@ -1087,6 +1114,7 @@ type rawMarketplace struct {
 			Title       string  `json:"title"`
 			Description string  `json:"description"`
 			URL         string  `json:"url"`
+			Subdir      string  `json:"subdir"`
 			Plugins     int     `json:"plugins"`
 			DownloadMB  float64 `json:"downloadMB"`
 		} `json:"suggestedMarketplaces"`
@@ -1132,7 +1160,7 @@ func (r *Repository) ReadMarketplace(ctx context.Context, fsys fs.FS, hostDir st
 		}
 	}
 	if manifest == "" {
-		return "", nil, nil, nil, drepo.ErrPluginMarketplaceNotFound
+		return r.readCatalog(fsys, hostDir)
 	}
 	body, err := fs.ReadFile(fsys, manifest)
 	if err != nil {
@@ -1173,10 +1201,64 @@ func (r *Repository) ReadMarketplace(ctx context.Context, fsys fs.FS, hostDir st
 				continue
 			}
 			suggested = append(suggested, valueobject.SuggestedMarketplace{Name: suggestedName, Title: item.Title,
-				Description: item.Description, URL: item.URL, Plugins: item.Plugins, DownloadMB: item.DownloadMB})
+				Description: item.Description, URL: item.URL, Subdir: item.Subdir, Plugins: item.Plugins, DownloadMB: item.DownloadMB})
 		}
 	}
 	return name, entries, suggested, diags, nil
+}
+
+// readCatalog reads a catalog NusaShell translated when it fetched it. The
+// entries were resolved then; what is checked again is what an edited file could
+// turn into a different kind of install.
+func (r *Repository) readCatalog(fsys fs.FS, hostDir string) (string, []valueobject.PluginMarketplaceEntry, []valueobject.SuggestedMarketplace, []string, error) {
+	var size int64
+	var changed time.Time
+	if st, err := fs.Stat(fsys, drepo.PluginCatalogFile); err == nil {
+		size, changed = st.Size(), st.ModTime()
+	}
+	r.catalogMu.Lock()
+	kept, ok := r.catalogs[hostDir]
+	r.catalogMu.Unlock()
+	if ok && hostDir != "" && kept.size == size && kept.changed.Equal(changed) {
+		return kept.name, kept.entries, nil, kept.diags, nil
+	}
+	body, err := fs.ReadFile(fsys, drepo.PluginCatalogFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil, nil, nil, drepo.ErrPluginMarketplaceNotFound
+	}
+	if err != nil {
+		return "", nil, nil, nil, err
+	}
+	var catalog valueobject.PluginCatalog
+	if err := json.Unmarshal(body, &catalog); err != nil {
+		return "", nil, nil, nil, fmt.Errorf("read %s: %w", drepo.PluginCatalogFile, err)
+	}
+	if _, err := valueobject.NewPluginID("plugin", catalog.Name); err != nil {
+		return "", nil, nil, nil, fmt.Errorf("invalid plugin marketplace name %q", catalog.Name)
+	}
+	diags := catalog.Diagnostics
+	entries := make([]valueobject.PluginMarketplaceEntry, 0, len(catalog.Entries))
+	for _, entry := range catalog.Entries {
+		if _, err := valueobject.NewPluginID(entry.Name, catalog.Name); err != nil {
+			diags = append(diags, fmt.Sprintf("marketplace entry %q skipped: invalid plugin name", entry.Name))
+			continue
+		}
+		if entry.Installable && !entry.Source.Pinned() {
+			diags = append(diags, fmt.Sprintf("marketplace entry %q skipped: its source is not one fixed package", entry.Name))
+			continue
+		}
+		entry.Homepage = marketplaceHomepage(entry.Homepage)
+		entries = append(entries, entry)
+	}
+	if strings.HasPrefix(hostDir, filepath.Join(r.root, "marketplaces")+string(filepath.Separator)) {
+		r.catalogMu.Lock()
+		if r.catalogs == nil {
+			r.catalogs = map[string]parsedCatalog{}
+		}
+		r.catalogs[hostDir] = parsedCatalog{size: size, changed: changed, name: catalog.Name, entries: entries, diags: diags}
+		r.catalogMu.Unlock()
+	}
+	return catalog.Name, entries, nil, diags, nil
 }
 
 // marketplaceAuthorName reads the publisher from an author field in either

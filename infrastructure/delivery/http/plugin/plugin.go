@@ -11,6 +11,7 @@ import (
 	appplugin "github.com/jahrulnr/nusashell/application/plugin"
 	"github.com/jahrulnr/nusashell/infrastructure/delivery/http/internal/transport"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
@@ -34,6 +35,9 @@ type Service interface {
 	Uninstall(ctx context.Context, id valueobject.PluginID, keepData bool) error
 	Marketplaces(ctx context.Context) ([]appplugin.MarketplaceView, error)
 	Suggested(ctx context.Context) ([]valueobject.SuggestedMarketplace, error)
+	Entries(ctx context.Context, q appplugin.EntryQuery) (appplugin.EntryPage, error)
+	Tool(ctx context.Context, tool string) (dservice.ToolOffer, error)
+	InstallTool(ctx context.Context, tool string) (dservice.ToolOffer, error)
 	AddMarketplace(ctx context.Context, source valueobject.PluginSource) (appplugin.MarketplaceView, error)
 	Marketplace(ctx context.Context, name string) (appplugin.MarketplaceView, error)
 	RefreshMarketplace(ctx context.Context, name string) (appplugin.MarketplaceView, error)
@@ -64,6 +68,9 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.GET("/plugin-marketplaces", s.marketplaces)
 	api.POST("/plugin-marketplaces", s.addMarketplace)
 	api.GET("/plugin-marketplaces/:name", s.marketplace)
+	api.GET("/plugin-entries", s.entries)
+	api.GET("/plugin-tools/:tool", s.tool)
+	api.POST("/plugin-tools/:tool/install", s.installTool)
 	api.POST("/plugin-marketplaces/:name/refresh", s.refreshMarketplace)
 	api.DELETE("/plugin-marketplaces/:name", s.removeMarketplace)
 }
@@ -386,6 +393,51 @@ func (s *server) marketplaces(c *gin.Context) {
 		suggested = []valueobject.SuggestedMarketplace{}
 	}
 	c.JSON(http.StatusOK, gin.H{"data": list, "suggested": suggested})
+}
+
+func (s *server) tool(c *gin.Context) {
+	offer, err := s.svc.Tool(c.Request.Context(), c.Param("tool"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, offer)
+}
+
+func (s *server) installTool(c *gin.Context) {
+	offer, err := s.svc.InstallTool(c.Request.Context(), c.Param("tool"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, offer)
+}
+
+// entries pages through the catalogs: limit defaults to 50 and caps at 100.
+func (s *server) entries(c *gin.Context) {
+	q := appplugin.EntryQuery{Marketplace: c.Query("marketplace"), Text: c.Query("q"), Category: c.Query("category"), Tier: c.Query("tier"), All: c.Query("all") == "true", Limit: 50}
+	for name, value := range map[string]*int{"limit": &q.Limit, "offset": &q.Offset} {
+		raw := c.Query(name)
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			transport.RespondError(c, apperror.New(400, name+" is a non-negative integer", nil))
+			return
+		}
+		*value = n
+	}
+	if q.Limit == 0 {
+		q.Limit = 50
+	}
+	q.Limit = min(q.Limit, 100)
+	page, err := s.svc.Entries(c.Request.Context(), q)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, page)
 }
 
 func (s *server) addMarketplace(c *gin.Context) {

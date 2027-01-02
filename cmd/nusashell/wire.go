@@ -134,6 +134,7 @@ import (
 	toolsummary "github.com/jahrulnr/nusashell/infrastructure/service/tool/summary"
 	toolexec "github.com/jahrulnr/nusashell/infrastructure/service/tool/terminal"
 	toolweb "github.com/jahrulnr/nusashell/infrastructure/service/tool/web"
+	"github.com/jahrulnr/nusashell/infrastructure/service/toolinstall"
 	"github.com/jahrulnr/nusashell/infrastructure/service/wire"
 	serviceworkload "github.com/jahrulnr/nusashell/infrastructure/service/workload"
 	sttinstall "github.com/jahrulnr/nusashell/infrastructure/stt/install"
@@ -496,7 +497,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: secrets, Accounts: pluginFiles,
 		Recommended: pluginassets.Recommended(), LookPath: system.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(dir, "plugins", "programs")),
-		Checker:  serviceplugin.NewChecker(), Runs: hookRunner, Environment: commandEnv})
+		Checker:  serviceplugin.NewChecker(), Runs: hookRunner, Environment: commandEnv, Tools: toolinstall.New()})
 	// A 0.2.1 install cached the released Email 1.0.0 singleton manifest;
 	// swap it for the embedded account-scoped package before anything
 	// projects plugins. A failure is logged — the old cache keeps working.

@@ -1,0 +1,266 @@
+package serviceplugin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/goccy/go-yaml"
+
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+)
+
+// HermesMarketplace is the name Hermes Agent's catalog is stored under; its
+// files do not carry one.
+const HermesMarketplace = "hermes-agent"
+
+const (
+	hermesNative = "Made for Hermes only. It runs inside Hermes Agent itself, so NusaShell cannot start it."
+	hermesOAuth  = "Its description mentions signing in through the browser (OAuth). NusaShell cannot do that for a plugin's server yet, so parts that need it will not connect."
+	// hermesChecks is how many entries are looked up at once, and
+	// hermesCheckTime how long an add or a refresh waits for all of them.
+	hermesChecks    = 24
+	hermesCheckTime = 90 * time.Second
+)
+
+type hermesEntry struct {
+	Name        string   `yaml:"name"`
+	Title       string   `yaml:"title"`
+	Description string   `yaml:"description"`
+	Repo        string   `yaml:"repo"`
+	SHA         string   `yaml:"sha"`
+	Subdir      string   `yaml:"subdir"`
+	Maintainer  string   `yaml:"maintainer"`
+	Tier        string   `yaml:"tier"`
+	Category    string   `yaml:"category"`
+	Version     any      `yaml:"version"`
+	DocsURL     string   `yaml:"docs_url"`
+	Platforms   []string `yaml:"platforms"`
+	KnownIssues []string `yaml:"known_issues"`
+}
+
+type hermesRemoved struct {
+	Removed []struct {
+		Name   string `yaml:"name"`
+		Reason string `yaml:"reason"`
+		Date   any    `yaml:"date"`
+	} `yaml:"removed"`
+}
+
+// hermesCatalog reads Hermes Agent's plugin-catalog directory: one YAML file
+// per plugin, each pinned to a reviewed commit, and removed.yaml. The catalog
+// does not say which plugins are portable packages (Agent Plugins, a
+// plugin.json at the package root) and which are Python for Hermes itself, so
+// each entry's pinned commit is asked for that one file.
+func (f *Fetcher) hermesCatalog(ctx context.Context, dir string, previous []valueobject.PluginMarketplaceEntry) (valueobject.PluginCatalog, bool, error) {
+	catalog := valueobject.PluginCatalog{Name: HermesMarketplace}
+	body, err := os.ReadFile(filepath.Join(dir, "removed.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return catalog, false, nil
+	}
+	if err != nil {
+		return catalog, false, err
+	}
+	var removed hermesRemoved
+	if err := yaml.Unmarshal(body, &removed); err != nil {
+		return catalog, false, fmt.Errorf("read removed.yaml: %w", err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil {
+		return catalog, false, err
+	}
+	known := make(map[valueobject.PluginSource]bool, len(previous))
+	for _, entry := range previous {
+		if !entry.Unchecked && entry.Source.Pinned() {
+			known[entry.Source] = entry.Reason != hermesNative
+		}
+	}
+	listed := map[string]bool{}
+	var ask []int
+	for _, file := range files {
+		if filepath.Base(file) == "removed.yaml" {
+			continue
+		}
+		body, err := os.ReadFile(file)
+		if err != nil {
+			return catalog, false, err
+		}
+		var raw hermesEntry
+		name := strings.TrimSuffix(filepath.Base(file), ".yaml")
+		if err := yaml.Unmarshal(body, &raw); err != nil {
+			catalog.Diagnostics = append(catalog.Diagnostics, fmt.Sprintf("marketplace entry %q skipped: %v", name, err))
+			continue
+		}
+		if raw.Name != "" {
+			name = strings.TrimSpace(raw.Name)
+		}
+		entry := hermesListing(name, raw)
+		if entry.Installable {
+			if portable, ok := known[entry.Source]; ok {
+				hermesVerdict(&entry, portable)
+			} else {
+				ask = append(ask, len(catalog.Entries))
+			}
+		}
+		listed[name] = true
+		catalog.Entries = append(catalog.Entries, entry)
+	}
+	if len(catalog.Entries) == 0 {
+		return catalog, false, nil
+	}
+	f.checkHermes(ctx, catalog.Entries, ask)
+	if err := ctx.Err(); err != nil {
+		return catalog, false, err
+	}
+	for _, item := range removed.Removed {
+		name := strings.TrimSpace(item.Name)
+		if name == "" || listed[name] {
+			continue
+		}
+		reason := strings.TrimSpace(item.Reason)
+		if date := strings.TrimSpace(fmt.Sprint(item.Date)); item.Date != nil && date != "" {
+			reason = strings.TrimSpace(date + ": " + reason)
+		}
+		if reason == "" {
+			reason = "no reason given"
+		}
+		catalog.Entries = append(catalog.Entries, valueobject.PluginMarketplaceEntry{Name: name, Removed: reason,
+			Reason: "Hermes took this plugin out of its catalog. " + reason})
+	}
+	return catalog, true, nil
+}
+
+// hermesListing is one catalog file as a marketplace entry, before the package
+// format is known.
+func hermesListing(name string, raw hermesEntry) valueobject.PluginMarketplaceEntry {
+	entry := valueobject.PluginMarketplaceEntry{Name: name, Title: strings.TrimSpace(raw.Title), Description: strings.TrimSpace(raw.Description),
+		Category: raw.Category, Publisher: raw.Maintainer, Tier: raw.Tier, Notes: raw.KnownIssues, Unchecked: true}
+	if raw.Version != nil {
+		entry.Version = strings.TrimSpace(fmt.Sprint(raw.Version))
+	}
+	for _, link := range []string{raw.DocsURL, raw.Repo} {
+		if strings.HasPrefix(link, "https://") {
+			entry.Homepage = link
+			break
+		}
+	}
+	for _, platform := range raw.Platforms {
+		if platform == "macos" {
+			platform = "darwin"
+		}
+		entry.Systems = append(entry.Systems, platform)
+	}
+	entry.Source = valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: strings.TrimSpace(raw.Repo), SHA: strings.ToLower(strings.TrimSpace(raw.SHA)),
+		Subdir: strings.Trim(strings.TrimSpace(raw.Subdir), "/")}
+	// The catalog's promise is a reviewed commit. Without one there is nothing
+	// to install that anybody reviewed.
+	if err := entry.Source.Validate(); err != nil {
+		entry.Reason, entry.Unchecked = "The catalog entry cannot be read: "+err.Error()+".", false
+		return entry
+	}
+	if !entry.Source.Pinned() {
+		entry.Reason, entry.Unchecked = "The catalog names no reviewed commit for it.", false
+		return entry
+	}
+	entry.Installable = true
+	return entry
+}
+
+var oauthWord = regexp.MustCompile(`(?i)\boauth\b`)
+
+func hermesVerdict(entry *valueobject.PluginMarketplaceEntry, portable bool) {
+	entry.Unchecked, entry.Installable = false, portable
+	if !portable {
+		entry.Reason = hermesNative
+		return
+	}
+	if oauthWord.MatchString(entry.Description) {
+		entry.Notes = append([]string{hermesOAuth}, entry.Notes...)
+	}
+}
+
+// checkHermes looks each entry up at its pinned commit. An entry it gets no
+// clear answer for stays unchecked, and a host that asks for a pause ends the
+// whole round: the next refresh asks for what is left.
+func (f *Fetcher) checkHermes(ctx context.Context, entries []valueobject.PluginMarketplaceEntry, ask []int) {
+	ctx, stop := context.WithTimeout(ctx, hermesCheckTime)
+	defer stop()
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for range hermesChecks {
+		wg.Go(func() {
+			for i := range work {
+				file, ok := rawFile(entries[i].Source, "plugin.json")
+				if !ok {
+					continue
+				}
+				found, err := f.exists(ctx, file)
+				if errors.Is(err, errSlowDown) {
+					stop()
+				}
+				if err == nil {
+					hermesVerdict(&entries[i], found)
+				}
+			}
+		})
+	}
+	for _, i := range ask {
+		select {
+		case work <- i:
+			continue
+		case <-ctx.Done():
+		}
+		break
+	}
+	close(work)
+	wg.Wait()
+}
+
+// rawFile is the address of one file of a pinned public GitHub source.
+func rawFile(src valueobject.PluginSource, name string) (string, bool) {
+	u, err := url.Parse(src.URL)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(strings.TrimPrefix(u.Hostname(), "www."), "github.com") {
+		return "", false
+	}
+	owner, repo, ok := strings.Cut(strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git"), "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return "", false
+	}
+	return (&url.URL{Scheme: "https", Host: "raw.githubusercontent.com", Path: path.Join("/", owner, repo, src.SHA, src.Subdir, name)}).String(), true
+}
+
+var errSlowDown = errors.New("the host asks to slow down")
+
+func (f *Fetcher) exists(ctx context.Context, address string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, address, nil)
+	if err != nil {
+		return false, err
+	}
+	res, err := f.http.Do(req)
+	if err != nil {
+		return false, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<10))
+	_ = res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	case http.StatusTooManyRequests, http.StatusForbidden:
+		return false, errSlowDown
+	}
+	return false, fmt.Errorf("%s answered %s", address, res.Status)
+}

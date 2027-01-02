@@ -48,3 +48,19 @@ func registryEnvironmentValues(root registry.Key, keyPath string) map[string]win
 	}
 	return out
 }
+
+// LoginVars are the named variables as a new shell would receive them: an
+// installer that ran a moment ago wrote them to the registry, not to this
+// process.
+func LoginVars(names ...string) map[string]string {
+	machine := registryEnvironmentValues(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`)
+	user := registryEnvironmentValues(registry.CURRENT_USER, `Environment`)
+	vars := windowsEnvironmentMap(os.Environ(), machine, user)
+	out := map[string]string{}
+	for _, name := range names {
+		if value := vars[name]; value != "" {
+			out[name] = value
+		}
+	}
+	return out
+}

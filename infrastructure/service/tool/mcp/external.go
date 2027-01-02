@@ -39,6 +39,8 @@ type External struct {
 	// conversation id into a stdio server's process — one child process
 	// per room. Empty is the ordinary shared server.
 	ThreadEnv string
+	// Cwd is the directory a stdio server starts in; "" is NusaShell's own.
+	Cwd string
 	// Builtin marks one of NusaShell's own contributed servers: it gets
 	// no NUSASHELL_WORK marker, so its output can never open a page.
 	Builtin bool
@@ -155,7 +157,7 @@ func (e *external) reusable(cfg External) bool {
 func sameExternal(a, b External) bool {
 	return a.Name == b.Name && a.Transport == b.Transport && a.Command == b.Command &&
 		slices.Equal(a.Args, b.Args) && maps.Equal(a.Env, b.Env) && a.URL == b.URL && maps.Equal(a.Headers, b.Headers) &&
-		a.ThreadEnv == b.ThreadEnv
+		a.ThreadEnv == b.ThreadEnv && a.Cwd == b.Cwd
 }
 
 // list asks a freshly connected server for its tools; its verdict is final
@@ -358,7 +360,7 @@ func (e *external) connect(ctx context.Context, r *Registry) error {
 			}
 			env[dservice.AgentPageWorkEnv] = dservice.AgentPageMarkerMCP + e.cfg.Name
 		}
-		conn, err = mcp.Spawn(e.cfg.Command, e.cfg.Args, env)
+		conn, err = mcp.Spawn(e.cfg.Command, e.cfg.Args, env, e.cfg.Cwd)
 	}
 	if err == nil {
 		client, err = mcp.Connect(ctx, conn, r.clientName, r.version)
