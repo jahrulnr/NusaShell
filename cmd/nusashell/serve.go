@@ -172,6 +172,13 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	if err != nil {
 		return err
 	}
+	// Panic reporting starts once the storage is ours: recovered panics
+	// append to panic.log beside the daily server log, and the runtime's
+	// own crash output lands there too. A failure only costs the file —
+	// stderr and the server log still carry every panic.
+	if err := serverlog.OpenPanicFile(filepath.Join(cfg.Storage.Dir, "logs")); err != nil {
+		slog.Warn("panic log unavailable; crashes reach stderr only", "error", err)
+	}
 	// Deferred before OpenBootAfterLease so the secret store and every later
 	// storage handle close before the lease is released.
 	defer func() {
@@ -751,7 +758,7 @@ func serve(args []string, svc system.Service) (serveErr error) {
 		}
 		browsers.UseDocuments(documentFiles{conv: eng.conversations}, docs, docPort)
 		docHandler = httpdocument.New(browsers, web.Assets)
-		docSrv = &http.Server{Handler: docHandler}
+		docSrv = &http.Server{Handler: serverlog.RecoverHTTP(docHandler)}
 		go func() {
 			if err := docSrv.Serve(docLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				slog.Warn("file browsing listener stopped", "err", err)

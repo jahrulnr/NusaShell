@@ -3,10 +3,15 @@ package job
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // barrierRecorder builds steps that record their order and can hang. A cut
@@ -171,5 +176,33 @@ func TestBarrierNotesAFailedPhaseAndContinues(t *testing.T) {
 	}
 	if got := rec.recorded(); got[len(got)-1] != "storage" {
 		t.Fatalf("order = %v, want storage last", got)
+	}
+}
+
+// A panicking phase becomes the phase's error — the barrier still closes
+// storage — and the panic reaches panic.log under its recovery site.
+func TestBarrierNotesAPanickingPhase(t *testing.T) {
+	panicDir := t.TempDir()
+	t.Cleanup(func() { _ = serverlog.ClosePanicFile() })
+	if err := serverlog.OpenPanicFile(panicDir); err != nil {
+		t.Fatalf("OpenPanicFile: %v", err)
+	}
+	rec := &barrierRecorder{}
+	steps := rec.steps()
+	steps.StopTurns = func(context.Context) error { panic("turns boom") }
+	b := NewBarrier(steps)
+	report := b.Run(context.Background())
+	if report.Phases[1].Err == nil || !strings.Contains(report.Phases[1].Err.Error(), "phase panicked") {
+		t.Fatalf("turn phase = %+v, want the panic as its error", report.Phases[1])
+	}
+	if got := rec.recorded(); got[len(got)-1] != "storage" {
+		t.Fatalf("order = %v, want storage last", got)
+	}
+	b2, err := os.ReadFile(filepath.Join(panicDir, "panic.log"))
+	if err != nil {
+		t.Fatalf("read panic.log: %v", err)
+	}
+	if got := string(b2); !strings.Contains(got, "job.Barrier.runPhase") || !strings.Contains(got, "turns boom") {
+		t.Fatalf("panic.log lacks the site record:\n%s", got)
 	}
 }

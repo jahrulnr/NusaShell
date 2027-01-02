@@ -24,9 +24,11 @@ const maxUploadsPerMessage = 10
 // carries.
 const maxAnnotationsPerMessage = 20
 
-// WithUploads sets where owner uploads and live-page picks are kept.
+// WithUploads sets where owner uploads and live-page picks are kept, and
+// hands the upload store to room jobs: a permitted channel turn's file
+// tools read the room's own attachments through it.
 func WithUploads(u drepo.Uploads, p drepo.Picks) Option {
-	return func(app *ConversationApp) { app.uploads, app.picks = u, p }
+	return func(app *ConversationApp) { app.uploads, app.picks = u, p; app.deps.Uploads = u }
 }
 
 // UseMediaDescriptions sets where read_media's descriptions are remembered, so a
@@ -92,6 +94,17 @@ func (app *ConversationApp) UploadFromFile(ctx context.Context, p Place, path st
 		return Upload{}, apperror.New(400, "could not read the file", err)
 	}
 	return app.Upload(ctx, filepath.Base(resolved), "", data)
+}
+
+// ReadPreviewUpload serves one stored upload's verified bytes for the
+// owner's preview. The store must implement the pinned-byte read; an
+// unwired store or one that cannot verify answers 503 like Upload does.
+func (app *ConversationApp) ReadPreviewUpload(ctx context.Context, id string) ([]byte, string, string, error) {
+	reader, ok := app.uploads.(drepo.UploadPreviewReader)
+	if !ok {
+		return nil, "", "", apperror.New(503, "uploads unavailable", nil)
+	}
+	return reader.ReadPreviewUpload(ctx, id)
 }
 
 // Uploaded resolves the uploads a message names to its attachments.

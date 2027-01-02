@@ -202,8 +202,8 @@ export function parseEnv(text) {
 
 // idleChoices are how long an unused container runs on; an imported
 // template's own number joins them.
-const IDLE = [{ value: 0, text: 'After 30 minutes' }, { value: 120, text: 'After 2 hours' }, { value: 480, text: 'After 8 hours' }, { value: -1, text: 'Never' }];
-const idleChoices = (now) => (IDLE.some((x) => x.value === now) ? IDLE : [{ value: now, text: `After ${now} minutes` }, ...IDLE]);
+const IDLE = [{ value: '0', text: 'After 30 minutes' }, { value: '120', text: 'After 2 hours' }, { value: '480', text: 'After 8 hours' }, { value: '-1', text: 'Never' }];
+const idleChoices = (now) => (IDLE.some((x) => x.value === String(now)) ? IDLE : [{ value: String(now), text: `After ${now} minutes` }, ...IDLE]);
 
 // TemplateDialog creates or edits a template. start is the form's first
 // content: an existing template, a starter, or an imported file.
@@ -277,7 +277,7 @@ function TemplateDialog({ base, start, onClose, onSaved }) {
           <div class="grid sm:grid-cols-3 gap-4">
             <${Field} label="Memory, GB" id="dt-memory" hint="0 is no limit."><${TextInput} id="dt-memory" inputmode="decimal" value=${f.memory} onInput=${(e) => set({ memory: e.target.value })} /></${Field}>
             <${Field} label="Processors" id="dt-cpus" hint="0 is no limit."><${TextInput} id="dt-cpus" inputmode="decimal" value=${f.cpus} onInput=${(e) => set({ cpus: e.target.value })} /></${Field}>
-            <${Field} label="Stop when unused"><${Select} label="Stop when unused" value=${f.idle} onChange=${(idle) => set({ idle })} options=${idleChoices(f.idle)} /></${Field}>
+            <${Field} label="Stop when unused"><${Select} label="Stop when unused" value=${String(f.idle)} onChange=${(idle) => set({ idle: Number(idle) })} options=${idleChoices(f.idle)} /></${Field}>
           </div>
           <${Field} label="Folder" id="dt-folder" hint="Where threads work. Its files are kept when the container is made again."><${TextInput} id="dt-folder" value=${f.folder} placeholder="/workspace" onInput=${(e) => set({ folder: e.target.value })} /></${Field}>
           <${Field} label="Setup command" id="dt-setup" hint="Runs once in each new container, before a thread works in it."><${TextArea} id="dt-setup" rows=${2} class="font-mono !text-xs" spellcheck="false" value=${f.setup} placeholder="git clone https://github.com/you/project ." onInput=${(e) => set({ setup: e.target.value })} /></${Field}>

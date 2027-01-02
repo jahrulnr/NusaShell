@@ -2,7 +2,7 @@
 // once it works, how a job's frames move a build, and a thread that runs in
 // a container from the "Runs on" pick to its side pane.
 import { calls, mockApi, sleep } from './env.mjs';
-import { installDOM, doc } from './dom.mjs';
+import { installDOM, doc, Ev } from './dom.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
@@ -56,6 +56,10 @@ const button = (name) => [...doc.querySelectorAll('button')].find((b) => (b.getA
 const sent = (method, path) => calls.filter((c) => c.method === method && c.url === path);
 
 beforeEach(() => {
+  // The shim's Element lacks the onsubmit IDL attribute a browser form has;
+  // without it Preact keys onSubmit 'Submit' and a dispatched submit finds
+  // nothing (same patch the settings and fusions tests carry).
+  Object.getPrototypeOf(doc.createElement('div')).onsubmit = null;
   calls.length = 0;
   state.toasts = [];
   state.newProjectId = '';
@@ -145,6 +149,92 @@ test('states read as words, and a failure wins over what was built before', () =
 test('variables are read a line at a time, and a line that is none is named', () => {
   assert.deepEqual(parseEnv('A=1\n\nB=x=y'), { env: { A: '1', B: 'x=y' } });
   assert.match(parseEnv('A=1\noops').error, /oops/);
+});
+
+// ---------- the template dialog ----------
+
+const STARTER = { id: 'general', name: 'General', description: 'Ubuntu with Git', template: { name: 'General', dockerfile: 'FROM ubuntu:26.04\n', image: '', settings: SETTINGS } };
+
+// openCreateDialog opens the form on the starter; openEditDialog opens it on
+// the one template the list holds.
+const openCreateDialog = async () => {
+  await until(() => button('New template'), 'the new-template button never showed');
+  button('New template').click();
+  await until(() => text().includes('Start from one of these'), 'the starter picker never opened');
+  [...doc.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('General')).click();
+  await until(() => doc.getElementById('docker-template-form'), 'the template form never opened');
+};
+const openEditDialog = async () => {
+  await until(() => button('Edit'), 'the edit button never showed');
+  button('Edit').click();
+  await until(() => doc.getElementById('docker-template-form'), 'the template form never opened');
+};
+// moreSettings opens the disclosure and waits for the idle select's picker;
+// slimPick is what slim-select's afterChange hands the Select wrapper — the
+// picked option's value, always a string (option values are String(n)).
+const moreSettings = async () => {
+  button('More settings').click();
+  const sel = () => doc.querySelector('select[aria-label="Stop when unused"]');
+  await until(() => sel()?._slim, 'the idle select never mounted');
+  return sel()._slim;
+};
+const slimPick = (slim, value) => slim.events.afterChange([{ value }]);
+const saveTemplate = () => doc.getElementById('docker-template-form').dispatchEvent(new Ev('submit', { bubbles: true }));
+
+test('a template saved after More settings opens untouched sends idle minutes as a number', async () => {
+  routes({
+    'GET /api/docker/templates': { items: [], starters: [STARTER] },
+    'POST /api/docker/templates': template({ id: 'tpl_new', name: 'General' }),
+  });
+  mount(html`<${DockerMachines} />`);
+  await openCreateDialog();
+  const slim = await moreSettings();
+  slimPick(slim, '0');
+  await sleep(20);
+  saveTemplate();
+  await until(() => sent('POST', '/api/docker/templates').length === 1, 'the template was never sent');
+  const body = sent('POST', '/api/docker/templates')[0].body;
+  assert.equal(body.settings.idleMinutes, 0);
+  assert.equal(typeof body.settings.idleMinutes, 'number');
+});
+
+test('the idle pick sends its number — 120 minutes, and -1 for never', async () => {
+  routes({
+    'GET /api/docker/templates': { items: [], starters: [STARTER] },
+    'POST /api/docker/templates': (call) => template({ id: `tpl_${call.body.settings.idleMinutes}`, name: 'General' }),
+  });
+  mount(html`<${DockerMachines} />`);
+  for (const [i, pick] of ['120', '-1'].entries()) {
+    await openCreateDialog();
+    const slim = await moreSettings();
+    slimPick(slim, pick);
+    await sleep(20);
+    saveTemplate();
+    await until(() => sent('POST', '/api/docker/templates').length === i + 1, `pick ${pick} was never sent`);
+    const body = sent('POST', '/api/docker/templates').at(-1).body;
+    assert.equal(body.settings.idleMinutes, Number(pick));
+    assert.equal(typeof body.settings.idleMinutes, 'number');
+    // The save's answer closes the dialog; reopening before it lands would
+    // see the close take the new dialog down with it.
+    await until(() => doc.querySelectorAll('dialog[open]').length === 0, 'the dialog never closed');
+  }
+});
+
+test('an edited template saved after More settings opens untouched sends idle minutes as a number', async () => {
+  routes({
+    'GET /api/docker/templates': { items: [template()], starters: [] },
+    'PUT /api/docker/templates/tpl_1': template({}),
+  });
+  mount(html`<${DockerMachines} />`);
+  await openEditDialog();
+  const slim = await moreSettings();
+  slimPick(slim, '0');
+  await sleep(20);
+  saveTemplate();
+  await until(() => sent('PUT', '/api/docker/templates/tpl_1').length === 1, 'the template was never sent');
+  const body = sent('PUT', '/api/docker/templates/tpl_1')[0].body;
+  assert.equal(body.settings.idleMinutes, 0);
+  assert.equal(typeof body.settings.idleMinutes, 'number');
 });
 
 test('a container deleted elsewhere goes when the server says so', async () => {

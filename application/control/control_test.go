@@ -668,6 +668,88 @@ func TestListAndRead(t *testing.T) {
 	}
 }
 
+func TestReadIncludesFailedOrInterruptedOutcome(t *testing.T) {
+	app, rooms, _ := setup(t)
+	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	status, afterText, attempted := 502, true, false
+	rooms.infos = append(rooms.infos,
+		drepo.ConversationInfo{ID: "c_failed", Terminal: appconversation.TerminalFailed, Failure: &valueobject.TurnFailure{
+			Status: status, Code: "upstream_error", Message: "provider timed out", At: at, AfterText: afterText,
+		}},
+		drepo.ConversationInfo{ID: "c_stopped", Terminal: appconversation.TerminalInterrupted, Interruption: &valueobject.TurnInterruption{
+			Cause: enum.InterruptCauseUser, At: at, Attempted: attempted,
+		}},
+	)
+
+	failed, err := app.Read(context.Background(), "c_self", ReadInput{Thread: "c_failed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure, ok := failed["outcome"].(*ReadOutcome)
+	if !ok || failure.Kind != appconversation.TerminalFailed || failure.Status == nil || *failure.Status != status ||
+		failure.Code != "upstream_error" || failure.Message != "provider timed out" || !failure.At.Equal(at) ||
+		failure.AfterText == nil || *failure.AfterText != afterText {
+		t.Fatalf("failed outcome = %+v, want the stored failure", failed["outcome"])
+	}
+	encodedFailure, err := json.Marshal(failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failureWire struct {
+		Outcome struct {
+			Kind      string `json:"kind"`
+			Status    *int   `json:"status"`
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			AfterText *bool  `json:"afterText"`
+		} `json:"outcome"`
+	}
+	if err := json.Unmarshal(encodedFailure, &failureWire); err != nil {
+		t.Fatal(err)
+	}
+	if failureWire.Outcome.Kind != appconversation.TerminalFailed || failureWire.Outcome.Status == nil || *failureWire.Outcome.Status != status ||
+		failureWire.Outcome.Code != "upstream_error" || failureWire.Outcome.Message != "provider timed out" ||
+		failureWire.Outcome.AfterText == nil || *failureWire.Outcome.AfterText != afterText {
+		t.Fatalf("wire failure outcome = %+v, want the stored failure", failureWire.Outcome)
+	}
+
+	stopped, err := app.Read(context.Background(), "c_self", ReadInput{Thread: "c_stopped"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	interruption, ok := stopped["outcome"].(*ReadOutcome)
+	if !ok || interruption.Kind != appconversation.TerminalInterrupted || interruption.Cause != enum.InterruptCauseUser ||
+		!interruption.At.Equal(at) || interruption.Attempted == nil || *interruption.Attempted != attempted {
+		t.Fatalf("interrupted outcome = %+v, want the stored cause", stopped["outcome"])
+	}
+	encoded, err := json.Marshal(stopped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Outcome struct {
+			Kind      string `json:"kind"`
+			Cause     string `json:"cause"`
+			Attempted *bool  `json:"attempted"`
+		} `json:"outcome"`
+	}
+	if err := json.Unmarshal(encoded, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Outcome.Kind != appconversation.TerminalInterrupted || wire.Outcome.Cause != string(enum.InterruptCauseUser) ||
+		wire.Outcome.Attempted == nil || *wire.Outcome.Attempted != attempted {
+		t.Fatalf("wire outcome = %+v, want user interruption cause", wire.Outcome)
+	}
+
+	ordinary, err := app.Read(context.Background(), "c_self", ReadInput{Thread: "c_other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ordinary["outcome"]; ok {
+		t.Fatalf("completed thread has an outcome field: %+v", ordinary["outcome"])
+	}
+}
+
 func TestSendIdentifiesOnlyResidentNusaBoss(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

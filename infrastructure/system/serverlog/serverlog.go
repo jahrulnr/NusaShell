@@ -5,6 +5,10 @@
 // forwarded to the real sink unchanged and copied into the ring with
 // secret-shaped attr values redacted. Records older than the ring's
 // capacity are overwritten; per-level counts since start are not.
+//
+// The package also owns the panic trail: OpenPanicFile keeps panic.log —
+// recovered records appended by ReportPanic and the runtime's own crash
+// output for fatal ones — next to the daily server log.
 package serverlog
 
 import (

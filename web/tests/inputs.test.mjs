@@ -13,6 +13,7 @@ const { html, render } = await import('/vendor/preact/htm-preact.mjs');
 const { state } = await import('../lib/store.js');
 const chat = await import('../lib/chat.js');
 const { Tray } = await import('../components/composer.js');
+const { Composer } = await import('../components/composer.js');
 
 let ws;
 const sentTurns = () => ws.sent.filter((c) => c.type === 'turn.send');
@@ -203,15 +204,15 @@ test('a foreign queued line names its sender and has no Edit', async () => {
 });
 
 test('editQueuedInput refuses a foreign item and leaves the draft alone', async () => {
+  const foreign = item({ inputId: 'in_1', text: 'run the watch', userType: 'dispatch', dispatch: { source: 'automation', name: 'Watch' } });
   mockApi({
     'POST /api/conversations/c_tray/inputs/in_1/recall': 204,
-    'GET /api/conversations/c_tray/inputs': { data: [] },
+    'GET /api/conversations/c_tray/inputs': { data: [foreign] },
   });
   const r = chat.room('c_tray');
   r.id = 'c_tray';
   r.draft = 'keep me';
   r.queueState = { waiting: 1, held: null };
-  const foreign = item({ inputId: 'in_1', text: 'run the watch', userType: 'dispatch', dispatch: { source: 'automation', name: 'Watch' } });
   r.inputItems = [foreign];
   assert.equal(await chat.editQueuedInput(r, foreign), false);
   assert.equal(r.draft, 'keep me');
@@ -266,15 +267,7 @@ test('a recall answered 409 says the message already started and refetches', asy
 });
 
 test('Edit recalls, then restores text, references, chips — and says what is missing', async () => {
-  mockApi({
-    'POST /api/conversations/c_tray/inputs/in_1/recall': 204,
-    'GET /api/conversations/c_tray/inputs': { data: [] },
-  });
-  const r = chat.room('c_tray');
-  r.id = 'c_tray';
-  r.sel = { runtime: 'harness', providerId: 'p', modelId: 'm' };
-  r.queueState = { waiting: 1, held: null };
-  r.inputItems = [item({
+  const queued = item({
     inputId: 'in_1',
     text: 'look spec.txt',
     input: {
@@ -283,8 +276,17 @@ test('Edit recalls, then restores text, references, chips — and says what is m
       notes: [{ text: '[1] fix this — Save', screenshot: { id: 'u_2', name: 'element-1.png', mediaType: 'image/png', size: 9 } }],
       missing: ['gone.png'],
     },
-  })];
-  assert.equal(await chat.editQueuedInput(r, r.inputItems[0]), true);
+  });
+  mockApi({
+    'POST /api/conversations/c_tray/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_tray/inputs': { data: [queued] },
+  });
+  const r = chat.room('c_tray');
+  r.id = 'c_tray';
+  r.sel = { runtime: 'harness', providerId: 'p', modelId: 'm' };
+  r.queueState = { waiting: 1, held: null };
+  r.inputItems = [queued];
+  assert.equal(await chat.editQueuedInput(r, queued), true);
   await sleep(20);
   assert.ok(inputActions().some((c) => c.url.endsWith('/inputs/in_1/recall')), 'edit recalls first');
   assert.equal(r.draft, 'look spec.txt\n[1] fix this — Save', 'the mark returns as a note line after the text');
@@ -293,7 +295,231 @@ test('Edit recalls, then restores text, references, chips — and says what is m
   assert.deepEqual([ref.start, ref.end], [5, 13]);
   assert.deepEqual(r.files.map((f) => f.id), ['u_1', 'u_2'], 'attachment and screenshot are file chips');
   assert.equal(r.files[0].name, 'a.txt');
+  assert.equal(r.files[0].preview, '/api/uploads/u_1', 'the chip previews through the upload endpoint');
+  assert.equal(r.files[1].preview, '/api/uploads/u_2', 'the screenshot chip previews through the upload endpoint');
   assert.equal(state.toasts.at(-1)?.message, "Some parts couldn't be restored: gone.png");
+});
+
+// ---------- editQueuedInput's fresh read ----------
+//
+// The tray row can be stale: the edit re-reads the room's inputs first and
+// restores from that answer. Anything that keeps the read from producing
+// a restorable row — a failure, a gone row, a bad payload, a foreign
+// sender, a lost recall race — leaves the draft untouched.
+
+test('edit restores from the fresh row, not the stale tray copy', async () => {
+  const stale = item({ inputId: 'in_1', text: 'old words', input: { attachments: [{ id: 'u_old', name: 'old.txt' }] } });
+  const fresh = item({
+    inputId: 'in_1', text: 'fresh words',
+    input: { attachments: [{ id: 'u_new', name: 'new.txt', mediaType: 'text/plain', size: 3 }], missing: ['newgone.png'] },
+  });
+  mockApi({
+    'POST /api/conversations/c_stale/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_stale/inputs': { data: [fresh] },
+  });
+  const r = chat.room('c_stale');
+  r.id = 'c_stale';
+  r.queueState = { waiting: 1, held: null };
+  r.inputItems = [stale];
+  assert.equal(await chat.editQueuedInput(r, stale), true);
+  await sleep(20);
+  assert.equal(r.draft, 'fresh words', 'the fresh row’s text is what returns');
+  assert.deepEqual(r.files.map((f) => f.id), ['u_new'], 'the fresh row’s attachments are what return');
+  assert.equal(state.toasts.at(-1)?.message, "Some parts couldn't be restored: newgone.png", 'the latest missing list is reported');
+});
+
+test('a failed fresh read toasts the error and recalls nothing', async () => {
+  mockApi({
+    'POST /api/conversations/c_readerr/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_readerr/inputs': [500, { code: 'internal', detail: 'boom' }],
+  });
+  const r = chat.room('c_readerr');
+  r.id = 'c_readerr';
+  r.draft = 'keep me';
+  r.queueState = { waiting: 1, held: null };
+  const queued = item({ inputId: 'in_1' });
+  r.inputItems = [queued];
+  assert.equal(await chat.editQueuedInput(r, queued), false);
+  assert.equal(r.draft, 'keep me');
+  assert.equal(inputActions().length, 0, 'no recall went out');
+  const last = state.toasts.at(-1);
+  assert.equal(last?.message, 'boom');
+  assert.equal(last?.kind, 'error');
+});
+
+test('a row the fresh read no longer lists is already started', async () => {
+  mockApi({
+    'POST /api/conversations/c_gone/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_gone/inputs': { data: [item({ inputId: 'in_other' })] },
+  });
+  const r = chat.room('c_gone');
+  r.id = 'c_gone';
+  r.draft = 'keep me';
+  r.queueState = { waiting: 1, held: null };
+  const queued = item({ inputId: 'in_1' });
+  r.inputItems = [queued];
+  assert.equal(await chat.editQueuedInput(r, queued), false);
+  assert.equal(r.draft, 'keep me');
+  assert.equal(inputActions().length, 0, 'no recall went out');
+  const last = state.toasts.at(-1);
+  assert.equal(last?.message, 'That message already started.');
+  assert.equal(last?.kind, 'info');
+});
+
+test('a fresh row whose input is not a restorable object cannot be restored', async () => {
+  for (const bad of [null, [], 'text', 42]) {
+    const id = 'c_bad_' + String(bad);
+    mockApi({
+      [`POST /api/conversations/${id}/inputs/in_1/recall`]: 204,
+      [`GET /api/conversations/${id}/inputs`]: { data: [item({ inputId: 'in_1', input: bad })] },
+    });
+    const r = chat.room(id);
+    r.id = id;
+    r.draft = 'keep me';
+    r.queueState = { waiting: 1, held: null };
+    const queued = item({ inputId: 'in_1' });
+    r.inputItems = [queued];
+    assert.equal(await chat.editQueuedInput(r, queued), false, `input=${JSON.stringify(bad)}`);
+    assert.equal(r.draft, 'keep me');
+    assert.equal(inputActions().length, 0, `input=${JSON.stringify(bad)} recalled`);
+    const last = state.toasts.at(-1);
+    assert.equal(last?.message, 'That message cannot be restored.');
+    assert.equal(last?.kind, 'error');
+  }
+});
+
+test('a recall that loses the race keeps the draft and says so', async () => {
+  const queued = item({ inputId: 'in_1', text: 'queued words', input: {} });
+  mockApi({
+    'POST /api/conversations/c_race/inputs/in_1/recall': [409, { code: 'conflict', detail: 'claimed' }],
+    'GET /api/conversations/c_race/inputs': { data: [queued] },
+  });
+  const r = chat.room('c_race');
+  r.id = 'c_race';
+  r.draft = 'keep me';
+  r.queueState = { waiting: 1, held: null };
+  r.inputItems = [queued];
+  assert.equal(await chat.editQueuedInput(r, queued), false);
+  assert.equal(r.draft, 'keep me', 'the claimed message does not land in the draft');
+  assert.equal(r.files.length, 0);
+  assert.equal(state.toasts.at(-1)?.message, 'That message already started.');
+});
+
+test('draft edits made while the fresh read is in flight survive the restore', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const queued = item({ inputId: 'in_1', text: 'queued words', input: { attachments: [{ id: 'u_1', name: 'a.txt' }] } });
+  mockApi({
+    'POST /api/conversations/c_late/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_late/inputs': async () => { await gate; return { data: [queued] }; },
+  });
+  const r = chat.room('c_late');
+  r.id = 'c_late';
+  r.queueState = { waiting: 1, held: null };
+  r.inputItems = [queued];
+  const pending = chat.editQueuedInput(r, queued);
+  await sleep(10);
+  r.draft = 'typed meanwhile';
+  r.files.push({ key: 'late', status: 'ready', id: 'u_late', name: 'late.txt', mediaType: 'text/plain', size: 1 });
+  release();
+  assert.equal(await pending, true);
+  await sleep(20);
+  assert.equal(r.draft, 'queued words\ntyped meanwhile', 'the restored text lands ahead of what was typed');
+  assert.deepEqual(r.files.map((f) => f.id), ['u_1', 'u_late'], 'the restored chip keeps the late one');
+});
+
+// Restored chips preview through the upload endpoint — by id, so two
+// same-name uploads keep distinct thumbnails, a non-image and a
+// screenshot are previewable too, and a remote room's chips use the same
+// host address (uploads are owner-scoped, not room-scoped).
+test('restored chips preview through the upload endpoint in the composer', async () => {
+  const queued = item({
+    inputId: 'in_1', text: 'pics',
+    input: {
+      attachments: [
+        { id: 'u_a', name: 'same.png', mediaType: 'image/png', size: 1 },
+        { id: 'u_b', name: 'same.png', mediaType: 'image/png', size: 2 },
+        { id: 'u_c', name: 'notes.txt', mediaType: 'text/plain', size: 3 },
+      ],
+      notes: [{ text: '[1] mark', screenshot: { id: 'u_d', name: 'shot.png', mediaType: 'image/png', size: 4 } }],
+    },
+  });
+  mockApi({
+    'POST /api/conversations/c_prev/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_prev/inputs': { data: [queued] },
+    'GET /api/commands': { data: [] },
+    'GET /api/references': { items: [] },
+  });
+  const r = chat.room('c_prev');
+  r.id = 'c_prev';
+  r.sel = { runtime: 'harness', providerId: 'p', modelId: 'm' };
+  r.info = { runtime: 'harness', providerId: 'p', modelId: 'm', environment: 'ssh', environmentTargetId: 't_1' };
+  r.catalog = { status: 'ready', items: [] };
+  r.queueState = { waiting: 1, held: null };
+  r.inputItems = [queued];
+  assert.equal(await chat.editQueuedInput(r, queued), true);
+  await sleep(20);
+  assert.deepEqual(r.files.map((f) => f.preview),
+    ['/api/uploads/u_a', '/api/uploads/u_b', '/api/uploads/u_c', '/api/uploads/u_d'],
+    'every restored chip previews by upload id on this host');
+
+  const host = mount(html`<${Composer} room=${r} />`);
+  try {
+    await sleep(60);
+    const thumbs = [...host.querySelectorAll('img')]
+      .map((i) => i.getAttribute('src'))
+      .filter((s) => s?.startsWith('/api/uploads/'));
+    assert.deepEqual(new Set(thumbs), new Set(['/api/uploads/u_a', '/api/uploads/u_b', '/api/uploads/u_d']),
+      'the image chips and the screenshot thumbnail each have their own url');
+    const previews = [...host.querySelectorAll('button')]
+      .filter((b) => (b.getAttribute('title') || '').startsWith('Preview '));
+    assert.equal(previews.length, 4, 'attachment, screenshot, and non-image chips are all previewable');
+    const open = async (title, nth = 0) => {
+      const btn = previews.filter((b) => b.getAttribute('title') === title)[nth];
+      assert.ok(btn, `no Preview button titled ${title}`);
+      btn.click();
+      await sleep(10);
+      return state.preview?.url;
+    };
+    assert.equal(await open('Preview same.png'), '/api/uploads/u_a');
+    assert.equal(await open('Preview same.png', 1), '/api/uploads/u_b', 'the second same-name chip opens its own upload');
+    assert.equal(await open('Preview notes.txt'), '/api/uploads/u_c', 'the non-image attachment previews too');
+    assert.equal(await open('Preview shot.png'), '/api/uploads/u_d', 'the annotation screenshot previews too');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('removing one restored chip keeps the others, and the send carries their ids', async () => {
+  const queued = item({
+    inputId: 'in_1', text: 'two files',
+    input: { attachments: [
+      { id: 'u_1', name: 'a.txt', mediaType: 'text/plain', size: 1 },
+      { id: 'u_2', name: 'b.txt', mediaType: 'text/plain', size: 2 },
+    ] },
+  });
+  mockApi({
+    'POST /api/conversations/c_rm/inputs/in_1/recall': 204,
+    'GET /api/conversations/c_rm/inputs': { data: [queued] },
+    'POST /api/conversations/c_rm/inputs': [201, { data: { inputId: 'in_new', position: 1 } }],
+  });
+  const r = chat.room('c_rm');
+  r.id = 'c_rm';
+  r.sel = { runtime: 'harness', providerId: 'p', modelId: 'm' };
+  r.queueState = { waiting: 1, held: null };
+  r.inputItems = [queued];
+  assert.equal(await chat.editQueuedInput(r, queued), true);
+  await sleep(20);
+  assert.equal(r.files.length, 2);
+  chat.removeFile(r, r.files[0].key);
+  assert.deepEqual(r.files.map((f) => f.id), ['u_2'], 'the removed chip is gone, the other stays');
+  calls.length = 0;
+  assert.equal(chat.submit(r, 'send them', [], r.files, '', true), true);
+  await sleep(30);
+  const post = inputCalls().find((c) => c.url === '/api/conversations/c_rm/inputs');
+  assert.ok(post, 'the queued send went out');
+  assert.deepEqual(post.body.uploads, ['u_2'], 'only the kept upload id rides the send');
 });
 
 // ---------- the held banner ----------

@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 	repoprovider "github.com/jahrulnr/nusashell/infrastructure/repository/provider"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // testCredentials resolves bearer material the way the production seam
@@ -381,6 +384,11 @@ func TestReplyNilResultIsNoop(t *testing.T) {
 }
 
 func TestFinishPanicBecomes500(t *testing.T) {
+	panicDir := t.TempDir()
+	t.Cleanup(func() { _ = serverlog.ClosePanicFile() })
+	if err := serverlog.OpenPanicFile(panicDir); err != nil {
+		t.Fatalf("OpenPanicFile: %v", err)
+	}
 	var logBuf bytes.Buffer
 	previousLog := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
@@ -413,6 +421,14 @@ func TestFinishPanicBecomes500(t *testing.T) {
 		if !strings.Contains(logged, want) {
 			t.Fatalf("panic log lacks %q: %s", want, logged)
 		}
+	}
+	// The same panic also lands in panic.log under its recovery site.
+	record, err := os.ReadFile(filepath.Join(panicDir, "panic.log"))
+	if err != nil {
+		t.Fatalf("read panic.log: %v", err)
+	}
+	if got := string(record); !strings.Contains(got, "job.Base.finish") || !strings.Contains(got, "boom") {
+		t.Fatalf("panic.log lacks the site record:\n%s", got)
 	}
 }
 

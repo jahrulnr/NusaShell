@@ -2,6 +2,7 @@ package repoupload
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
@@ -100,4 +101,80 @@ func TestDeleteTakesBackOnlyItsOwnID(t *testing.T) {
 	if err := store.Delete(t.Context(), unknown); err != nil {
 		t.Fatalf("a repeated cleanup of its own id must answer nil: %v", err)
 	}
+}
+
+// StoredRef resolves a live upload's URI to its client-facing ref — and
+// reports the upload gone when the payload it names is missing, linked,
+// or not a regular file, so queue restore lists it in missing.
+func TestStoredRefChecksThePayload(t *testing.T) {
+	root := t.TempDir() + "/uploads"
+	store, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(t *testing.T) (string, string) {
+		t.Helper()
+		id, a, err := store.Save(t.Context(), "A B.txt", "text/plain", []byte("data"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, a.URI()
+	}
+
+	id, uri := save(t)
+	ref, ok, err := store.StoredRef(t.Context(), uri)
+	if err != nil || !ok {
+		t.Fatalf("StoredRef of a live upload = %v, %v, %v", ref, ok, err)
+	}
+	if ref.ID != id || ref.Name != "A B.txt" || ref.MediaType != "text/plain" || ref.Size != 4 {
+		t.Fatalf("StoredRef = %+v", ref)
+	}
+
+	payload := func(id string) string { return filepath.Join(root, id, "A B.txt") }
+
+	t.Run("missing payload", func(t *testing.T) {
+		id, uri := save(t)
+		if err := os.Remove(payload(id)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := store.StoredRef(t.Context(), uri); err != nil || ok {
+			t.Fatalf("StoredRef with missing payload = ok %v, err %v; want gone", ok, err)
+		}
+	})
+
+	t.Run("symlink payload", func(t *testing.T) {
+		id, uri := save(t)
+		if err := os.Remove(payload(id)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere.txt"), payload(id)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if _, ok, err := store.StoredRef(t.Context(), uri); err != nil || ok {
+			t.Fatalf("StoredRef with symlink payload = ok %v, err %v; want gone", ok, err)
+		}
+	})
+
+	t.Run("directory payload", func(t *testing.T) {
+		id, uri := save(t)
+		if err := os.Remove(payload(id)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(payload(id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := store.StoredRef(t.Context(), uri); err != nil || ok {
+			t.Fatalf("StoredRef with directory payload = ok %v, err %v; want gone", ok, err)
+		}
+	})
+
+	t.Run("tampered payload", func(t *testing.T) {
+		id, uri := save(t)
+		if err := os.WriteFile(payload(id), []byte("tampered!"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := store.StoredRef(t.Context(), uri); err != nil || ok {
+			t.Fatalf("StoredRef with tampered payload = ok %v, err %v; want gone", ok, err)
+		}
+	})
 }
