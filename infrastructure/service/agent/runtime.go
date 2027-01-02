@@ -46,6 +46,14 @@ import (
 // session/cancel before the runtime stops waiting for the agent's reply.
 const cancelGrace = 15 * time.Second
 
+// replayQuiet is how long an agent restored by session/load must send no
+// history before its replay counts as over, and replayMax how long a prompt
+// waits for that at most.
+const (
+	replayQuiet = 200 * time.Millisecond
+	replayMax   = 30 * time.Second
+)
+
 // Options configure the runtime.
 type Options struct {
 	// ClientName and ClientVersion identify this harness to agents.
@@ -225,6 +233,9 @@ type session struct {
 	// replay from work the old attachment still had in flight, so the
 	// boundary conservatively drops both rather than inventing a held run.
 	replaySeq uint64
+	// replayLimit is when a session/load session stops waiting for a replay
+	// that goes on after the response; zero for every other session.
+	replayLimit time.Time
 	// folders is the working directory followed by extra directories the
 	// session was opened with; a change reopens the session.
 	folders []string
@@ -250,11 +261,15 @@ type session struct {
 	// take in; "" = none.
 	sidesSeen string
 
-	mu       sync.Mutex
-	turn     *turnSink             // the running prompt, nil while idle
-	configs  json.RawMessage       // the session's config options as last reported
-	modes    *acp.SessionModeState // legacy modes, when the agent reports them
-	commands []dservice.AgentCommand
+	mu   sync.Mutex
+	turn *turnSink // the running prompt, nil while idle
+	// replayUntil ends the replay of a session/load: history arriving before
+	// it is dropped and moves it on by replayQuiet, up to replayLimit. Zero
+	// once a prompt claimed the session.
+	replayUntil time.Time
+	configs     json.RawMessage       // the session's config options as last reported
+	modes       *acp.SessionModeState // legacy modes, when the agent reports them
+	commands    []dservice.AgentCommand
 	// commandsKnown distinguishes "no command update yet" from an update that
 	// reported an empty list; only the first may fall back to the stored report.
 	commandsKnown bool
@@ -937,15 +952,18 @@ func (r *Runtime) ensureSession(ctx context.Context, p *proc, a *aggregate.Agent
 		modesSeq = state.WireSeq
 	}
 	replaySeq := uint64(0)
+	var replayUntil, replayLimit time.Time
 	if restored && loadRestore {
 		replaySeq = state.WireSeq
+		now := time.Now()
+		replayUntil, replayLimit = now.Add(replayQuiet), now.Add(replayMax)
 	}
 	catalogModels, catalogCurrent, catalogModelsKnown := sessionCatalogModels(&state)
 	catalogCurrentRaw := ""
 	if state.Models != nil {
 		catalogCurrentRaw = state.Models.CurrentModelID
 	}
-	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, folders: folders, tools: tools, alwaysAsk: alwaysAsk, scoped: isolated, configs: state.ConfigOptions, modes: state.Modes,
+	s = &session{convID: conv.ID(), acpID: state.SessionID, proc: p, replaySeq: replaySeq, replayUntil: replayUntil, replayLimit: replayLimit, folders: folders, tools: tools, alwaysAsk: alwaysAsk, scoped: isolated, configs: state.ConfigOptions, modes: state.Modes,
 		configSeq: configSeq, modesSeq: modesSeq, catalogModels: catalogModels, catalogModelsKnown: catalogModelsKnown, catalogCurrent: catalogCurrent, catalogCurrentRaw: catalogCurrentRaw,
 		cost:         agentCost{baseline: !restored},
 		instructions: instructions, instructionsByPreamble: !takesSystemPrompt, warned: map[string]bool{}, preamble: preamble{recap: !restored, instructions: !takesSystemPrompt && (!restored || replaced || len(roomFolders) > 0 || learned.Dir != "")},
@@ -1283,10 +1301,26 @@ func (r *Runtime) Prompt(ctx context.Context, in dservice.AgentPrompt, onEvent e
 	}
 	sink.cost = &s.cost
 	s.mu.Lock()
+	for wait := time.Until(s.replayUntil); wait > 0; wait = time.Until(s.replayUntil) {
+		// A replay still running would end up in this prompt's answer. A
+		// prompt cancelled here leaves the wait to the next one.
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return apperror.New(408, "turn canceled", ctx.Err())
+		case <-time.After(wait):
+		}
+		s.mu.Lock()
+	}
 	if s.turn != nil {
 		s.mu.Unlock()
 		return apperror.New(409, "agent session is already running a turn", nil)
 	}
+	if !s.replayUntil.IsZero() && s.replayUntil.Equal(s.replayLimit) {
+		r.log.Warn("the agent kept replaying after it restored the session; the rest may show in the answer",
+			"conversation", s.convID, "agent", p.agentID, "waited", replayMax)
+	}
+	s.replayUntil = time.Time{}
 	s.turn = sink
 	for _, held := range s.held {
 		// Runs the agent started on its own merge into this prompt's
@@ -2867,6 +2901,25 @@ func (h *handler) OnNotification(method, sessionID string, raw json.RawMessage, 
 	var u acp.SessionUpdate
 	if err := json.Unmarshal(raw, &u); err != nil {
 		return
+	}
+	if agentUpdateKind(u.SessionUpdate) || u.SessionUpdate == "user_message_chunk" {
+		// Some agents answer session/load first and replay after it, or go on
+		// replaying. Nothing on the wire marks the end, so the replay lasts
+		// until the agent falls quiet. Updates from before the answer count
+		// too: handling them can lag behind it.
+		now := time.Now()
+		s.mu.Lock()
+		replaying := now.Before(s.replayUntil)
+		if replaying {
+			s.replayUntil = now.Add(replayQuiet)
+			if s.replayUntil.After(s.replayLimit) {
+				s.replayUntil = s.replayLimit
+			}
+		}
+		s.mu.Unlock()
+		if replaying {
+			return
+		}
 	}
 	if seq < s.replaySeq && agentUpdateKind(u.SessionUpdate) {
 		// session/load replays the retained conversation before answering.

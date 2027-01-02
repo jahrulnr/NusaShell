@@ -516,7 +516,11 @@ frames are synchronization noise, not new work: the room's own transcript
 is authoritative. The runtime therefore drops agent activity whose wire
 position predates the session-open response, while control updates that
 describe the live session surface (commands, config, modes) still apply
-in wire order. Only agent activity after that boundary may open a held
+in wire order. Some agents answer first and replay after that, or go on
+replaying, and nothing on the wire marks the end. So history that keeps
+arriving after the response is dropped too, until the agent has sent none
+for 200 ms, and the prompt that opened the session waits for that, 30
+seconds at most. Only agent activity after that boundary may open a held
 run. A v1 `session/resume` is different: it reattaches without history
 replay, so activity it synchronizes before answering remains live session
 state and is not dropped.

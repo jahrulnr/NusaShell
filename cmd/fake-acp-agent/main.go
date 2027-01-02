@@ -473,7 +473,8 @@ func (s *server) handle(msg message) {
 			// for load replay.
 			s.update(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "resume-sync", "content": map[string]any{"type": "text", "text": "live resume sync must survive"}})
 		}
-		if msg.Method == "session/load" && os.Getenv("FAKE_ACP_LOAD_REPLAY") == "1" {
+		replay := os.Getenv("FAKE_ACP_LOAD_REPLAY")
+		if msg.Method == "session/load" && replay == "1" {
 			// ACP v1 replays the retained conversation before answering load.
 			// The runtime must treat these frames as restoration noise, not as
 			// agent-started work.
@@ -485,6 +486,22 @@ func (s *server) handle(msg message) {
 			}})
 		}
 		s.respond(msg.ID, s.sessionResult(id))
+		if msg.Method == "session/load" && replay == "late" {
+			// Agents that do not wait for their replay answer load first and
+			// stream the retained conversation after it, for a while.
+			go func() {
+				s.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": "replayed-user", "content": map[string]any{"type": "text", "text": "an old question"}})
+				for range 10 {
+					time.Sleep(50 * time.Millisecond)
+					s.update(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": "replayed-message", "content": map[string]any{"type": "text", "text": "replayed history must not come back"}})
+				}
+				s.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "replayed-tool", "title": "Replayed tool", "name": "read", "kind": "read", "status": "in_progress"})
+				s.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "replayed-tool", "status": "completed"})
+				s.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{
+					map[string]any{"name": "replay-control", "description": "Proves replay reached the client"},
+				}})
+			}()
+		}
 	case "session/set_config_option":
 		var req struct {
 			ConfigID string `json:"configId"`
