@@ -64,7 +64,7 @@ export function Header({ room: r, pane, setPane }) {
   const machine = sel.environment === 'ssh'
     ? (state.sshTargets?.items || []).find((t) => t.id === sel.environmentTargetId) : null;
   const container = sel.environment === 'docker' ? containerOf(sel.environmentTargetId) : null;
-  const machinePlace = sel.environment === 'docker' ? `${container?.name || 'Container'} · ${container?.settings.folder || ''}`
+  const machinePlace = sel.environment === 'docker' ? `${container?.name || 'Container'}${container?.host ? ` on ${container.host}` : ''} · ${container?.settings.folder || ''}`
     : sel.environment === 'ssh' ? `${machine?.name || 'SSH machine'} · ${ws || machine?.workspace || '~'}` : '';
   // Compact in this menu is the native action. An agent-reported compact is
   // a turn the composer sends; this button does not run it.

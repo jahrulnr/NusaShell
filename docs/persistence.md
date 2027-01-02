@@ -929,13 +929,15 @@ The `ssh_targets` row holds only which way the machine signs in (`auth`,
 migration `0078`); the entries it no longer uses are deleted with the edit
 that stops using them, or with the machine.
 
-Model combos are rows of `combos` (migration `0094`): the name, the mode, and
+Model combos are rows of `combos` (migration `0095`): the name, the mode, and
 `members`, a JSON array in order. Which member a round-robin combo starts
 with next is counted in memory and starts over with the process.
 
 A Docker template's secrets are entries named `docker/<template id>/env/<name>`
 (`docker_templates`, `docker_containers`, and `docker_state`, migration
-`0093`). The rows hold the names only. What is in a container is not in
+`0093`). The rows hold the names only. `docker_hosts` (migration `0094`) keeps
+how other Dockers are reached: an SSH machine's id, or an address and the path
+of the folder with its certificates, never the certificates. What is in a container is not in
 NusaShell's storage and not in its backup: it lives in Docker, as a container
 and a volume that carry NusaShell's label.
 

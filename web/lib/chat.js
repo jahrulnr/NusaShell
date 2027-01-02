@@ -24,7 +24,7 @@ import { recordRecentBinding } from './model-prefs.js';
 import { offlineInstallFrame } from './offline.js';
 import { computerInstallFrame } from './computer.js';
 import { llamaFrame } from './llama.js';
-import { dockerFrame, loadDockerContainers, loadDockerTemplates, offComputer } from './docker.js';
+import { dockerFrame, loadDockerContainers, loadDockerHosts, loadDockerTemplates, offComputer } from './docker.js';
 import { rememberOptionCatalog, fusionHasAgent, SIDES, sideRole, parentField, parentOf, sidePicked } from './fusions.js';
 import { boundTo, comboGone, comboName, comboOf, COMBO_PROVIDER } from './combos.js';
 import { modelRowId } from './models.js';
@@ -779,6 +779,7 @@ export function start() {
   loadCombos();
   loadSSHTargets();
   void loadDockerTemplates({ quiet: true });
+  void loadDockerHosts({ quiet: true });
   void loadDockerContainers({ quiet: true });
   loadProjects();
   loadChannelRooms();

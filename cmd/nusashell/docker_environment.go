@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -14,6 +16,7 @@ import (
 	appdocker "github.com/jahrulnr/nusashell/application/docker"
 	appfilemanager "github.com/jahrulnr/nusashell/application/filemanager"
 	appjob "github.com/jahrulnr/nusashell/application/job"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
@@ -40,8 +43,9 @@ type dockerEnvironments struct {
 	skillCatalogs *sync.Map
 }
 
-func newDockerEnvironments(rooms remoteRooms, db *sql.DB, secrets drepo.SecretStore, convs drepo.Conversation, auth *appauth.AuthApp) dockerEnvironments {
+func newDockerEnvironments(rooms remoteRooms, db *sql.DB, secrets drepo.SecretStore, convs drepo.Conversation, auth *appauth.AuthApp, machines sshEnvironments) dockerEnvironments {
 	e := dockerEnvironments{remoteRooms: rooms, store: repodocker.New(db), engine: servicedocker.New(), skillCatalogs: &sync.Map{}}
+	e.engine.UseHosts(dockerHosts{e.store, machines})
 	e.app = appdocker.New(appdocker.Deps{
 		Store: e.store, Engine: e.engine, Setup: dockersetup.Setup{}, Secrets: secrets, LoginRequired: auth.Required,
 		Threads: func(ctx context.Context) (map[string][]appdocker.Thread, error) {
@@ -59,6 +63,40 @@ func newDockerEnvironments(rooms remoteRooms, db *sql.DB, secrets drepo.SecretSt
 		},
 	})
 	return e
+}
+
+// dockerHosts finds the saved Docker hosts for the engine, and goes through
+// the SSH machines for those that are on one.
+type dockerHosts struct {
+	store    *repodocker.Repository
+	machines sshEnvironments
+}
+
+func (h dockerHosts) Endpoint(ctx context.Context, id string) (dservice.DockerEndpoint, error) {
+	host, err := h.store.Host(ctx, strings.TrimPrefix(id, aggregate.DockerHostPrefix))
+	if err != nil {
+		return dservice.DockerEndpoint{}, err
+	}
+	s := host.Spec()
+	out := dservice.DockerEndpoint{ID: id, Name: s.Name, Host: s.Address, Certs: s.Certs}
+	if s.MachineID != "" {
+		target, err := h.machines.targets.Get(ctx, s.MachineID)
+		if err != nil {
+			return out, fmt.Errorf("the SSH machine of the Docker host %s was removed; edit the host and pick another: %w", s.Name, err)
+		}
+		t := target.Spec()
+		out.MachineID, out.Socket = s.MachineID, s.Address
+		out.Host = "ssh://" + net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
+	}
+	return out, nil
+}
+
+func (h dockerHosts) Dial(ctx context.Context, machineID, socket string) (net.Conn, error) {
+	target, err := h.machines.targets.Get(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return h.machines.pool.DialDocker(ctx, target, socket)
 }
 
 // dockerTools is what a thread in a container is offered and may run: the

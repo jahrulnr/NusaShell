@@ -31,9 +31,11 @@ export const state = {
   // sshTargets are the machines a thread can run on over SSH; the settings
   // page and the composer's Runs-on picker read the same list.
   sshTargets: { items: [], status: 'loading', error: null },
-  // docker is the Docker on this computer, dockerTemplates and
+  // docker is the Docker on this computer, dockerHosts those elsewhere,
+  // dockerTemplates and
   // dockerContainers what threads can work in there (lib/docker.js).
   docker: { data: null, status: 'loading', error: null },
+  dockerHosts: { items: [], status: 'loading', error: null },
   dockerTemplates: { items: [], starters: [], status: 'loading', error: null },
   dockerContainers: { items: [], status: 'loading', error: null },
   projects: { items: [], status: 'loading', error: null },

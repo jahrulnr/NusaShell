@@ -80,8 +80,8 @@ func (e *Engine) Status(ctx context.Context, id string) dservice.DockerStatus {
 		return out
 	}
 	out.Endpoint = c.endpoint
-	local := strings.HasPrefix(c.endpoint.Host, "unix://") || strings.HasPrefix(c.endpoint.Host, "npipe://") || c.endpoint.Host == ""
-	out.Remote = !local && !strings.Contains(c.endpoint.Host, "://127.0.0.1") && !strings.Contains(c.endpoint.Host, "://localhost")
+	c.again()
+	out.Remote = !onThisComputer(c.endpoint.Host)
 	var v struct {
 		Version  string
 		Os       string
@@ -93,10 +93,15 @@ func (e *Engine) Status(ctx context.Context, id string) dservice.DockerStatus {
 	if err := c.call(ctx, http.MethodGet, "/version", nil, nil, &v); err != nil {
 		out.State, out.Message = dservice.DockerStopped, err.Error()
 		if errors.Is(err, os.ErrPermission) {
-			out.State = access()
+			if out.State = dservice.DockerNoAccess; c.endpoint.MachineID == "" {
+				out.State = access()
+			}
 		}
 		if statusOf(err) != 0 {
 			out.State = dservice.DockerError
+			if strings.Contains(err.Error(), "HTTPS server") {
+				out.Message = "this address wants an encrypted connection: name the folder with its certificates"
+			}
 		}
 		return out
 	}

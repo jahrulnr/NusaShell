@@ -26,6 +26,7 @@ type Repository struct {
 const (
 	KindTemplate  = "docker-template"
 	KindContainer = "docker-container"
+	KindHost      = "docker-host"
 )
 
 // New wraps an opened application database.
@@ -63,7 +64,7 @@ func text(v any) string {
 
 type row interface{ Scan(...any) error }
 
-const templateColumns = `id, name, dockerfile, image, settings, build, created_at, updated_at`
+const templateColumns = `id, name, dockerfile, image, host_id, settings, build, created_at, updated_at`
 
 func scanTemplate(row row) (aggregate.DockerTemplate, error) {
 	var (
@@ -72,7 +73,7 @@ func scanTemplate(row row) (aggregate.DockerTemplate, error) {
 		built               aggregate.DockerBuild
 		created, updated    int64
 	)
-	if err := row.Scan(&id, &spec.Name, &spec.Dockerfile, &spec.Image, &settings, &build, &created, &updated); err != nil {
+	if err := row.Scan(&id, &spec.Name, &spec.Dockerfile, &spec.Image, &spec.HostID, &settings, &build, &created, &updated); err != nil {
 		return aggregate.DockerTemplate{}, err
 	}
 	if err := errors.Join(json.Unmarshal([]byte(settings), &spec.Settings), json.Unmarshal([]byte(build), &built)); err != nil {
@@ -116,8 +117,8 @@ func missing(what, id string) error {
 
 func (r *Repository) PutTemplate(ctx context.Context, t aggregate.DockerTemplate) error {
 	s := t.Spec()
-	_, err := r.db.ExecContext(ctx, `INSERT OR REPLACE INTO docker_templates (`+templateColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID(), s.Name, s.Dockerfile, s.Image, text(s.Settings), text(t.Build()), unix(t.CreatedAt()), unix(t.UpdatedAt()))
+	_, err := r.db.ExecContext(ctx, `INSERT OR REPLACE INTO docker_templates (`+templateColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID(), s.Name, s.Dockerfile, s.Image, s.HostID, text(s.Settings), text(t.Build()), unix(t.CreatedAt()), unix(t.UpdatedAt()))
 	if err == nil {
 		r.changed(KindTemplate, t.ID(), false)
 	}
@@ -190,6 +191,72 @@ func (r *Repository) PutContainer(ctx context.Context, c aggregate.DockerContain
 
 func (r *Repository) DeleteContainer(ctx context.Context, id string) error {
 	return r.touch(ctx, KindContainer, "container", id, true, `DELETE FROM docker_containers WHERE id = ?`, id)
+}
+
+const hostColumns = `id, name, machine_id, address, certs, created_at, updated_at`
+
+func scanHost(row row) (aggregate.DockerHost, error) {
+	var (
+		id               string
+		spec             aggregate.DockerHostSpec
+		created, updated int64
+	)
+	if err := row.Scan(&id, &spec.Name, &spec.MachineID, &spec.Address, &spec.Certs, &created, &updated); err != nil {
+		return aggregate.DockerHost{}, err
+	}
+	return aggregate.NewDockerHost(id, spec, at(created), at(updated))
+}
+
+func (r *Repository) Hosts(ctx context.Context) ([]aggregate.DockerHost, error) {
+	return list(ctx, r.db, `SELECT `+hostColumns+` FROM docker_hosts ORDER BY name COLLATE NOCASE, id`, scanHost)
+}
+
+func (r *Repository) Host(ctx context.Context, id string) (aggregate.DockerHost, error) {
+	h, err := scanHost(r.db.QueryRowContext(ctx, `SELECT `+hostColumns+` FROM docker_hosts WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = missing("host", id)
+	}
+	return h, err
+}
+
+func (r *Repository) PutHost(ctx context.Context, h aggregate.DockerHost) error {
+	s := h.Spec()
+	_, err := r.db.ExecContext(ctx, `INSERT OR REPLACE INTO docker_hosts (`+hostColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		h.ID(), s.Name, s.MachineID, s.Address, s.Certs, unix(h.CreatedAt()), unix(h.UpdatedAt()))
+	if err == nil {
+		r.changed(KindHost, h.ID(), false)
+	}
+	return err
+}
+
+func (r *Repository) DeleteHost(ctx context.Context, id string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `DELETE FROM docker_hosts WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return missing("host", id)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM docker_containers WHERE endpoint = ?`, aggregate.DockerHostPrefix+id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE docker_templates SET host_id = '' WHERE host_id = ?`, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.changed(KindHost, id, true)
+	r.changed(KindTemplate, "", false)
+	r.changed(KindContainer, "", false)
+	return nil
 }
 
 func (r *Repository) State(ctx context.Context, name string) (string, error) {

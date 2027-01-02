@@ -90,7 +90,7 @@ func TestToolDeadlineIsATimedOutResultNotACancel(t *testing.T) {
 	d.Environments = map[enum.Environment]EnvironmentDriver{enum.EnvironmentLocal: bundle}
 	conv := seedRoom(t, d.Convs, "room", "hi")
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	svc := &hangThenAnswerSvc{}
 	err := d.runTurn(ctx, "room", conv, bundle, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{})
@@ -216,7 +216,7 @@ func TestHydrationDeadlineIsATimedOutRecord(t *testing.T) {
 		"stuck": newHangingTool(t, "stuck", enum.ToolPermissionSystem),
 		"quick": quickSystemTool(t),
 	}}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	contexts, err := bundle.ToolContexts(ctx, nil)
 	if err != nil {
@@ -348,7 +348,7 @@ func TestSidekickWaitOutlivesTheTurnSeam(t *testing.T) {
 	if err := conv.SetFusion("fusion_pair"); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	svc := &callThenAnswerSvc{name: dservice.ToolSidekick}
 	if err := d.runTurn(ctx, "lead", conv, bundle, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {

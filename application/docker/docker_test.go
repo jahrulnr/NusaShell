@@ -38,6 +38,7 @@ type fakeEngine struct {
 	runs     []string
 	exit     int
 	env      map[string]string
+	far      chan struct{} // what is on a saved host answers once it closes
 }
 
 func newEngine() *fakeEngine {
@@ -91,6 +92,9 @@ func (e *fakeEngine) RemoveImage(_ context.Context, _, image string) error {
 func (e *fakeEngine) RemoveTemplateImage(context.Context, string, string) error { return nil }
 
 func (e *fakeEngine) Presence(_ context.Context, c aggregate.DockerContainer) (dservice.DockerPresence, error) {
+	if onHost(c.Endpoint()) && e.far != nil {
+		<-e.far
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.status.State != dservice.DockerReady {
@@ -560,4 +564,73 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+// A template on another host is built there and its containers stay there. A
+// host that takes its time holds up no list, and is announced when it answers.
+func TestHosts(t *testing.T) {
+	r := newRig(t)
+	ctx := t.Context()
+	changed := make(chan string, 8)
+	r.UseEvents(func(id string) { changed <- id }, func(j Job) { r.jobs <- j })
+	host, err := r.CreateHost(ctx, HostInput{Name: "Server", Address: "10.0.0.4:2375"})
+	if err != nil || host.Address != "tcp://10.0.0.4:2375" || !host.Open {
+		t.Fatalf("host = %+v, %v", host, err)
+	}
+	if _, err := r.CreateHost(ctx, HostInput{Name: "Web", Address: "https://server"}); apperror.As(err).StatusCode() != 400 {
+		t.Fatalf("an address Docker has no use for = %v", err)
+	}
+	in := input("Far", nil)
+	in.HostID = "dhost_gone"
+	if _, err := r.CreateTemplate(ctx, in); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("a template on a host that is not there = %v", err)
+	}
+	in.HostID = host.ID
+	tpl := r.built(t, in)
+	near := r.container(t, r.built(t, input("Near", nil)).ID)
+	far := r.container(t, tpl.ID)
+	if far.Host != "Server" || far.HostID != host.ID || near.Host != "" {
+		t.Fatalf("far = %+v, near = %+v", far, near)
+	}
+	for _, c := range []string{near.ID, far.ID} {
+		if _, err := r.Open(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.engine.far = make(chan struct{})
+	began := time.Now()
+	list, err := r.Containers(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("containers = %+v, %v", list, err)
+	}
+	for _, c := range list {
+		if want := map[string]string{near.ID: ContainerRunning, far.ID: ContainerUnknown}[c.ID]; c.State != want {
+			t.Errorf("%s is %s, want %s", c.Name, c.State, want)
+		}
+	}
+	if took := time.Since(began); took > stateWait+time.Second {
+		t.Fatalf("the list took %s", took)
+	}
+	close(r.engine.far)
+	for id := ""; id != far.ID; {
+		select {
+		case id = <-changed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the late answer was not announced")
+		}
+	}
+
+	if err := r.DeleteHost(ctx, host.ID, false); apperror.As(err).Code() != "docker_host_in_use" {
+		t.Fatalf("removing a host with a container on it = %v", err)
+	}
+	if err := r.DeleteHost(ctx, host.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Container(ctx, far.ID); apperror.As(err).StatusCode() != 404 {
+		t.Fatalf("its container = %v", err)
+	}
+	templates, err := r.Templates(ctx)
+	if err != nil || templates[0].HostID != "" || templates[0].State != TemplateUnbuilt {
+		t.Fatalf("its template = %+v, %v", templates, err)
+	}
 }

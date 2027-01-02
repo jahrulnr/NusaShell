@@ -138,7 +138,7 @@ func TestPublicProxyPlainAndTunnel(t *testing.T) {
 		_, _ = io.WriteString(w, "plain-ok")
 	}))
 	defer srv.Close()
-	// Runs before srv.Close, which waits for the handler.
+	// Before Close, which waits for the handler.
 	defer free()
 
 	p, err := startPublicProxy(directDial)
@@ -161,8 +161,7 @@ func TestPublicProxyPlainAndTunnel(t *testing.T) {
 		t.Fatal("the proxy added X-Forwarded-For")
 	}
 
-	// The stream's first part must arrive while the handler still runs: it
-	// waits for free, which comes after the read.
+	// The stream's first part must arrive while the handler still runs.
 	streamCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, srv.URL+"/stream", nil)

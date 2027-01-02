@@ -6145,6 +6145,90 @@ paths:
               schema: { type: object, required: [templates, containers, cache], properties: { templates: { type: object, additionalProperties: { type: integer } }, containers: { type: object, additionalProperties: { type: integer } }, cache: { type: integer, description: The build cache, shared with other builds. } } }
         "403": { $ref: "#/components/responses/ForbiddenOrigin" }
 
+  /api/docker/hosts:
+    get:
+      operationId: listDockerHosts
+      tags: [docker]
+      summary: The Dockers on other computers
+      description: 'None of them is contacted.'
+      responses:
+        "200":
+          description: The hosts.
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/DockerHost" } } } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+    post:
+      operationId: createDockerHost
+      tags: [docker]
+      summary: Add a Docker host
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DockerHostInput" }
+      responses:
+        "201":
+          description: The host.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerHost" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /api/docker/hosts/{hostId}:
+    parameters:
+      - { name: hostId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    put:
+      operationId: updateDockerHost
+      tags: [docker]
+      summary: Edit a Docker host
+      description: 'Containers made on it are looked for at the new address. A stale `updatedAt` is `409`.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DockerHostInput" }
+      responses:
+        "200":
+          description: The host.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerHost" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      operationId: deleteDockerHost
+      tags: [docker]
+      summary: Take a Docker host off the list
+      description: 'What is on the host stays there. While containers of NusaShell are on it this is `409 docker_host_in_use`, unless `forget` takes them off the list too. Its templates come back to this computer.'
+      parameters:
+        - { name: forget, in: query, schema: { type: boolean } }
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/docker/hosts/{hostId}/status:
+    parameters:
+      - { name: hostId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: getDockerHostStatus
+      tags: [docker]
+      summary: Connect to a Docker host now
+      description: 'A host that cannot be used is a `200` whose `state` and `message` say why.'
+      responses:
+        "200":
+          description: What was found.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DockerHostStatus" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/docker/registries:
     get:
       operationId: listDockerRegistries
@@ -13348,12 +13432,13 @@ components:
         idleMinutes: { type: integer, description: '0 stops an unused container after 30 minutes, -1 never.' }
     DockerTemplate:
       type: object
-      required: [id, name, dockerfile, image, settings, state, git, createdAt, updatedAt]
+      required: [id, name, dockerfile, image, hostId, settings, state, git, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
         dockerfile: { type: string, description: Empty for a template of an image. }
         image: { type: string }
+        hostId: { type: string, description: 'The Docker host it is built on and its containers run on; empty is this computer.' }
         settings: { $ref: "#/components/schemas/DockerSettings" }
         state: { type: string, enum: [ready, outdated, not_built], description: '`outdated`: an older image serves, the newest text was not built.' }
         git: { type: boolean }
@@ -13371,6 +13456,7 @@ components:
         name: { type: string }
         dockerfile: { type: string, description: 'Either this or `image`. There is no build context, so `COPY` and `ADD` find no files.' }
         image: { type: string }
+        hostId: { type: string, description: A saved Docker host; empty is this computer. }
         settings: { $ref: "#/components/schemas/DockerSettings" }
         secretValues: { type: [object, "null"], writeOnly: true, additionalProperties: { type: string }, description: A secret left out keeps its value. }
         updatedAt: { type: string, format: date-time, description: The version the edit was based on. }
@@ -13397,7 +13483,8 @@ components:
         setupLog: { type: string }
         threads: { type: array, items: { type: object, properties: { id: { type: string }, title: { type: string } } } }
         ports: { type: array, items: { $ref: "#/components/schemas/DockerPort" } }
-        endpoint: { type: string, description: Its Docker when that is not the one in use. }
+        hostId: { type: string, description: The saved Docker host it is on; absent on this computer. }
+        host: { type: string, description: 'The name of its host, or its Docker when that is another one of this computer than the one in use.' }
         createdAt: { type: string, format: date-time }
         usedAt: { type: string, format: date-time }
     DockerPort:
@@ -13406,6 +13493,41 @@ components:
       properties:
         port: { type: integer }
         local: { type: integer, description: 'The port on `127.0.0.1` that leads to it; absent while closed.' }
+    DockerHostInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        machineId: { type: string, description: The SSH machine it is on. }
+        address: { type: string, description: 'With `machineId`, the path of the socket there, empty for the one that is found. Without, `host:port`, `ssh://user@host`, or a socket on this computer.' }
+        certs: { type: string, description: 'For `host:port`: the folder on this computer with `ca.pem`, `cert.pem`, and `key.pem`. Empty connects without protection.' }
+        updatedAt: { type: string, format: date-time, description: The version the edit was based on. }
+    DockerHost:
+      type: object
+      required: [id, name, machineId, address, certs, open, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        machineId: { type: string }
+        address: { type: string, description: 'With its scheme and port, such as `tcp://server:2376`.' }
+        certs: { type: string }
+        open: { type: boolean, description: Anyone who can reach the address is root on that computer. }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    DockerHostStatus:
+      type: object
+      required: [state, rootless, limits, needsLogin]
+      properties:
+        state: { type: string, enum: [ready, missing, stopped, no_access, relogin, windows_containers, error], description: '`missing`: this computer has no `docker` command to reach it with.' }
+        message: { type: string }
+        version: { type: string }
+        product: { type: string }
+        arch: { type: string }
+        rootless: { type: boolean }
+        limits: { type: object, properties: { memory: { type: boolean }, cpu: { type: boolean }, pids: { type: boolean } } }
+        cpus: { type: integer }
+        memory: { type: integer }
+        needsLogin: { type: boolean, description: 'It is this computer after all, and its containers could use the NusaShell API.' }
     DockerRegistry:
       type: object
       required: [host]

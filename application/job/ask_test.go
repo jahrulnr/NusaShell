@@ -460,6 +460,8 @@ func TestAskOwnerNonBlockingPending(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	// The question dies with the turn, and its card is saved a moment later.
+	waitEvent(t, events, "elicitation_resolved")
 	call := findCall(t, conv.Messages(), "call_1")
 	out := askResult(t, call)
 	if out.QuestionID != pending.ID() || out.Outcome != "pending" || out.Action != "" || out.ResolvedBy != "" || len(out.Answer) != 0 {

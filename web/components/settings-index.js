@@ -110,6 +110,7 @@ const SETTINGS = [
   { page: 'docker', href: '#/settings/docker', items: [
     { title: 'Install Docker', words: 'rootless desktop engine setup guide' },
     { title: 'Which Docker', words: 'socket endpoint context host' },
+    { title: 'Other hosts', words: 'remote server ssh tcp tls certificates address add host' },
     { title: 'Templates', words: 'dockerfile image build export import starter' },
     { title: 'Containers', words: 'stop delete ports download files' },
     { title: 'Registries', words: 'private image sign in token hub' },

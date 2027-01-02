@@ -141,3 +141,4 @@ boot();
 const root = document.getElementById('app');
 root.textContent = '';
 render(html`<${App} />`, root);
+sessionStorage.removeItem('bootTries'); // index.html counts the loads that failed

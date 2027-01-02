@@ -1353,6 +1353,7 @@ function sshMachineOptions(s, awayReason, boundId) {
 // containerOptions offers the containers that exist and, after them, a new
 // one from each template. They carry a prefix, so a value names its kind.
 const IN = 'docker:', NEW = 'new:';
+const hostName = (s, id) => { const h = id && s.dockerHosts?.items.find((x) => x.id === id); return h ? ` on ${h.name}` : ''; };
 function containerOptions(s, awayReason, boundId) {
   const items = s.dockerContainers?.items || [];
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1360,9 +1361,9 @@ function containerOptions(s, awayReason, boundId) {
     value, text, search: text, disabled: !!awayReason,
     html: `<span class="ns-machine-row"${awayReason ? ` title="${esc(awayReason)}" data-away="${esc(awayReason)}"` : ''}>${iconSVG(icon, 13)}<span class="ns-machine-name">${esc(text)}</span></span>`,
   });
-  const opts = items.map((c) => row(IN + c.id, c.name, 'box'));
+  const opts = items.map((c) => row(IN + c.id, c.host ? `${c.name} · ${c.host}` : c.name, 'box'));
   if (boundId && !items.some((c) => c.id === boundId)) opts.push({ value: IN + boundId, text: 'Deleted container', disabled: true });
-  return [...opts, ...(s.dockerTemplates?.items || []).map((t) => row(NEW + t.id, `New container from ${t.name}`, 'plus'))];
+  return [...opts, ...(s.dockerTemplates?.items || []).map((t) => row(NEW + t.id, `New container from ${t.name}${hostName(s, t.hostId)}`, 'plus'))];
 }
 
 // useNewContainer makes a container of a template and hands it over. A
@@ -1479,7 +1480,7 @@ export function ContainerPanel({ id, inProject = false }) {
   const c = (s.dockerContainers?.items || []).find((x) => x.id === id);
   if (!c) return null;
   return html`<div class="px-3 py-3 flex flex-col gap-2 text-sm">
-    <div class="flex items-center gap-2 min-w-0"><${Icon} name="folder" size=${14} class="shrink-0 text-faint" /><span class="min-w-0 flex-1 truncate font-mono text-xs">${c.settings.folder}</span></div>
+    <div class="flex items-center gap-2 min-w-0"><${Icon} name="folder" size=${14} class="shrink-0 text-faint" /><span class="min-w-0 flex-1 truncate font-mono text-xs">${c.settings.folder}</span>${c.host && html`<span class="shrink-0 max-w-32 truncate text-xs text-muted">on ${c.host}</span>`}</div>
     <p class="text-xs text-muted">${CONTAINER_NOTE}${inProject ? ' The project’s folders stay out of it; its instructions and board still apply, and its threads can message each other.' : ''}</p>
     <div><a class="text-xs text-accent hover:underline" href="#/settings/docker">Docker machines</a></div>
   </div>`;

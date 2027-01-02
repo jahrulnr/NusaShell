@@ -199,6 +199,10 @@ func (s *Server) serve(raw net.Conn, allowed ssh.PublicKey) {
 	s.Dials.Add(1)
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {
+		if nc.ChannelType() == "direct-streamlocal@openssh.com" {
+			go forwardSocket(nc)
+			continue
+		}
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "")
 			continue
@@ -210,6 +214,34 @@ func (s *Server) serve(raw net.Conn, allowed ssh.PublicKey) {
 			go s.session(ch, reqs)
 		}
 	}
+}
+
+// forwardSocket joins a channel to a socket on this computer, as OpenSSH's
+// AllowStreamLocalForwarding does.
+func forwardSocket(nc ssh.NewChannel) {
+	var m struct {
+		Path      string
+		Reserved0 string
+		Reserved1 uint32
+	}
+	_ = ssh.Unmarshal(nc.ExtraData(), &m)
+	far, err := net.Dial("unix", m.Path)
+	if err != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, "open failed")
+		return
+	}
+	defer far.Close()
+	ch, reqs, err := nc.Accept()
+	if err != nil {
+		return
+	}
+	defer ch.Close()
+	go ssh.DiscardRequests(reqs)
+	go func() {
+		_, _ = io.Copy(far, ch)
+		_ = far.(*net.UnixConn).CloseWrite()
+	}()
+	_, _ = io.Copy(ch, far)
 }
 
 func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {

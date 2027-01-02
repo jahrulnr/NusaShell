@@ -2,7 +2,7 @@
 
 A thread can work in a Docker container: a separate Linux computer inside yours. The assistant's file tools, commands, terminal, and Git happen in there, so a careless command can break the container and nothing else. The model, your memory, and the conversation stay where NusaShell runs.
 
-NusaShell uses the Docker that is on your computer. It marks what it makes with a label of its own, lists and deletes only that, and never touches your other containers, images, or volumes.
+NusaShell uses the Docker that is on your computer, or one [on another computer](#use-docker-on-another-computer). It marks what it makes with a label of its own, lists and deletes only that, and never touches your other containers, images, or volumes.
 
 ## Install Docker
 
@@ -25,6 +25,25 @@ Docker Desktop is free for personal use and small companies. Read its terms befo
 Regular Docker on Linux runs as root. To use it without `sudo`, your user has to be in the `docker` group, and that is as good as root: any program you run, also a thread outside a container, can become root through it. Rootless Docker runs as you and can do no more than you can, so NusaShell sets up that one where it can. If you already use the group, it keeps working, and the page says what it means.
 
 With more than one Docker on the computer, pick one under **Which Docker**. Containers that exist stay where they were made.
+
+## Use Docker on another computer
+
+Containers can run on a server instead. Under **Other hosts**, select **Add host** and pick how NusaShell gets there:
+
+- **An SSH machine**: one you saved under **Settings → SSH machines**, with the key or password it has there. Its account needs access to Docker on that machine: the `docker` group, or rootless Docker of its own. NusaShell finds the socket by itself. This is the one to prefer, because nothing has to be opened on the server. Docker on a Windows machine cannot be reached this way.
+- **An address**: a host and port such as `server.example.com:2376`, `ssh://user@host`, or the path of a socket on this computer. `ssh://` uses the `ssh` command with its own settings and signs in again for every command, so a saved SSH machine is faster.
+
+For a host and port, **Folder with certificates** is a folder on the computer NusaShell runs on, with the `ca.pem`, `cert.pem`, and `key.pem` that [Docker's guide](https://docs.docker.com/engine/security/protect-access/) has you make. NusaShell reads them there and keeps no copy. Without certificates nothing protects the address: anyone who can reach it is root on that computer, programs in containers there included. NusaShell says so and connects all the same.
+
+**Test** connects and shows what runs there. Then pick the host under **Runs on** in a template. The template is built on that host, for its processor, and its containers run there. To have the same one in two places, export it and import it again. Containers that exist stay where they were made.
+
+A few things to know:
+
+- The `docker` command has to be on this computer too, for building.
+- Sign-ins under **Registries** are kept here and work for every host.
+- A port you open still opens on this computer.
+- A host that is off shows **Does not answer**; everything else goes on. **Remove** takes it and its containers off the list, and leaves the containers on that computer.
+- A Swarm manager works like any host: containers run on that one machine. NusaShell does not place them in the swarm, and it does not use Kubernetes.
 
 ## Make a template
 

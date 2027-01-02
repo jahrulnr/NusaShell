@@ -59,12 +59,18 @@ func command(ctx context.Context, e dservice.DockerEndpoint, args ...string) (*e
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, bin, slices.Concat(endpointArgs(e), args)...)
+	flags, err := endpointArgs(e)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, bin, slices.Concat(flags, args)...)
 	cmd.Env = append(env, "BUILDKIT_PROGRESS=plain", "DOCKER_CLI_HINTS=false", "NO_COLOR=1")
-	// DOCKER_CONTEXT and DOCKER_HOST would compete with the endpoint asked for.
+	// The owner's DOCKER_HOST and its like would compete with the endpoint
+	// asked for.
 	if e.ID != "" {
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(v string) bool {
-			return strings.HasPrefix(v, "DOCKER_CONTEXT=") || strings.HasPrefix(v, "DOCKER_HOST=")
+			name, _, _ := strings.Cut(v, "=")
+			return slices.Contains([]string{"DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}, name)
 		})
 	}
 	cmd.WaitDelay = 3 * time.Second
@@ -96,14 +102,19 @@ func output(ctx context.Context, e dservice.DockerEndpoint, args ...string) ([]b
 const contextID = "context/"
 
 // endpointArgs names an endpoint to the docker command.
-func endpointArgs(e dservice.DockerEndpoint) []string {
+func endpointArgs(e dservice.DockerEndpoint) ([]string, error) {
 	if name, ok := strings.CutPrefix(e.ID, contextID); ok {
-		return []string{"--context", name}
+		return []string{"--context", name}, nil
 	}
-	if e.ID != "" {
-		return []string{"-H", e.ID}
+	if e.ID == "" {
+		return nil, nil
 	}
-	return nil
+	flags := []string{"-H", e.Host}
+	if e.Certs == "" {
+		return flags, nil
+	}
+	certs, err := certFlags(e.Certs)
+	return append(flags, certs...), err
 }
 
 // endpointOf names an address or a context. A local socket goes by its path,
@@ -124,6 +135,16 @@ func endpointOf(contextName, host string) dservice.DockerEndpoint {
 
 // resolve finds the endpoint an id names; "" is the one the docker command
 // itself would use.
+func (e *Engine) resolve(ctx context.Context, id string) (dservice.DockerEndpoint, error) {
+	if isHost(id) {
+		if e.hosts == nil {
+			return dservice.DockerEndpoint{}, errNoHosts
+		}
+		return e.hosts.Endpoint(ctx, id)
+	}
+	return resolve(ctx, id)
+}
+
 func resolve(ctx context.Context, id string) (dservice.DockerEndpoint, error) {
 	if name, ok := strings.CutPrefix(id, contextID); ok {
 		return inspectContext(ctx, name)

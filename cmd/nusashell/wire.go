@@ -858,7 +858,7 @@ func compose(cfg config.Config, secrets *reposecret.Store, configPath, workspace
 		pool:          servicessh.NewPool(reposshkeys.New(filepath.Join(dir, "ssh", "known_hosts")), secrets),
 		skillCatalogs: &sync.Map{},
 	}
-	dockerRooms := newDockerEnvironments(remoteRooms, db, secrets, convs, auth)
+	dockerRooms := newDockerEnvironments(remoteRooms, db, secrets, convs, auth, sshRooms)
 
 	// External agents run as child processes speaking ACP; one runtime
 	// serves every room bound to an agent. The conversation app it reports
