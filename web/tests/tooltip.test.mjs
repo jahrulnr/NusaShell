@@ -90,3 +90,44 @@ test('tipAt clamps its point offset into the same box', () => {
   assert.equal(b.style.left, '316px');
   assert.equal(b.style.top, '516px');
 });
+
+const sleep = (ms) => new Promise((done) => { setTimeout(done, ms); });
+
+test('a pointer resting on an element that is drawn again gets no bubble in the corner', async () => {
+  const el = doc.createElement('button');
+  el.setAttribute('title', 'Ran ls && echo ---');
+  el._rect = ANCHOR;
+  doc.body.appendChild(el);
+  el.dispatchEvent(new Ev('pointerover'));
+  // A live turn replaces the row before the label is due: the removed element
+  // measures as all zeros.
+  el.remove();
+  el._rect = ZERO;
+  await sleep(600);
+  assert.equal(bubble(), null);
+});
+
+test('a resting pointer still gets the label of an element that stays', async () => {
+  const el = doc.createElement('button');
+  el.setAttribute('title', 'Copy');
+  el._rect = ANCHOR;
+  doc.body.appendChild(el);
+  el.dispatchEvent(new Ev('pointerover'));
+  await sleep(600);
+  assert.equal(bubble()?.textContent, 'Copy');
+});
+
+test('a shown bubble leaves with its element, and when the element moves away', async () => {
+  showAt(ANCHOR);
+  const anchor = doc.body.querySelector('button');
+  await sleep(300);
+  assert.ok(bubble(), 'an element that stays keeps its bubble');
+  anchor._rect = rect(550, 590, 300, 324);
+  await sleep(300);
+  assert.equal(bubble(), null);
+
+  showAt(ANCHOR);
+  for (const b of doc.body.querySelectorAll('button')) b.remove();
+  await sleep(300);
+  assert.equal(bubble(), null);
+});

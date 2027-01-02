@@ -9,8 +9,8 @@ import { LogoWave } from './wave.js';
 import { Transcript, RoomLine } from './transcript.js';
 import { useFollow } from '../lib/follow.js';
 import { SIDES, sideRole, roomFusion } from '../lib/fusions.js';
-import { SetupWizard, needsSetup } from './setup.js';
-import { setupWizardVisible } from '../lib/setup.js';
+import { SetupWizard } from './setup.js';
+import { needsSetup, setupWizardVisible } from '../lib/setup.js';
 import { takeSetupSignInResult } from '../lib/keysignin.js';
 import { Composer } from './composer.js';
 import { PersonaChips, personaHeading } from './personas.js';
@@ -253,6 +253,15 @@ export function MissingView({ path }) {
         <${Button} kind="primary" class="mt-5" onClick=${() => navigate('#/')}>Go to threads</${Button}>
       </div>
     </div>
+  </div>`;
+}
+
+// OpeningView holds the main column for the moment it takes to learn which
+// screen NusaShell opens on.
+export function OpeningView() {
+  return html`<div class="flex flex-col h-full">
+    <header class="flex items-center h-12 px-2 shrink-0 window-drag"><${MenuButton} /><div class="flex-1"></div><${WindowControls} /></header>
+    <div class="flex-1 flex items-center justify-center gap-2 text-muted"><${Spinner} /> Loading…</div>
   </div>`;
 }
 

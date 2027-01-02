@@ -38,7 +38,7 @@ test('the deb declares the system packages NusaShell needs on top of electron-bu
     'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0']) {
     assert.ok(deb.depends.includes(dep), `deb depends lost the electron-builder default ${dep}`);
   }
-  for (const dep of ['ca-certificates', 'curl', 'git', 'unzip']) {
+  for (const dep of ['ca-certificates', 'curl', 'git', 'jq', 'unzip']) {
     assert.ok(deb.depends.includes(dep), `deb depends missing ${dep}`);
   }
   assert.ok(deb.recommends.includes('libappindicator3-1'), 'deb recommends lost the electron-builder default');

@@ -322,12 +322,12 @@ test('KC a malformed stored result reads as null and clears the key', () => {
 
 // KD — a wizard callback for the marked provider lands on '/', parks the
 // result, and clears the marker.
-test('KD a wizard callback stores the result and lands on the app root', async () => {
+test('KD a wizard callback stores the result and lands on the New thread screen, where the wizard is', async () => {
   const st = memStorage();
   markSetupSignIn(st, 'p1');
   const r = await driveSt({ storage: st, complete: () => ({ result: 'signed_in' }) });
   assert.equal(r.ok, true);
-  assert.deepEqual(r.replaced, ['/']);
+  assert.deepEqual(r.replaced, ['/#/']);
   assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE.signed_in]);
   assert.equal(setupSignInPending(st), '');
   assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result: 'signed_in' });
@@ -340,7 +340,7 @@ test('KE every result word routes back with its own notice', async () => {
     markSetupSignIn(st, 'p1');
     const r = await driveSt({ storage: st, complete: () => ({ result }) });
     assert.equal(r.ok, true, result);
-    assert.deepEqual(r.replaced, ['/'], result);
+    assert.deepEqual(r.replaced, ['/#/'], result);
     assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE[result]], result);
     assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result });
   }
@@ -352,7 +352,7 @@ test('KF a 401 with a wizard marker stores expired', async () => {
   markSetupSignIn(st, 'p1');
   const r = await driveSt({ storage: st, complete: () => { throw new ApiError(401, 'unauthenticated', 'sign in'); } });
   assert.equal(r.ok, true);
-  assert.deepEqual(r.replaced, ['/']);
+  assert.deepEqual(r.replaced, ['/#/']);
   assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE.expired]);
   assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result: 'expired' });
 });
@@ -363,7 +363,7 @@ test('KG a non-401 error with a wizard marker stores failed', async () => {
   markSetupSignIn(st, 'p1');
   const r = await driveSt({ storage: st, complete: () => { throw new Error('boom'); } });
   assert.equal(r.ok, true);
-  assert.deepEqual(r.replaced, ['/']);
+  assert.deepEqual(r.replaced, ['/#/']);
   assert.deepEqual(r.toasts, [KEY_SIGN_IN_NOTICE.failed]);
   assert.deepEqual(takeSetupSignInResult(st), { providerId: 'p1', result: 'failed' });
 });

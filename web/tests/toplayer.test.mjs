@@ -43,6 +43,7 @@ const bubble = () => doc.body.querySelector('[role="tooltip"]');
 function tipIn(parent) {
   const el = doc.createElement('button');
   el.dataset.tip = 'a label';
+  el.getBoundingClientRect = () => ({ left: 10, right: 30, top: 10, bottom: 30, width: 20, height: 20 });
   parent.appendChild(el);
   el.dispatchEvent(new Ev('focusin'));
   return el;

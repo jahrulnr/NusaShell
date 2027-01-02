@@ -164,7 +164,7 @@ func TestOneShotRunsATrowlessThrowawaySession(t *testing.T) {
 	if len(got.Inputs) == 0 || got.Inputs[0].Content() != "name this" || got.Workspace != "/tmp/util-ws" || got.Model != "fake-explicit" {
 		t.Fatalf("prompt = %+v", got)
 	}
-	if got.Persona != "" || got.ProjectInstructions != "" || got.Transcript != nil || len(got.MCPServers) != 0 || len(got.ExtraFolders) != 0 {
+	if got.Persona != "" || got.ProjectInstructions != "" || got.History != nil || len(got.MCPServers) != 0 || len(got.ExtraFolders) != 0 {
 		t.Fatalf("one-shot leaked room state: %+v", got)
 	}
 	// Agent defaults merge under the call's picks; RestrictMode pins the
@@ -313,7 +313,7 @@ func TestOneShotCarriesUsageAndCost(t *testing.T) {
 		t.Fatalf("result usage=%+v cost=%v, want the reported usage and cost", res.Usage, res.CostUSD)
 	}
 	got, _, _, _ := rt.snapshot()
-	if len(got.MCPServers) != 0 || got.Transcript != nil || got.Persona != "" || got.ProjectInstructions != "" || got.ContactBrief != "" {
+	if len(got.MCPServers) != 0 || got.History != nil || got.Persona != "" || got.ProjectInstructions != "" || got.ContactBrief != "" {
 		t.Fatalf("a one-shot carried room state: %+v", got)
 	}
 	if mode, _ := got.Options.Value("mode"); mode != "bypass" {

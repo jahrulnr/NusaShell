@@ -260,6 +260,29 @@ finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# jq is a small program agents use to read JSON files. winget is on current
+# Windows and puts it on PATH; without winget, a terminal, or a yes, nothing
+# happens, and NusaShell works without it.
+if (-not (Get-Command jq -ErrorAction SilentlyContinue) -and (Get-Command winget -ErrorAction SilentlyContinue) -and
+    ($env:SESSIONNAME -eq 'Console' -or $env:SESSIONNAME -like 'RDP-*') -and -not [Console]::IsInputRedirected) {
+    $jqAnswer = ''
+    do {
+        Write-Host 'Agents read JSON files faster with jq, which this PC does not have. Install it with winget? [y/n, default: y]: ' -NoNewline
+        $jqAnswer = [Console]::ReadLine()
+    } while ($null -ne $jqAnswer -and $jqAnswer -notin '', 'y', 'yes', 'n', 'no')
+    if ($null -ne $jqAnswer -and $jqAnswer -in '', 'y', 'yes') {
+        # winget writes progress to stderr, which Windows PowerShell 5.1
+        # turns into a terminating error under Stop.
+        $ErrorActionPreference = 'Continue'
+        winget install --id jqlang.jq --exact --source winget --scope user --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+        $jqExit = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($jqExit -ne 0) {
+            Write-Warning 'nusashell install: could not install jq. NusaShell works without it; to try again: winget install jqlang.jq'
+        }
+    }
+}
+
 # -NoDesktop already forced Core only; -Desktop forced the install above.
 # With neither switch, offer Desktop only on Windows x64 in an interactive
 # desktop session with a terminal and a published Desktop release.

@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **The desktop pet runs on Windows and macOS.** Turn it on in Settings → Desktop pet or the tray, as on Linux. Clicks beside it reach the window behind on both. The macOS version has not been tested on a real Mac. Wayland is still not supported. No Core API or data change. (#416)
-- **The Debian package installs what NusaShell calls.** It now depends on `git`, `unzip`, `curl`, and `ca-certificates`, and recommends `ffmpeg`, which offline voice input needs. `apt upgrade` adds them to an existing install. No data change.
+- **The Debian package installs what NusaShell calls.** It now depends on `git`, `jq`, `unzip`, `curl`, and `ca-certificates`, and recommends `ffmpeg`, which offline voice input needs. `apt upgrade` adds them to an existing install. No data change.
 
 ### Fixed
 

@@ -96,7 +96,7 @@ export function ToolRow({ room, item, cwd }) {
       ${ending.mark !== 'none' && html`<span class=${cx('orb', ending.mark)} aria-hidden="true"></span>`}
       <span class="min-w-0 flex items-baseline gap-1 overflow-hidden">
         ${described
-          ? html`<span class=${cx('min-w-0 truncate', running && 'shimmer')} title=${item.description}>${item.description}</span>`
+          ? html`<span class=${cx('min-w-0 truncate', running && 'shimmer')}>${item.description}</span>`
           : html`<span class=${cx('shrink-0', running && 'shimmer')}>${verb}</span>
             ${!subject && html`<span class="min-w-0 truncate text-muted">${detail}</span>`}
             ${subject?.detail && html`<span class="min-w-0 truncate text-muted">${subject.detail}</span>`}

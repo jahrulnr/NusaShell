@@ -77,6 +77,12 @@ type Inbox interface {
 	TurnActive(convID string) bool
 }
 
+// Bindings hands a room that never picked a model the one another room runs on,
+// and answers whether the room took it.
+type Bindings interface {
+	AdoptBinding(ctx context.Context, convID, srcID string) (bool, error)
+}
+
 // Runner opens a turn every web tab can watch, and says whether one runs.
 // Run answers the room id once the turn was admitted; an error with an empty
 // id means no turn opened, so no finished hook will report it.
@@ -222,6 +228,22 @@ type Heartbeat struct {
 	LastOutcome string    `json:"lastOutcome,omitempty"`
 	LastError   string    `json:"lastError,omitempty"`
 	NextAt      time.Time `json:"nextAt,omitzero"`
+	// Binding is what the next heartbeat runs on. NeedsModel says that there is
+	// nothing to run it on, so no heartbeat can run. Neither is set when the
+	// room could not be read.
+	Binding    *HeartbeatBinding `json:"binding,omitempty"`
+	NeedsModel bool              `json:"needsModel,omitempty"`
+}
+
+// HeartbeatBinding is the heartbeat's model in the ids a room projection uses.
+// Default marks the owner's default for new threads: the heartbeat has picked
+// nothing yet and takes it at its first run.
+type HeartbeatBinding struct {
+	AgentID    string `json:"agentId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
+	FusionID   string `json:"fusionId,omitempty"`
+	Default    bool   `json:"default,omitempty"`
 }
 
 // App is the NusaBoss use case.
@@ -229,6 +251,7 @@ type App struct {
 	rooms     Rooms
 	inbox     Inbox
 	runner    Runner
+	bindings  Bindings
 	chats     Chats
 	sender    Sender
 	alerts    Alerts
@@ -310,9 +333,11 @@ type Route struct {
 
 // Deps wires the app.
 type Deps struct {
-	Rooms    Rooms
-	Inbox    Inbox
-	Runner   Runner
+	Rooms  Rooms
+	Inbox  Inbox
+	Runner Runner
+	// Bindings shares NusaBoss's model with its heartbeat; nil shares nothing.
+	Bindings Bindings
 	Chats    Chats
 	Sender   Sender
 	Alerts   Alerts
@@ -349,7 +374,7 @@ func New(d Deps) *App {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &App{rooms: d.Rooms, inbox: d.Inbox, runner: d.Runner, chats: d.Chats, sender: d.Sender, alerts: d.Alerts,
+	return &App{rooms: d.Rooms, inbox: d.Inbox, runner: d.Runner, bindings: d.Bindings, chats: d.Chats, sender: d.Sender, alerts: d.Alerts,
 		settings: d.Settings, route: d.Route, state: d.State, crashes: d.Crashes, shutdowns: d.Shutdowns, bootTime: d.BootTime,
 		dataDir: d.DataDir, log: log.With("component", "boss"), now: time.Now, tick: time.Minute,
 		incidents: map[string]*Incident{}, crashSeen: map[string]time.Time{}, crashTimes: map[string][]time.Time{},
@@ -571,6 +596,74 @@ func (a *App) syncWorkspace(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// shareModel gives the heartbeat NusaBoss's model while the heartbeat has none
+// of its own. The owner picks a model for NusaBoss and has no reason to know
+// that its checks run in a second room; without one, every check is refused.
+// A heartbeat that has a model keeps it, so a pick the owner made for it stays
+// and a later change to NusaBoss does not move it.
+func (a *App) shareModel(ctx context.Context) {
+	if a.bindings == nil {
+		return
+	}
+	id, watch := a.ConversationID(), a.watchRoom(ctx)
+	if id == "" || watch == "" {
+		return
+	}
+	if info, err := a.rooms.Info(ctx, watch); err != nil || !unbound(info) {
+		return
+	}
+	if info, err := a.rooms.Info(ctx, id); err != nil || unbound(info) {
+		return
+	}
+	took, err := a.bindings.AdoptBinding(ctx, watch, id)
+	if err != nil {
+		a.log.Warn("the heartbeat could not take NusaBoss's model", "error", err)
+		return
+	}
+	if took {
+		a.log.Info("the heartbeat runs on NusaBoss's model", "conversation", watch)
+	}
+}
+
+// RoomChanged hears of a room that changed outside a turn. NusaBoss's own may
+// have been given its first model.
+func (a *App) RoomChanged(convID string) {
+	if convID == "" || convID != a.ConversationID() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a.shareModel(ctx)
+}
+
+// heartbeatBinding answers what the next heartbeat runs on, and whether there
+// is nothing to run it on.
+func (a *App) heartbeatBinding(ctx context.Context) (*HeartbeatBinding, bool) {
+	watch := a.watchRoom(ctx)
+	if watch == "" {
+		return nil, false
+	}
+	info, err := a.rooms.Info(ctx, watch)
+	if err != nil {
+		return nil, false
+	}
+	if !unbound(info) {
+		return &HeartbeatBinding{AgentID: info.AgentID, ProviderID: info.ProviderID, ModelID: info.ModelID, FusionID: info.LedFusion()}, false
+	}
+	if a.route != nil {
+		if rt := a.route(); rt != (Route{}) {
+			return &HeartbeatBinding{AgentID: rt.Agent, ProviderID: rt.Provider, ModelID: rt.Model, FusionID: rt.Fusion, Default: true}, false
+		}
+	}
+	return nil, true
+}
+
+// unbound reports a room that has no runtime yet: its first event turn runs on
+// the owner's default for new threads, and keeps it.
+func unbound(info drepo.ConversationInfo) bool {
+	return info.Kind().UsesProviderRoute() && info.ProviderID == ""
 }
 
 // busy reports whether NusaBoss is working: a turn runs, or one waits.
@@ -923,6 +1016,7 @@ func (a *App) step(ctx context.Context) {
 		}
 	}
 	a.syncWorkspace(ctx)
+	a.shareModel(ctx)
 	if !off[SourceDisk] {
 		a.probeDisk(ctx)
 	}
@@ -1009,6 +1103,7 @@ func (a *App) Heartbeat(ctx context.Context) (string, error) {
 			return "", nil
 		}
 	}
+	a.shareModel(ctx)
 	ev := valueobject.NewSystemEvent("heartbeat", valueobject.EventSourceHeartbeat, enum.EventRoutine, "Scheduled heartbeat check")
 	delivery, err := a.deliver(ctx, watch, ev, a.heartbeatBody())
 	outcome := HeartbeatRan
@@ -1263,11 +1358,14 @@ func (a *App) deliver(ctx context.Context, id string, ev valueobject.SystemEvent
 	// also what lets a fusion route resolve on the pre-created room.
 	var rt Route
 	info, infoErr := a.rooms.Info(ctx, id)
-	firstBinding := infoErr == nil && info.Kind().UsesProviderRoute() && info.ProviderID == ""
+	firstBinding := infoErr == nil && unbound(info)
 	if firstBinding && a.route != nil {
 		rt = a.route()
 	}
 	if rt.Agent == "" && rt.Provider == "" && rt.Fusion == "" && !a.boundOrDefault(ctx, id) {
+		if ev.Source == valueobject.EventSourceHeartbeat {
+			return "", apperror.New(409, "The heartbeat has no model yet. Pick one for NusaBoss and the heartbeat takes it too", nil)
+		}
 		return "", apperror.New(409, "NusaBoss has no model yet — pick one in its thread or set a default for new threads", nil)
 	}
 	if !a.busy(id) {
@@ -1332,7 +1430,7 @@ func (a *App) deliver(ctx context.Context, id string, ev valueobject.SystemEvent
 // boundOrDefault reports whether the room already has a runtime binding.
 func (a *App) boundOrDefault(ctx context.Context, id string) bool {
 	info, err := a.rooms.Info(ctx, id)
-	return err == nil && (!info.Kind().UsesProviderRoute() || info.ProviderID != "")
+	return err == nil && !unbound(info)
 }
 
 // Emit is the entry for a monitoring source: it keeps the incident, and
@@ -1484,6 +1582,10 @@ func (a *App) TurnFinished(convID, kind string, origin valueobject.TurnOrigin, _
 			a.threadFinished(convID, kind, origin, err, fact)
 		}
 		return
+	}
+	if convID == bossID && a.bindings != nil {
+		// The turn may have been the room's first, and so its first model.
+		a.enqueueDeliver(deliverWork{shareModel: true})
 	}
 	if kind != "send" || origin.Kind != enum.TurnOriginEvent {
 		return
@@ -1679,10 +1781,12 @@ func (a *App) deliveryByKeyLocked(key deliveryKey) *drepo.BossDelivery {
 func (a *App) Status() Status {
 	enabled := a.refreshEnabled(context.Background())
 	off := a.dropUnwatched(context.Background())
+	binding, needsModel := a.heartbeatBinding(context.Background())
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ws := ""
 	beat := a.beat
+	beat.Binding, beat.NeedsModel = binding, needsModel
 	if cfg, err := a.settings(); err == nil {
 		ws, _ = cfg.WorkspaceDir()
 		// The switch and the interval are what Settings holds now; the next

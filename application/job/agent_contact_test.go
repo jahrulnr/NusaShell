@@ -69,7 +69,7 @@ func TestAgentTurnContactApprovalAnswer(t *testing.T) {
 	conv, input := agentRoom(t, d, "room-contact", "hello")
 	conv.SetWorkspace(dir)
 	// An owner-memory record already in the room: the contact's replay
-	// view must not carry it, and the turn is offered no raw transcript.
+	// view must not carry it, and the turn is offered no history folder.
 	memMsg, err := entity.NewMessage(enum.RoleAssistant, "recalled something")
 	if err != nil {
 		t.Fatal(err)
@@ -96,8 +96,8 @@ func TestAgentTurnContactApprovalAnswer(t *testing.T) {
 	if !stub.prompt.AlwaysAsk {
 		t.Fatal("restricted turn did not bind AlwaysAsk")
 	}
-	if stub.prompt.Transcript != nil {
-		t.Fatal("restricted turn was offered a raw history transcript")
+	if stub.prompt.History != nil {
+		t.Fatal("restricted turn was offered the history folder")
 	}
 	if stub.prompt.Elicit != nil {
 		t.Fatal("restricted turn was offered the owner elicitation broker")

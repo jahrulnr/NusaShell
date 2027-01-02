@@ -12962,6 +12962,16 @@ components:
             lastOutcome: { type: string, enum: [ran, skipped_busy, skipped_quiet, failed], description: '`skipped_quiet` is a night skip between 23:00 and 07:00 owner-local time with no urgent or new incident.' }
             lastError: { type: string }
             nextAt: { type: string, format: date-time }
+            binding:
+              type: object
+              description: 'What the next heartbeat runs on: the watch room''s own binding, else the one it takes over from NusaBoss, else `models.threads`. Absent when there is none.'
+              properties:
+                agentId: { type: string }
+                providerId: { type: string }
+                modelId: { type: string }
+                fusionId: { type: string }
+                default: { type: boolean, description: True when it comes from `models.threads` because neither room is bound. }
+            needsModel: { type: boolean, description: 'True when no heartbeat can run, because neither the watch room, NusaBoss, nor `models.threads` has a model.' }
         incidents:
           type: array
           description: 'Open incidents, kept across restarts. One no sample refreshed for an hour (or two heartbeat intervals, if longer) closes. Sources include `disk`, `crash` (the host crash log) and `nusashell` (the previous process exited without shutting down).'

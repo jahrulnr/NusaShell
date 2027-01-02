@@ -27,6 +27,9 @@ import (
 //     segment is parked then removed, and the count resets so the next
 //     Compact starts at 0.jsonl again.
 //
+// The history folder written for agents goes before either: it still holds
+// the text this edit replaces and the messages it drops.
+//
 // Late tool-output patches can never resurrect a dropped suffix: they are
 // appended records, and the calls they targeted are simply gone.
 func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID string, in valueobject.UserInput) error {
@@ -68,6 +71,7 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 	if cut, found, err := rewriteCut(activeLines, msgID, in); err != nil {
 		return err
 	} else if found {
+		dropHistory(dir)
 		if err := writeFileAtomic(active, joinLines(cut), 0o600); err != nil {
 			return err
 		}
@@ -146,6 +150,7 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 		//     produces. A debris payload beside a foreign mismatch (a
 		//     Compact orphan, manual damage, a gapped parked set) is not
 		//     this window and is never republished either.
+		dropHistory(dir)
 		stream := joinLines(merged)
 		payload := filepath.Join(dir, rewritePayload)
 		if err := writeFileAtomic(payload, stream, 0o600); err != nil {

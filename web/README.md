@@ -67,7 +67,8 @@ checkbox input (use `NumberField`, `DateTimeField`, `TimeField` from
 tooltip bubble (`lib/tooltip.js` takes any `title` over and draws its own, so
 keep writing `title=` — a few words naming the control, never an explanation:
 a long one lands as a panel over the content the reader was reading, and the
-bubble leaves on its own after a few seconds; put explanations in the
+bubble leaves on its own after a few seconds, or as soon as its element
+moves or is drawn away; put explanations in the
 interface; Desktop draws the browser tab above the page, so a bubble is placed
 outside `[data-native-browser-slot]`), and no `controls` on media (`components/player.js`).
 Ask a yes-or-no question with `askConfirm()` from `lib/store.js`, which
@@ -135,6 +136,7 @@ lib/
   generate.js         one-shot model requests that outlive their component: commit messages, enhanced instructions
   tickets.js          a project's ticket index; links `#N` in prose
   telemetry.js        the Telemetry page's shared filters, loaders, and pure chart/metric rules
+  modelcolors.js      a chart colour for every model, computed from its name and kept in the browser
   leaderboard.js      the Leaderboard page's loaders and pure rules (basis labels, grouping, source state, refresh polling)
   diagram.js          Pele seam: preflight gate, SVG scrubber, locked options, SVG→PNG copy
   zoom.js             the preview overlay's zoom math: fit, 0.25–4 clamp, wheel anchor, pan
@@ -184,7 +186,7 @@ components/
   avatar-icons.js     Coolicons animal glyphs for thread-row avatars (MIT, copied paths)
 ```
 
-Routes are hash-based: `#/` (new thread), `#/boss` (NusaBoss's room, or Settings → Boss when it is off), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab (`browse`, `changes`, `review`, or `settings`), and so does Memory (none for the list, `suggested`, `short`, or `settings`).
+Routes are hash-based. An address with no hash opens NusaBoss, or New thread while nothing is connected yet, NusaBoss is off, or its status does not arrive within five seconds (`openFirst` in `lib/chat.js`). The rest: `#/` (new thread), `#/boss` (NusaBoss's room, or Settings → Boss when it is off), `#/c/<id>`, `#/settings/<section>[/<arg>]`, `#/telemetry/<tab>`, `#/leaderboard/<tab>`; the Skills page uses the arg as its tab (`browse`, `changes`, `review`, or `settings`), and so does Memory (none for the list, `suggested`, `short`, or `settings`).
 The server answers a browser navigation to any other path with the shell
 and `404`, so the app routes it: a path-style thread link (`/c/<id>`) is
 rewritten to `/#/c/<id>` and opened, and any other path shows the
@@ -634,7 +636,8 @@ reference demo `tests/growth-demo.test.mjs`:
   an inline arrow defeats the memo on every render, the same trap as
   `text` in `searchItems`.
 - **A list inside a pane that already scrolls** uses `WindowedRows`
-  (`components/windowed-rows.js`): the sidebar's Threads section is one. It
+  (`components/windowed-rows.js`): the sidebar's Threads section, above
+  Channels, is one, and shows its newest few rows until *Load more*. It
   takes the pane's ref as `scroller`, mounts the rows around the visible part
   of that pane, and keeps the focused row, its neighbours, and a dragged row
   mounted wherever the pane scrolls. The caller holds `heights`, a Map, so a

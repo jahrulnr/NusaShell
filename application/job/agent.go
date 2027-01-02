@@ -859,11 +859,11 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		mu.Lock()
 		stream, streamCtx, streamCancel = rs, promptCtx, promptCancel
 		mu.Unlock()
-		var writeTranscript func(context.Context) (dservice.ThreadTranscript, error)
+		var writeHistory func(context.Context) (dservice.ThreadHistory, error)
 		if !follow && !scoped && d.ToolOutputs != nil {
 			inputID := transcriptEnd
-			writeTranscript = func(tctx context.Context) (dservice.ThreadTranscript, error) {
-				return d.writeThreadTranscript(tctx, conv, inputID)
+			writeHistory = func(hctx context.Context) (dservice.ThreadHistory, error) {
+				return d.writeThreadHistory(hctx, conv, inputID)
 			}
 		}
 		promptStart := time.Now()
@@ -880,7 +880,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		if follow {
 			err = d.AgentRuntime.Follow(promptCtx, dservice.AgentFollow{Agent: agent, Conversation: conv, Workspace: dir, Elicit: elicit}, emit, approve)
 		} else {
-			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, Transcript: writeTranscript, Workspace: dir, Inputs: promptInputs, ReadThrough: conv.AgentReadThrough(), Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, LearnedSkills: learned, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
+			err = d.AgentRuntime.Prompt(promptCtx, dservice.AgentPrompt{Agent: agent, Conversation: conv, History: writeHistory, Workspace: dir, Inputs: promptInputs, ReadThrough: conv.AgentReadThrough(), Model: attempted, Persona: persona, ProjectInstructions: projectInstructions, FusionSides: fusionSides, ContactBrief: contactBrief, ExtraFolders: extra, RoomFolders: roomFolders, LearnedSkills: learned, MCPServers: servers, Options: agent.SessionOptions(picks), Elicit: elicit, OnStarted: started, Origin: origin, Interrupted: cut, AlwaysAsk: restricted, GuardFeedback: guardFeedback, Completions: completions}, emit, approve)
 		}
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own
@@ -1435,37 +1435,47 @@ func applyTurnReturn(conv *aggregate.Conversation, reports []event.TurnEvent, er
 	return applied, true
 }
 
-// writeThreadTranscript writes the room's whole history before inputID,
-// sealed segments included and tool outputs with it, to the one snapshot
-// file the room owns — replacing the one an earlier session was given.
-func (d Deps) writeThreadTranscript(ctx context.Context, conv *aggregate.Conversation, inputID string) (dservice.ThreadTranscript, error) {
-	history, err := d.Convs.LoadAt(ctx, conv.ID(), 0, 0)
+// writeThreadHistory brings the room's history folder up to the message
+// before inputID. The live messages are at hand, so a thread that only went on
+// reads nothing from the store.
+func (d Deps) writeThreadHistory(ctx context.Context, conv *aggregate.Conversation, inputID string) (dservice.ThreadHistory, error) {
+	before := func(msgs []entity.Message) []entity.Message {
+		if i := slices.IndexFunc(msgs, func(m entity.Message) bool { return m.ID() == inputID }); i >= 0 {
+			return msgs[:i]
+		}
+		return msgs
+	}
+	whole := func() ([]entity.Message, error) {
+		all, err := d.Convs.LoadAt(ctx, conv.ID(), 0, 0)
+		return before(all), err
+	}
+	info, err := d.Convs.Info(ctx, conv.ID())
 	if err != nil {
-		return dservice.ThreadTranscript{}, err
+		return dservice.ThreadHistory{}, err
 	}
-	if i := slices.IndexFunc(history, func(m entity.Message) bool { return m.ID() == inputID }); i >= 0 {
-		history = history[:i]
+	live, base := conv.Messages(), info.MessageCount-info.ActiveCount
+	if len(live) != info.ActiveCount {
+		// The store holds lines this copy of the room does not: count there.
+		if live, err = d.Convs.LoadAt(ctx, conv.ID(), base, 0); err != nil {
+			return dservice.ThreadHistory{}, err
+		}
 	}
-	liveSeq := 0
-	if live := conv.Messages(); len(live) > 0 {
-		liveSeq = max(slices.IndexFunc(history, func(m entity.Message) bool { return m.ID() == live[0].ID() }), 0)
+	live = before(live)
+	if base == 0 && len(live) == 0 {
+		return dservice.ThreadHistory{}, nil
 	}
-	spill, err := d.ToolOutputs.Transcript(ctx, conv.ID())
+	dir, err := d.ToolOutputs.History(ctx, conv.ID())
 	if err != nil {
-		return dservice.ThreadTranscript{}, err
+		return dservice.ThreadHistory{}, err
 	}
-	w, err := spill.Open()
-	if err != nil {
-		return dservice.ThreadTranscript{}, err
+	if err := transcript.SyncHistory(dir, transcript.Thread{ID: conv.ID(), Title: conv.Title(), Base: base, Live: live, Whole: whole}); err != nil {
+		return dservice.ThreadHistory{}, err
 	}
-	_, err = transcript.Write(w, conv.ID(), conv.Title(), history, true)
-	if cerr := w.Close(); err == nil {
-		err = cerr
+	seqs := make(map[string]int, len(live))
+	for i, m := range live {
+		seqs[m.ID()] = base + i
 	}
-	if err != nil {
-		return dservice.ThreadTranscript{}, err
-	}
-	return dservice.ThreadTranscript{Path: spill.Reference(), Fields: transcript.Fields, LiveSeq: liveSeq}, nil
+	return dservice.ThreadHistory{Dir: dir.Path(), Seqs: seqs}, nil
 }
 
 // modelNotOffered is the identity of a model pick the agent would not take:

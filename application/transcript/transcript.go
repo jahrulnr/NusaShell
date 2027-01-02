@@ -1,7 +1,7 @@
-// Package transcript writes a thread as JSONL, one message per line: the
-// shape the conversation export and the file a fresh agent session is
-// pointed at share. It is a projection, not the store's format — one whole
-// history, tool outputs folded into their calls, no replay artifacts.
+// Package transcript writes a thread for readers outside the app: the JSONL
+// the conversation export answers, one message per line, and the history
+// folder an agent searches with its own tools. Both are projections, not the
+// store's format: tool outputs beside their calls, no replay artifacts.
 package transcript
 
 import (
@@ -13,9 +13,6 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
-
-// Fields describes one line, for whoever is told to read the file.
-const Fields = `{"threadId","title","seq","role","by":{"agent","provider","model"},"userType","from","text","relay","event","handoff","dispatch","chat","steers":[],"tools":[{"name","input","output","failed"}],"at"}`
 
 // Author is who wrote a reply.
 type Author struct {

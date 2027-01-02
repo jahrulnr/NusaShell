@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { html, render } from '/vendor/preact/htm-preact.mjs';
 import { historyItems, isPrompt, isQuietReply, newTurn, applyFrame, turnEnds, group, foldHeartbeats } from '../lib/turn.js';
 import { state } from '../lib/store.js';
-import { loadBoss, room as chatRoom } from '../lib/chat.js';
+import { loadBoss, room as chatRoom, selection } from '../lib/chat.js';
 import { bossLine } from '../components/sidebar.js';
 import { BossStrip, intervalLabel } from '../components/boss.js';
 import { SettingsView } from '../components/settings.js';
@@ -730,4 +730,56 @@ test('the watching rows show Partly and Not available beside their toggles', asy
   render(null, host);
   host.remove();
   state.route = { view: 'home' };
+});
+
+// The heartbeat runs on a model of its own, so the screens name it, and say
+// what to do while it has none.
+const beating = (heartbeat) => ({ ...sampleBoss, enabled: true, watchRoomId: 'c_watch', heartbeat: { on: true, interval: '30m0s', ...heartbeat } });
+const mounted = async (node, check) => {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  render(node, host);
+  await sleep(30);
+  try { await check(host); } finally { render(null, host); host.remove(); }
+};
+
+test('a heartbeat with no model says so in the sidebar and above the thread', async () => {
+  const boss = beating({ needsModel: true });
+  assert.deepEqual(bossLine(boss, null), { tone: 'warn', text: 'Heartbeat needs a model' });
+  assert.equal(bossLine({ ...boss, heartbeat: { ...boss.heartbeat, on: false } }, null).text, 'Heartbeat off');
+  state.boss = boss;
+  state.bossLoad = { status: 'ready', error: null };
+  await mounted(html`<${BossStrip} room=${{ id: 'c_boss', info: {} }} />`, (host) => {
+    assert.match(host.querySelector('[data-heartbeat-needs-model]').textContent, /pick one for NusaBoss/);
+    assert.equal(host.querySelector('[data-heartbeat-model]'), null);
+  });
+});
+
+test('the strip and Settings name the heartbeat\'s model, a fusion by its own name', async () => {
+  state.providers = { items: [{ id: 'p1', name: 'API', models: [{ id: 'm1', name: 'Model One' }] }], status: 'ready', error: null };
+  state.fusions = { ...state.fusions, items: [{ id: 'f1', name: 'Pair' }] };
+  state.bossLoad = { status: 'ready', error: null };
+  state.boss = beating({ binding: { providerId: 'p1', modelId: 'm1' } });
+  mockApi({ 'GET /api/boss/watchers': { data: [] }, 'GET /api/boss': state.boss, 'GET /api/settings': { boss: { enabled: true, heartbeat: 'on' } } });
+  await mounted(html`<${BossStrip} room=${{ id: 'c_boss', info: {} }} />`, (host) => {
+    assert.match(host.querySelector('[data-heartbeat-model]').textContent, /Model One|m1/);
+  });
+  state.route = { view: 'settings', section: 'boss' };
+  await mounted(html`<${SettingsView} />`, (host) => {
+    assert.match(host.querySelector('[data-heartbeat-model]').textContent, /Model One|m1/);
+  });
+  state.boss = beating({ binding: { fusionId: 'f1', providerId: 'p1', modelId: 'm1' } });
+  await mounted(html`<${BossStrip} room=${{ id: 'c_boss', info: {} }} />`, (host) => {
+    assert.equal(host.querySelector('[data-heartbeat-model]').textContent, 'Pair');
+  });
+});
+
+test('the heartbeat\'s own thread never shows the model this browser picked last', () => {
+  const prefs = state.prefs;
+  state.prefs = { ...prefs, lastModel: { runtime: 'harness', providerId: 'p1', modelId: 'm1', effort: 'default' } };
+  try {
+    const thread = (id, info) => Object.assign(chatRoom(id), { info: { id, ...info } });
+    assert.equal(selection(thread('c_plain', {})).modelId, 'm1');
+    assert.ok(!selection(thread('c_watch', { watchOf: 'c_boss' })).modelId);
+  } finally { state.prefs = prefs; }
 });

@@ -2297,6 +2297,15 @@ internal first binding resolves it and the room becomes that fusion's
 lead. An already-bound room does not switch fusion because the setting
 later changes.
 
+The heartbeat also takes NusaBoss's choice: while the watch room has no
+runtime binding, the first one the resident gets is copied to it whole (an
+agent, a provider and model with its effort and upstream pin, or a fusion),
+so a pick in the NusaBoss room is enough for heartbeats to run. This happens
+when the resident is bound and is checked again on every step and at start,
+so a watch room that waited since an earlier version is filled too. It never
+replaces a binding: once both rooms have one, a change in either leaves the
+other alone, and so does a pick made in the watch room itself.
+
 **Status.** `GET /api/boss` answers `BossStatus`:
 
 - `enabled` — whether the master switch `boss.enabled` is on.
@@ -2308,7 +2317,12 @@ later changes.
   the folder could not be bound.
 - `heartbeat` — `on`, `interval` (Go duration, default `30m0s`), optional
   `lastAt` / `lastOutcome` (`ran` | `skipped_busy` | `skipped_quiet` |
-  `failed`) / `lastError` / `nextAt`.
+  `failed`) / `lastError` / `nextAt`. `binding` is what the next heartbeat
+  runs on (`agentId`, `providerId`, `modelId`, `fusionId`, each when set;
+  `default: true` when it comes from `models.threads` because neither room
+  is bound). `needsModel: true` says that there is none, so every heartbeat
+  would fail until NusaBoss or the heartbeat's thread gets one;
+  `POST /api/boss/heartbeat` then answers `409` and says so.
 - `incidents[]` — open incidents (`key`, `source`, `severity`, `title`,
   `since`, `lastSeen`, `count`, optional `occurrence`), kept across restarts. `occurrence` marks a one-off event rather than an ongoing condition; a successful event turn resolves the occurrence incidents it carried. Sources include
   `disk`, `crash` (host crash log), `nusashell` (previous process
@@ -2341,8 +2355,9 @@ queued; NusaBoss itself being busy with the owner is no reason to skip.
 hidden companion room owned by the resident (`Ensure` creates and repairs
 it, duplicates are demoted). The watch room never appears in the owner's
 thread list or `DELETE`-able set — `DELETE` on it answers `409`
-`watch_permanent` — and opens from the NusaBoss header. It uses the
-resident's runtime binding and workspace, runs the resident prompt, and
+`watch_permanent` — and opens from the NusaBoss header. It has a
+runtime binding of its own, first taken from the resident (see First
+binding), works in the resident's workspace, runs the resident prompt, and
 each run starts with fresh context: the room's replay begins at its latest
 heartbeat event line, earlier runs stay stored but are never replayed, and
 an agent-bound room starts a fresh session without a recap. The heartbeat

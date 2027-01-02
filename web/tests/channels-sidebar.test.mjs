@@ -155,8 +155,7 @@ test('a linked room stays out of loose Threads while its project keeps it', asyn
   try {
     // Loose Threads holds the plain room only: a linked room is the Channels
     // section's row, and its project's when it is assigned there.
-    const threads = host.querySelectorAll('h2').find((h) => h.textContent === 'Threads').parentNode.parentNode;
-    const loose = rowIds(threads);
+    const loose = rowIds(host.querySelector('[id="loose-threads"]'));
     assert.deepEqual(loose, ['c_plain']);
     // The project keeps its assigned room…
     const projectsList = host.querySelectorAll('ul').find((ul) => rowIds(ul).includes('c_assigned'));

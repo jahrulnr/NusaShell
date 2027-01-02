@@ -42,13 +42,15 @@ type outcomeWork struct {
 }
 
 // deliverWork is one queued instruction. Exactly one field is set: an
-// incident to note-and-deliver, an outcome to report, or a resolve whose
-// in-memory removal the worker persists. The nil/empty discriminator keeps
+// incident to note-and-deliver, an outcome to report, a resolve whose
+// in-memory removal the worker persists, or a model to share. The nil/empty discriminator keeps
 // the shapes honest.
 type deliverWork struct {
 	incident *incidentWork
 	outcome  *outcomeWork
 	resolve  string
+	// shareModel lets the heartbeat take the model NusaBoss's turn ran on.
+	shareModel bool
 }
 
 // noteIncident is the hook's whole share of Emit: note the sample in memory,
@@ -142,6 +144,8 @@ func (a *App) runDeliverWork(ctx context.Context, w deliverWork) {
 		// that resolution. A save snapshots current state, so an incident
 		// re-noted since stays noted.
 		a.save(ctx)
+	case w.shareModel:
+		a.shareModel(ctx)
 	}
 }
 

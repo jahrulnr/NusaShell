@@ -784,7 +784,7 @@ func TestRecapSaysWhatItLeavesOut(t *testing.T) {
 	conv.Append(first)
 	conv.Append(reply)
 	conv.Append(input)
-	got := renderRecap(conv.Messages(), input.ID(), dservice.ThreadTranscript{}, time.Now())
+	got := renderRecap(conv.Messages(), input.ID(), dservice.ThreadHistory{}, false, time.Now())
 	for _, want := range []string{"User: refactor the cache", "Assistant: done, I moved it to cache.go", "changed on disk may still be there"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("recap lacks %q:\n%s", want, got)
@@ -889,7 +889,7 @@ func TestRoomStoreFolderReachesACPWireAndNativeFiles(t *testing.T) {
 	if !strings.Contains(line, `"additionalDirectories"`) || !strings.Contains(line, roomStore) {
 		t.Fatalf("session/new lacks the room store in additionalDirectories: %s", line)
 	}
-	if !strings.Contains(got, "(NusaShell room store)") || !strings.Contains(got, "The NusaShell room store folders contain history JSONL and tool-output/.") {
+	if !strings.Contains(got, "(NusaShell room store)") || !strings.Contains(got, "history/index.md says which file covers which messages") {
 		t.Fatalf("the room-store note is missing or unannotated: %s", got)
 	}
 	if !strings.Contains(in.Conversation.Last().Content(), "ROOM_STORE_PROOF") {
@@ -976,7 +976,7 @@ func TestRoomStoreFallbackForAgentWithoutAdditionalDirectories(t *testing.T) {
 		t.Fatalf("the wire carried directories the agent did not advertise: %s", got)
 	}
 	line := lineWith(got, "prompt_start")
-	if !strings.Contains(line, roomStore) || !strings.Contains(line, "(NusaShell room store)") || !strings.Contains(line, "The NusaShell room store folders contain history JSONL and tool-output/.") {
+	if !strings.Contains(line, roomStore) || !strings.Contains(line, "(NusaShell room store)") || !strings.Contains(line, "history/index.md says which file covers which messages") {
 		t.Fatalf("fallback input lacks the annotated room store: %s", line)
 	}
 	rt.mu.Lock()
@@ -988,7 +988,7 @@ func TestRoomStoreFallbackForAgentWithoutAdditionalDirectories(t *testing.T) {
 }
 
 // Contact-scoped and AlwaysAsk turns are isolated owner sessions: hidden room
-// stores never reach their wire roots, their transcript writer is not called,
+// stores never reach their wire roots, their history folder is not written,
 // and the owner's session handle is not overwritten.
 func TestIsolatedTurnsDropRoomStoreReach(t *testing.T) {
 	for _, tc := range []struct {
@@ -1007,9 +1007,9 @@ func TestIsolatedTurnsDropRoomStoreReach(t *testing.T) {
 			in.RoomFolders = []string{roomStore}
 			in.Conversation.SetAgentSession("owner-session")
 			called := false
-			in.Transcript = func(context.Context) (dservice.ThreadTranscript, error) {
+			in.History = func(context.Context) (dservice.ThreadHistory, error) {
 				called = true
-				return dservice.ThreadTranscript{}, nil
+				return dservice.ThreadHistory{}, nil
 			}
 			in.AlwaysAsk = tc.alwaysAsk
 			ctx := timeout(t)
@@ -1027,7 +1027,7 @@ func TestIsolatedTurnsDropRoomStoreReach(t *testing.T) {
 				t.Fatalf("isolated session/new lost the explicitly granted project folder: %s", line)
 			}
 			if called {
-				t.Fatal("isolated turn called the owner transcript writer")
+				t.Fatal("isolated turn wrote the owner history folder")
 			}
 			if in.Conversation.AgentSession() != "owner-session" {
 				t.Fatalf("owner session handle = %q, want preserved", in.Conversation.AgentSession())

@@ -3,7 +3,8 @@
 // of rendering as a model named "other".
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { foldSeries, resetSeriesColors } from '../lib/telemetry.js';
+import { foldSeries } from '../lib/telemetry.js';
+import { forgetColors } from '../lib/modelcolors.js';
 
 const T = (patch = {}) => ({
   requests: 0, failed: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0,
@@ -14,7 +15,7 @@ const B2 = '2026-12-09T17:00:00+07:00';
 const srow = (at, runtimeId, model, t) => ({ at, runtime: 'harness', runtimeId, model, ...T(t) });
 
 test('C1: the server other row joins the Other bucket, not the model list', () => {
-  resetSeriesColors();
+  forgetColors();
   const usage = {
     range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1, B2],
     totals: T(), previous: T(), purposes: [], threads: [],
@@ -49,7 +50,7 @@ test('C1: the server other row joins the Other bucket, not the model list', () =
 });
 
 test('C2: no other row and no folded models means no Other entry', () => {
-  resetSeriesColors();
+  forgetColors();
   const usage = {
     range: '7d', zone: 'Asia/Jakarta', bucket: 'day', buckets: [B1],
     totals: T(), previous: T(), purposes: [], threads: [],

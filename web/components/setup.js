@@ -26,7 +26,7 @@ import {
   PICK_SEARCH, PICK_NOTE, SAY_HELLO, PICK_NO_MATCH, PICK_EMPTY, PICK_FAILED,
   TRY_AGAIN, CHANGE_KEY, SIGN_IN_AGAIN, PICK_OTHER, CONNECT_OTHER, START,
   UTILITY_LABEL, UTILITY_NOTE, NEXT_LABEL, NEXT,
-  KEY_PROVIDERS, providerForKey, priceText, priceLabel,
+  KEY_PROVIDERS, providerForKey, priceText, priceLabel, listedModels,
   LOCAL_NAME, LOCAL_TITLE, LOCAL_SUB, LOCAL_PROGRESS_TITLE, LOCAL_PROGRESS_SUB, LOCAL_READY_TITLE, LOCAL_READY_SUB, LOCAL_HELPERS_READY,
   CATALOG_HEADING, CATALOG_SUB, COPY, COPIED, PROBE_BUSY, SIGN_IN,
 } from '../lib/setup.js';
@@ -43,19 +43,11 @@ const modelText = (m) => `${m.name || ''} ${m.id || ''}`;
 // modelKeyOf is the windowed list's row key — hoisted so the list's
 // layout memo keeps a stable keyOf dependency across renders.
 const modelKeyOf = (m) => m.id;
-const listedModels = (p) => (p?.models || []).filter((m) => m?.listed !== false);
 const helloLanguage = () => globalThis.navigator?.language || 'en';
 // A model row renders ≈55.5px tall. The pick box hugs the rows it shows —
 // capped by the viewport — so a short catalog never gets an inner
 // scrollbar; 56px a row keeps that guarantee, 55 is the windowing estimate.
 const PICK_ROW_H = 56;
-
-// needsSetup is true once both lists have loaded empty.
-// The record of the local models alone counts only once it holds a chat
-// model: a computer with just a search helper still has nobody to talk to.
-const canChat = (p) => !p.managed || listedModels(p).some((m) => !m.modelType || m.modelType === 'text');
-export const needsSetup = (s) => s.providers.status === 'ready' && !s.providers.items.some(canChat)
-  && s.agents.status === 'ready' && !s.agents.items.length;
 
 // SetupWizard runs the steps; onHold keeps it on screen once a step starts
 // (saving the first provider would otherwise swap it for the composer
