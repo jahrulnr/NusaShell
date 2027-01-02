@@ -118,11 +118,9 @@ func TestPublicProxyRefusesLoopback(t *testing.T) {
 // streamed response arrives before the handler finishes.
 func TestPublicProxyPlainAndTunnel(t *testing.T) {
 	var sawForwarded atomic.Bool
-	var part1 = make(chan struct{})
 	var releaseOnce sync.Once
 	release := make(chan struct{})
 	free := func() { releaseOnce.Do(func() { close(release) }) }
-	defer free()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := r.Header["X-Forwarded-For"]; ok {
 			sawForwarded.Store(true)
@@ -133,7 +131,6 @@ func TestPublicProxyPlainAndTunnel(t *testing.T) {
 			fl := w.(http.Flusher)
 			_, _ = io.WriteString(w, "part1\n")
 			fl.Flush()
-			close(part1)
 			<-release
 			_, _ = io.WriteString(w, "part2\n")
 			return
@@ -141,6 +138,8 @@ func TestPublicProxyPlainAndTunnel(t *testing.T) {
 		_, _ = io.WriteString(w, "plain-ok")
 	}))
 	defer srv.Close()
+	// Before Close, which waits for the handler.
+	defer free()
 
 	p, err := startPublicProxy(directDial)
 	if err != nil {
@@ -174,11 +173,6 @@ func TestPublicProxyPlainAndTunnel(t *testing.T) {
 	first := make([]byte, 6)
 	if _, err := io.ReadFull(resp.Body, first); err != nil {
 		t.Fatal(err)
-	}
-	select {
-	case <-part1:
-	default:
-		t.Fatal("part1 was not flushed before the handler finished")
 	}
 	if string(first) != "part1\n" {
 		t.Fatalf("first bytes = %q", first)

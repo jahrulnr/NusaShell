@@ -118,6 +118,9 @@ func (c *client) dial(ctx context.Context) (halfCloser, error) {
 	}
 	if c.endpoint.MachineID != "" {
 		conn, err := c.hosts.Dial(ctx, c.endpoint.MachineID, c.endpoint.Socket)
+		if errors.Is(err, os.ErrPermission) {
+			return nil, &dservice.DockerCallError{Code: dservice.DockerCodeUnavailable, Err: err} // it says who and where
+		}
 		if err != nil {
 			return nil, unavailable(err)
 		}

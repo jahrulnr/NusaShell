@@ -93,7 +93,9 @@ func (e *Engine) Status(ctx context.Context, id string) dservice.DockerStatus {
 	if err := c.call(ctx, http.MethodGet, "/version", nil, nil, &v); err != nil {
 		out.State, out.Message = dservice.DockerStopped, err.Error()
 		if errors.Is(err, os.ErrPermission) {
-			out.State = access()
+			if out.State = dservice.DockerNoAccess; c.endpoint.MachineID == "" {
+				out.State = access()
+			}
 		}
 		if statusOf(err) != 0 {
 			out.State = dservice.DockerError
