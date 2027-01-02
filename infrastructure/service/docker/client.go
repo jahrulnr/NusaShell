@@ -25,8 +25,9 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 )
 
-// Engine reaches every Docker of this computer.
+// Engine reaches the Dockers of this computer and the saved hosts.
 type Engine struct {
+	hosts   Hosts
 	mu      sync.Mutex
 	clients map[string]*client // by endpoint id as asked for
 	homes   map[string]*home   // what was learned inside a container, by id
@@ -49,16 +50,26 @@ const maxAPI = "1.47"
 // client is one Docker's API.
 type client struct {
 	endpoint dservice.DockerEndpoint
+	hosts    Hosts
 	http     *http.Client
 
-	mu  sync.Mutex
-	api string // agreed version, "" until asked
+	// asking is held while the version is agreed on, so a Docker that does
+	// not answer is waited for once and not by every call in turn.
+	asking chan struct{} // cap 1
+
+	mu     sync.Mutex
+	api    string // agreed version, "" until asked, and again once it stops answering
+	down   error  // why it did not answer last time
+	downAt time.Time
 }
+
+// downFor is how long a remote Docker that did not answer is left alone.
+const downFor = 5 * time.Second
 
 // client answers the API of an endpoint. "" follows the docker command, so
 // it is looked up again on every call.
 func (e *Engine) client(ctx context.Context, id string) (*client, error) {
-	if id != "" {
+	if id != "" && !isHost(id) {
 		e.mu.Lock()
 		c := e.clients[id]
 		e.mu.Unlock()
@@ -66,7 +77,7 @@ func (e *Engine) client(ctx context.Context, id string) (*client, error) {
 			return c, nil
 		}
 	}
-	endpoint, err := resolve(ctx, id)
+	endpoint, err := e.resolve(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +86,7 @@ func (e *Engine) client(ctx context.Context, id string) (*client, error) {
 	if c := e.clients[endpoint.ID]; c != nil && c.endpoint == endpoint {
 		return c, nil
 	}
-	c := &client{endpoint: endpoint}
+	c := &client{endpoint: endpoint, hosts: e.hosts, asking: make(chan struct{}, 1)}
 	c.http = &http.Client{Transport: &http.Transport{
 		DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return c.dial(ctx) },
 		MaxIdleConnsPerHost: 8,
@@ -93,8 +104,8 @@ type halfCloser interface {
 }
 
 // dial opens one connection to the API: the socket itself where there is
-// one, else through `docker system dial-stdio`, which knows named pipes, SSH,
-// and TLS.
+// one, NusaShell's own connection to an SSH machine, else `docker system
+// dial-stdio`, which knows named pipes, SSH, and TLS.
 func (c *client) dial(ctx context.Context) (halfCloser, error) {
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
@@ -104,6 +115,16 @@ func (c *client) dial(ctx context.Context) (halfCloser, error) {
 			return nil, unavailable(err)
 		}
 		return conn.(*net.UnixConn), nil
+	}
+	if c.endpoint.MachineID != "" {
+		conn, err := c.hosts.Dial(ctx, c.endpoint.MachineID, c.endpoint.Socket)
+		if errors.Is(err, os.ErrPermission) {
+			return nil, &dservice.DockerCallError{Code: dservice.DockerCodeUnavailable, Err: err} // it says who and where
+		}
+		if err != nil {
+			return nil, unavailable(err)
+		}
+		return conn.(halfCloser), nil
 	}
 	// The command outlives this call: the connection ends it.
 	cmd, err := command(context.Background(), c.endpoint, "system", "dial-stdio")
@@ -220,17 +241,60 @@ func statusOf(err error) int {
 	return 0
 }
 
-// version agrees on the API version once.
-func (c *client) version(ctx context.Context) (string, error) {
+// known answers the agreed version, or why there is none to ask for now.
+func (c *client) known() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.api != "" {
-		return c.api, nil
+	if c.api == "" && c.down != nil && !strings.HasPrefix(c.endpoint.Host, "unix://") && time.Since(c.downAt) < downFor {
+		return "", c.down
 	}
-	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	return c.api, nil
+}
+
+// again has the next call ask a Docker that did not answer a moment ago.
+func (c *client) again() {
+	c.mu.Lock()
+	c.down = nil
+	c.mu.Unlock()
+}
+
+// lost notes a Docker that stopped answering, so the next call asks anew.
+func (c *client) lost(err error) {
+	if dservice.DockerCode(err) != dservice.DockerCodeUnavailable && !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	c.mu.Lock()
+	c.api = ""
+	c.mu.Unlock()
+	c.http.CloseIdleConnections()
+}
+
+// version agrees on the API version once.
+func (c *client) version(ctx context.Context) (string, error) {
+	if api, err := c.known(); api != "" || err != nil {
+		return api, err
+	}
+	select {
+	case c.asking <- struct{}{}:
+		defer func() { <-c.asking }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if api, err := c.known(); api != "" || err != nil {
+		return api, err
+	}
+	// Whoever asked first may give up; the answer is for the others too.
+	ping, cancel := context.WithTimeout(context.WithoutCancel(ctx), dialTimeout)
 	defer cancel()
-	res, err := c.send(ctx, http.MethodGet, "/_ping", nil, nil)
+	res, err := c.send(ping, http.MethodGet, "/_ping", nil, nil)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = unavailable(fmt.Errorf("nothing came back within %d seconds", int(dialTimeout.Seconds())))
+		}
+		c.mu.Lock()
+		c.down, c.downAt = err, time.Now()
+		c.mu.Unlock()
+		c.http.CloseIdleConnections()
 		return "", err
 	}
 	_ = res.Body.Close()
@@ -238,7 +302,9 @@ func (c *client) version(ctx context.Context) (string, error) {
 	if older(maxAPI, api) {
 		api = maxAPI
 	}
-	c.api = api
+	c.mu.Lock()
+	c.api, c.down = api, nil
+	c.mu.Unlock()
 	return api, nil
 }
 
@@ -299,7 +365,11 @@ func (c *client) open(ctx context.Context, method, path string, q url.Values, bo
 	if len(q) > 0 {
 		full += "?" + q.Encode()
 	}
-	return c.send(ctx, method, full, body, header)
+	res, err := c.send(ctx, method, full, body, header)
+	if err != nil {
+		c.lost(err)
+	}
+	return res, err
 }
 
 // call sends in as JSON and reads the answer into out; either may be nil.
@@ -338,6 +408,7 @@ func (c *client) hijack(ctx context.Context, path string, in any) (halfCloser, *
 	}
 	conn, err := c.dial(ctx)
 	if err != nil {
+		c.lost(err)
 		return nil, nil, err
 	}
 	// A stuck Docker is let go with the call that waits for it.

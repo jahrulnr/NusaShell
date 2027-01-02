@@ -929,7 +929,9 @@ that stops using them, or with the machine.
 
 A Docker template's secrets are entries named `docker/<template id>/env/<name>`
 (`docker_templates`, `docker_containers`, and `docker_state`, migration
-`0093`). The rows hold the names only. What is in a container is not in
+`0093`). The rows hold the names only. `docker_hosts` (migration `0094`) keeps
+how other Dockers are reached: an SSH machine's id, or an address and the path
+of the folder with its certificates, never the certificates. What is in a container is not in
 NusaShell's storage and not in its backup: it lives in Docker, as a container
 and a volume that carry NusaShell's label.
 

@@ -458,8 +458,9 @@ type Conn struct {
 	windows bool // the server is Windows OpenSSH: cmd.exe commands, drive paths
 	psShell bool // its sshd DefaultShell is PowerShell, not cmd.exe
 
-	mu   sync.Mutex
-	sftp *sftp.Client
+	mu     sync.Mutex
+	sftp   *sftp.Client
+	docker map[string]string // the socket found for one that was asked for
 }
 
 func (c *Conn) live() bool {

@@ -43,11 +43,13 @@ func (s *cacheSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggr
 // at the request from one that starts when it returns.
 type slowCacheSvc struct {
 	cacheSvc
-	delay time.Duration
+	delay   time.Duration
+	entered time.Time // when the call began
 }
 
 func (s *slowCacheSvc) Send(ctx context.Context, conv *aggregate.Conversation, prov *aggregate.Provider, token, accountID string, m entity.Model, h event.TurnEventHandler) (entity.TextReply, error) {
 	var tr entity.TextReply
+	s.entered = time.Now()
 	select {
 	case <-ctx.Done():
 		return tr, ctx.Err()
@@ -122,22 +124,21 @@ func TestRunTurnReportsWarmCache(t *testing.T) {
 }
 
 // Providers count the cache lifetime from the request, not its end: a call
-// that takes 60ms must not push expiresAt 60ms later. The bound leaves 40ms
-// of slack for the turn's setup before the call.
+// that takes 60ms must not push expiresAt 60ms later. The clock starts before
+// the call does, however long the turn took to get there.
 func TestRunTurnCacheExpiryCountsFromCallStart(t *testing.T) {
 	d, conv := cacheWarmRoom(t, warmCacheConfig(), 3)
 	var gotExpiry time.Time
 	d.CacheWarm = func(_ string, warm WarmCache) { gotExpiry = warm.ExpiresAt }
-	before := time.Now()
+	svc := &slowCacheSvc{cacheSvc: cacheSvc{cacheRead: 100, cacheWrite: 50}, delay: 60 * time.Millisecond}
 	err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{},
-		&slowCacheSvc{cacheRead: 100, cacheWrite: 50, delay: 60 * time.Millisecond},
-		nil, nil, valueobject.TurnOrigin{})
+		svc, nil, nil, valueobject.TurnOrigin{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lifetime := entity.DefaultPromptCacheLifetime
-	if gotExpiry.After(before.Add(lifetime + 40*time.Millisecond)) {
-		t.Fatalf("expiresAt %v is later than call start + %v + 40ms — the clock counted from the call's end", gotExpiry, lifetime)
+	if gotExpiry.After(svc.entered.Add(lifetime)) {
+		t.Fatalf("expiresAt %v is later than call start + %v: the clock counted from the call's end", gotExpiry, lifetime)
 	}
 }
 

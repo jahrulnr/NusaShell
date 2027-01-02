@@ -1,11 +1,14 @@
 package appdocker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +25,7 @@ type box struct {
 	open sync.Mutex
 
 	// The rest is guarded by App.mu.
+	mine  bool // this server worked with it
 	up    bool // it was started from here
 	holds int  // commands, terminals, and ports that keep it running
 	used  time.Time
@@ -31,6 +35,8 @@ type box struct {
 	// note is told to the thread with its next command, once.
 	note  string
 	ports []*port
+	// state is what Docker said last, shown while it takes its time.
+	state string
 }
 
 func (a *App) box(id string) *box {
@@ -80,8 +86,11 @@ type ContainerView struct {
 	SetupLog     string                     `json:"setupLog,omitempty"`
 	Threads      []Thread                   `json:"threads"`
 	Ports        []PortView                 `json:"ports"`
-	// Endpoint names its Docker when that is not the one in use.
-	Endpoint  string    `json:"endpoint,omitempty"`
+	// HostID is the saved host it is on, empty on this computer.
+	HostID string `json:"hostId,omitempty"`
+	// Host names the Docker it is on when that is a saved host, or another
+	// one of this computer than the one in use.
+	Host      string    `json:"host,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UsedAt    time.Time `json:"usedAt"`
 }
@@ -108,19 +117,22 @@ func (a *App) Containers(ctx context.Context) ([]ContainerView, error) {
 	for _, t := range templates {
 		names[t.ID()] = t.Spec().Name
 	}
-	current, err := a.current(ctx)
+	place, err := a.places(ctx)
 	if err != nil {
 		return nil, err
 	}
+	current := ""
+	if slices.ContainsFunc(list, func(c aggregate.DockerContainer) bool { return !onHost(c.Endpoint()) }) {
+		if current, err = a.current(ctx); err != nil {
+			return nil, err
+		}
+	}
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, 8)
 	for i, c := range list {
 		wg.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
 			out[i] = a.containerView(ctx, c, names[c.TemplateID()], threads[c.ID()])
-			if c.Endpoint() != current {
-				out[i].Endpoint = c.Endpoint()
+			if out[i].Host = place(c.Endpoint()); out[i].Host == "" && c.Endpoint() != current {
+				out[i].Host = c.Endpoint()
 			}
 		})
 	}
@@ -131,7 +143,7 @@ func (a *App) Containers(ctx context.Context) ([]ContainerView, error) {
 func (a *App) containerView(ctx context.Context, c aggregate.DockerContainer, template string, threads []Thread) ContainerView {
 	v := ContainerView{ID: c.ID(), Name: c.Name(), TemplateID: c.TemplateID(), TemplateName: template, State: ContainerNew,
 		Settings: settingsView(c.Settings()), Setup: c.Setup(), SetupLog: c.SetupLog(), Threads: threads,
-		Ports: a.openPorts(c.ID()), CreatedAt: c.CreatedAt(), UsedAt: c.UsedAt()}
+		HostID: hostID(c.Endpoint()), Ports: a.openPorts(c.ID()), CreatedAt: c.CreatedAt(), UsedAt: c.UsedAt()}
 	if v.Threads == nil {
 		v.Threads = []Thread{}
 	}
@@ -146,18 +158,56 @@ func (a *App) containerView(ctx context.Context, c aggregate.DockerContainer, te
 	if !c.Made() {
 		return v
 	}
-	p, err := a.d.Engine.Presence(ctx, c)
-	switch {
-	case err != nil:
-		v.State = ContainerUnknown
-	case !p.Container:
-		v.State = ContainerMissing
-	case p.Running:
-		v.State = ContainerRunning
-	default:
-		v.State = ContainerStopped
-	}
+	v.State = a.state(ctx, c)
 	return v
+}
+
+// stateWait is how long a list waits for one Docker. A far one that takes
+// longer is shown as it was, and announced when it turns out otherwise.
+const stateWait = 2 * time.Second
+
+func (a *App) state(ctx context.Context, c aggregate.DockerContainer) string {
+	b := a.box(c.ID())
+	told := make(chan string, 1)
+	go func() {
+		p, err := a.d.Engine.Presence(a.ctx, c)
+		state := ContainerStopped
+		switch {
+		case err != nil:
+			state = ContainerUnknown
+		case !p.Container:
+			state = ContainerMissing
+		case p.Running:
+			state = ContainerRunning
+		}
+		a.mu.Lock()
+		changed := b.state != state
+		b.state = state
+		a.mu.Unlock()
+		select {
+		case told <- state:
+		default: // the list went on without it
+			if changed {
+				a.d.Changed(c.ID())
+			}
+		}
+	}()
+	late := time.NewTimer(stateWait)
+	defer late.Stop()
+	select {
+	case state := <-told:
+		return state
+	case <-late.C:
+	case <-ctx.Done():
+	}
+	select {
+	case told <- "": // from here on the answer is announced
+	case state := <-told:
+		return state
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return cmp.Or(b.state, ContainerUnknown)
 }
 
 // Container answers one container.
@@ -174,7 +224,11 @@ func (a *App) Container(ctx context.Context, id string) (ContainerView, error) {
 	if t, err := a.d.Store.Template(ctx, c.TemplateID()); err == nil {
 		name = t.Spec().Name
 	}
-	return a.containerView(ctx, c, name, threads[id]), nil
+	v := a.containerView(ctx, c, name, threads[id])
+	if place, err := a.places(ctx); err == nil {
+		v.Host = place(c.Endpoint())
+	}
+	return v, nil
 }
 
 // CreateContainer makes a container of a template. Docker is asked for it
@@ -184,7 +238,7 @@ func (a *App) CreateContainer(ctx context.Context, templateID, name string) (Con
 	if err != nil {
 		return ContainerView{}, err
 	}
-	endpoint, err := a.current(ctx)
+	endpoint, err := a.target(ctx, t)
 	if err != nil {
 		return ContainerView{}, err
 	}
@@ -213,7 +267,7 @@ func (a *App) CreateContainer(ctx context.Context, templateID, name string) (Con
 	if err := a.d.Store.PutContainer(ctx, c); err != nil {
 		return ContainerView{}, err
 	}
-	return a.containerView(ctx, c, t.Spec().Name, nil), nil
+	return a.Container(ctx, c.ID())
 }
 
 // freeName answers "Go 1", "Go 2", … whichever is not taken.
@@ -310,6 +364,9 @@ func (a *App) secrets(ctx context.Context, c aggregate.DockerContainer) (map[str
 
 // ensure brings the container up. Callers hold b.open.
 func (a *App) ensure(ctx context.Context, c aggregate.DockerContainer, b *box) (aggregate.DockerContainer, error) {
+	a.mu.Lock()
+	b.mine = true
+	a.mu.Unlock()
 	if c.Settings().Internet {
 		p, err := a.d.Engine.Presence(ctx, c)
 		if err != nil {
@@ -567,15 +624,47 @@ func (a *App) Usage(ctx context.Context) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	ids := make([]string, len(templates))
-	for i, t := range templates {
-		ids[i] = t.ID()
-	}
-	u, err := a.d.Engine.Usage(ctx, endpoint, ids)
+	hosts, err := a.d.Store.Hosts(ctx)
 	if err != nil {
-		return Usage{}, Answer(err)
+		return Usage{}, err
 	}
-	return Usage{Templates: u.Images, Containers: u.Containers, Cache: u.Cache}, nil
+	on := map[string][]string{endpoint: {}}
+	for _, h := range hosts {
+		on[h.Endpoint()] = nil
+	}
+	for _, t := range templates {
+		at := endpoint
+		if id := t.Spec().HostID; id != "" {
+			at = aggregate.DockerHostPrefix + id
+		}
+		on[at] = append(on[at], t.ID())
+	}
+	out := Usage{Templates: map[string]int64{}, Containers: map[string]int64{}}
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		errs []error
+	)
+	for at, ids := range on {
+		wg.Go(func() {
+			u, err := a.d.Engine.Usage(ctx, at, ids)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			maps.Copy(out.Templates, u.Images)
+			maps.Copy(out.Containers, u.Containers)
+			out.Cache += u.Cache
+		})
+	}
+	wg.Wait()
+	// One that does not answer leaves its own sizes out, not the others'.
+	if len(errs) == len(on) {
+		return Usage{}, Answer(errs[0])
+	}
+	return out, nil
 }
 
 // unusedFor is how long a container nobody ever worked in stays listed.
@@ -592,24 +681,11 @@ func (a *App) stopIdle(now time.Time) {
 		}
 	}
 	a.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, id := range due {
-		c, err := a.d.Store.Container(a.ctx, id)
-		if err != nil {
-			continue
-		}
-		if err := a.stop(a.ctx, c); err != nil {
-			slog.Warn("an unused container could not be stopped", "container", id, "err", err)
-			continue
-		}
-		a.mu.Lock()
-		used := a.boxes[id].used
-		a.mu.Unlock()
-		rec := c.Record()
-		rec.UsedAt = used
-		if c, err := aggregate.RestoreDockerContainer(rec); err == nil {
-			_ = a.d.Store.PutContainer(a.ctx, c)
-		}
+		wg.Go(func() { a.stopUnused(id) })
 	}
+	wg.Wait()
 	list, err := a.d.Store.Containers(a.ctx)
 	if err != nil {
 		return
@@ -630,6 +706,25 @@ func (a *App) stopIdle(now time.Time) {
 	}
 }
 
+func (a *App) stopUnused(id string) {
+	c, err := a.d.Store.Container(a.ctx, id)
+	if err != nil {
+		return
+	}
+	b := a.box(id)
+	if err := a.stop(a.ctx, c); err != nil {
+		slog.Warn("an unused container could not be stopped", "container", id, "err", err)
+		return
+	}
+	rec := c.Record()
+	a.mu.Lock()
+	rec.UsedAt = b.used
+	a.mu.Unlock()
+	if c, err := aggregate.RestoreDockerContainer(rec); err == nil {
+		_ = a.d.Store.PutContainer(a.ctx, c)
+	}
+}
+
 // stopLeftovers stops containers a server that was killed left running: the
 // commands in them have nobody to answer to. One that is in use already
 // belongs to this server.
@@ -639,21 +734,28 @@ func (a *App) stopLeftovers() {
 		slog.Warn("containers could not be listed", "err", err)
 		return
 	}
+	// Side by side, so a host that is off holds up nobody.
+	var wg sync.WaitGroup
 	for _, c := range list {
-		if !c.Made() {
-			continue
+		if c.Made() {
+			wg.Go(func() { a.stopLeftover(c) })
 		}
-		p, err := a.d.Engine.Presence(a.ctx, c)
-		if err != nil || !p.Running {
-			continue
-		}
-		a.mu.Lock()
-		mine := a.boxes[c.ID()] != nil
-		a.mu.Unlock()
-		if !mine {
-			if err := a.stop(a.ctx, c); err != nil {
-				slog.Warn("a container left running could not be stopped", "container", c.ID(), "err", err)
-			}
+	}
+	wg.Wait()
+}
+
+func (a *App) stopLeftover(c aggregate.DockerContainer) {
+	p, err := a.d.Engine.Presence(a.ctx, c)
+	if err != nil || !p.Running {
+		return
+	}
+	a.mu.Lock()
+	b := a.boxes[c.ID()]
+	mine := b != nil && b.mine
+	a.mu.Unlock()
+	if !mine {
+		if err := a.stop(a.ctx, c); err != nil {
+			slog.Warn("a container left running could not be stopped", "container", c.ID(), "err", err)
 		}
 	}
 }

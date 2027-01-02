@@ -22,6 +22,9 @@ func (e *Engine) Build(ctx context.Context, endpoint, template, dockerfile strin
 	if err != nil {
 		return dservice.DockerImage{}, err
 	}
+	if _, err := c.version(ctx); err != nil {
+		return dservice.DockerImage{}, err
+	}
 	// --pull picks up the base image's security updates.
 	err = c.run(ctx, strings.NewReader(dockerfile), log, "build", "--pull",
 		"--label", labelManaged+"=true", "--label", labelTemplate+"="+template, "-t", imageTag(template)+":next", "-")
@@ -74,7 +77,16 @@ func (c *client) tag(ctx context.Context, image, template, tag string) error {
 // run runs the docker command with its output in log; the error is what it
 // said last.
 func (c *client) run(ctx context.Context, stdin io.Reader, log io.Writer, args ...string) error {
-	cmd, err := command(ctx, c.endpoint, args...)
+	e := c.endpoint
+	if e.MachineID != "" {
+		r, err := c.relay()
+		if err != nil {
+			return err
+		}
+		defer r.close()
+		e = r.endpoint
+	}
+	cmd, err := command(ctx, e, args...)
 	if err != nil {
 		return err
 	}

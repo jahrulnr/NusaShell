@@ -124,7 +124,10 @@ type DockerTemplateSpec struct {
 	Name       string
 	Dockerfile string
 	Image      string
-	Settings   DockerSettings
+	// HostID is the saved Docker host it is built on and its containers run
+	// on; empty is the Docker of this computer.
+	HostID   string
+	Settings DockerSettings
 }
 
 // Source is what the template's image is made from.

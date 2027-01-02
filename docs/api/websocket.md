@@ -77,7 +77,7 @@ upgrade — it does not define frames.
   `browser-profile` (a browser profile — written, cleared, or deleted;
   the profile's name only), `ssh-target` (a machine threads run on
   over SSH — added, edited, or removed; a check changes nothing),
-  `docker-template`, and `docker-container` (added, edited, or removed;
+  `docker-host`, `docker-template`, and `docker-container` (added, edited, or removed;
   also a container that stopped, or a port opened or closed; one started or
   stopped outside NusaShell is not noticed).
   Payloads are identifiers only, never content. It carries no `seq`,
@@ -91,7 +91,8 @@ upgrade — it does not define frames.
   `GET /api/plugins`, `GET /api/projects`, `GET /api/skills`,
   `GET /api/settings`, `GET /api/profile`, `GET /api/browser/logins`,
   `GET /api/browser/profiles`, `GET /api/ssh-targets`,
-  `GET /api/docker/templates`, `GET /api/docker/containers` — when it next looks.
+  `GET /api/docker/hosts`, `GET /api/docker/templates`,
+  `GET /api/docker/containers` — when it next looks.
   `offline.install` is the same kind of broadcast for the offline speech
   install's progress — see [Offline install](#offline-install).
   `computer.install` is the same kind of broadcast for the Optimus
@@ -870,7 +871,7 @@ carries no `seq`, is never journaled, and has no top-level
   `"memory-suggestion"`, `"automation"`, `"watcher"`, `"persona"`,
   `"fusion"`, `"agent"`, `"mcp-server"`, `"contact"`, `"plugin"`,
   `"project"`, `"skill"`, `"setting"`, `"profile"`, `"browser-login"`,
-  `"browser-profile"`, `"ssh-target"`, `"docker-template"`,
+  `"browser-profile"`, `"ssh-target"`, `"docker-host"`, `"docker-template"`,
   `"docker-container"`, or `"exec-sessions"`.
 - `id` — the changed resource: the conversation id, the ticket id, the
   provider id, the memory or learned-line id, the suggestion id, the
