@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -466,4 +467,115 @@ func TestMessageDeclaresWhoseContentTheDiffCarries(t *testing.T) {
 			t.Fatalf("err = %v, model calls = %d", err, r.text.calls)
 		}
 	})
+}
+
+// gitRun runs git inside dir for the real-repository test.
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+// stagedRepo makes a repository with one commit and one staged change, so
+// Message reads real git output through the host adapter.
+func stagedRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	gitRun(t, dir, "init", "--quiet")
+	gitRun(t, dir, "config", "user.email", "test@example.invalid")
+	gitRun(t, dir, "config", "user.name", "NusaShell Test")
+	gitRun(t, dir, "config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, dir, "add", "a.txt")
+	gitRun(t, dir, "commit", "--quiet", "-m", "base")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, dir, "add", "a.txt")
+	return dir
+}
+
+// The owner's own repository goes through the real git adapter, whose value
+// is not comparable: asking for a message must not compare adapters, and the
+// staged diff declares the projects whose folders it comes from.
+func TestMessageOnTheOwnersRepository(t *testing.T) {
+	dir := stagedRepo(t)
+	inside, err := aggregate.NewProject("p_inside", "Inside", []string{filepath.Join(dir, "sub")}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	places := &fakePlaces{roots: []string{dir}}
+	text := &fakeText{answer: "Describe the widget", window: 1_000_000}
+	projects := &fakeProjects{list: []aggregate.Project{*inside}}
+	app := New(Options{Git: gitlocal.Local{}, Places: places, Text: text, Projects: projects})
+	got, err := app.Message(context.Background(), thread, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "Describe the widget" {
+		t.Fatalf("message = %q", got)
+	}
+	if !text.declared || !slices.Equal(text.content, []string{inside.ID()}) {
+		t.Fatalf("declared %v %q, want %q", text.declared, text.content, []string{inside.ID()})
+	}
+}
+
+// A container's repository is not a folder here: its diff declares the
+// container's own project — and no project at all when it has none — never
+// the host projects a same-named path would match.
+func TestMessageInAContainerDeclaresItsOwnProject(t *testing.T) {
+	project := func(id, dir string) aggregate.Project {
+		t.Helper()
+		p, err := aggregate.NewProject(id, id, []string{dir}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *p
+	}
+	// A host project on the same path the container reports: it must not be
+	// declared for the container's diff.
+	overlap := project("p_host", "/workspace")
+
+	for _, tc := range []struct {
+		name      string
+		projectID string
+		want      []string
+	}{
+		{"with a project", "p_container", []string{"p_container"}},
+		{"without a project", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &fakeGit{located: map[string]dservice.GitRepo{}, locateErr: map[string]error{}, contents: map[dservice.GitRevision]dservice.GitFile{}}
+			container := &fakeGit{
+				located:   map[string]dservice.GitRepo{"/workspace": {Root: "/workspace"}},
+				locateErr: map[string]error{},
+				contents:  map[dservice.GitRevision]dservice.GitFile{},
+			}
+			container.stagedOut = "diff --git a/a b/a\n"
+			container.statuses = []dservice.GitStatus{status()}
+			places := &fakePlaces{roots: []string{"/workspace"}, container: "dkr_1", projectID: tc.projectID}
+			text := &fakeText{answer: "Add a", window: 1_000_000}
+			projects := &fakeProjects{list: []aggregate.Project{overlap}}
+			app := New(Options{
+				Git:       host,
+				Container: func(context.Context, string) (dservice.Git, error) { return container, nil },
+				Places:    places, Text: text, Projects: projects,
+			})
+			got, err := app.Message(context.Background(), thread, "/workspace")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != "Add a" {
+				t.Fatalf("message = %q", got)
+			}
+			if !text.declared || !slices.Equal(text.content, tc.want) {
+				t.Fatalf("declared %v %q, want %q", text.declared, text.content, tc.want)
+			}
+		})
+	}
 }

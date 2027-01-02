@@ -1,13 +1,13 @@
 package toolfile
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"strings"
 	"unicode/utf8"
 
@@ -93,8 +93,27 @@ func (r mediaRoute) attachOrRead(ctx context.Context, call entity.ToolCall, path
 	if err != nil {
 		return dservice.ToolResult{}, err
 	}
+	// A room attachment the turn's reader recognizes answers from memory:
+	// its bytes were verified by the provider, so no workspace session or
+	// host handle is opened for them. An unmatched path falls through to
+	// the ordinary route unchanged.
+	if paths.IsAbs(path) {
+		if reader, ok := dservice.RoomAttachmentReaderFrom(ctx); ok {
+			data, attachmentURI, matched, err := reader.ReadRoomAttachment(ctx, path)
+			if err != nil {
+				return dservice.ToolResult{}, err
+			}
+			if matched {
+				prefix := data
+				if len(prefix) > 512 {
+					prefix = prefix[:512]
+				}
+				return r.attachOrReadOpen(ctx, call, path, attachmentURI, bytes.NewReader(data[len(prefix):]), int64(len(data)), prefix)
+			}
+		}
+	}
 	var f io.ReadCloser
-	var info fs.FileInfo
+	var size int64
 	var uri string
 	// A confined contact's absolute path goes through the same os.Root
 	// session relative paths do — the kernel resolves symlinks and `..`
@@ -105,7 +124,7 @@ func (r mediaRoute) attachOrRead(ctx context.Context, call entity.ToolCall, path
 		if err != nil {
 			return dservice.ToolResult{}, fmt.Errorf("%q is not a readable regular file: %w", path, err)
 		}
-		f, info, uri = file, stat, r.workspace.HostURI(path)
+		f, size, uri = file, stat.Size(), r.workspace.HostURI(path)
 	} else {
 		root, rel, err := callRoot(ctx, r.workspace, r.root, path)
 		if err != nil {
@@ -120,7 +139,7 @@ func (r mediaRoute) attachOrRead(ctx context.Context, call entity.ToolCall, path
 		if err != nil {
 			return dservice.ToolResult{}, fmt.Errorf("%q is not a readable regular file: %w", path, err)
 		}
-		f, info, uri = file, stat, root.AttachmentURI(rel)
+		f, size, uri = file, stat.Size(), root.AttachmentURI(rel)
 	}
 	defer func() {
 		if closeErr := f.Close(); retErr == nil {
@@ -136,15 +155,15 @@ func (r mediaRoute) attachOrRead(ctx context.Context, call entity.ToolCall, path
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return dservice.ToolResult{}, err
 	}
-	return r.attachOrReadOpen(ctx, call, path, uri, f, info, prefix[:n])
+	return r.attachOrReadOpen(ctx, call, path, uri, f, size, prefix[:n])
 }
 
 // attachOrReadOpen routes a payload from a handle the caller already opened and
 // sniffed. One read serves the decision and the payload alike, so a path is
 // resolved once and the bytes the tool judged are the bytes it hands over — a
-// second open could read a different file. The caller owns f; nothing here
-// closes it.
-func (r mediaRoute) attachOrReadOpen(ctx context.Context, call entity.ToolCall, path, uri string, f io.Reader, info fs.FileInfo, prefix []byte) (dservice.ToolResult, error) {
+// second open could read a different file. size is the payload's length as the
+// caller observed it. The caller owns f; nothing here closes it.
+func (r mediaRoute) attachOrReadOpen(ctx context.Context, call entity.ToolCall, path, uri string, f io.Reader, size int64, prefix []byte) (dservice.ToolResult, error) {
 	mediaType := media.SniffMediaType(prefix, path)
 	att, err := valueobject.NewAttachment(uri, mediaType)
 	if err != nil {
@@ -152,13 +171,13 @@ func (r mediaRoute) attachOrReadOpen(ctx context.Context, call entity.ToolCall, 
 	}
 	modality := att.Modality()
 	if modality == enum.ModalityText {
-		return r.readText(call, prefix, f, info, path)
+		return r.readText(call, prefix, f, size, path)
 	}
-	// Cap by modality from the stat, before the reference is handed out —
+	// Cap by modality from the size, before the reference is handed out —
 	// adapters resolve file:// by reading the file at send time, so an
 	// oversized payload would otherwise fail late and less legibly.
 	limit := wire.MaxAttachmentBytes(modality)
-	if info.Size() > limit {
+	if size > limit {
 		return dservice.ToolResult{}, fmt.Errorf("%q exceeds the %d MiB limit for %s media", path, limit>>20, modality)
 	}
 	if accepted, known := dservice.ModelAccepts(ctx, modality); known && !accepted {
@@ -171,9 +190,9 @@ func (r mediaRoute) attachOrReadOpen(ctx context.Context, call entity.ToolCall, 
 // UTF-8 checked and paged to the call's output budget. read_media carries no
 // paging inputs, so it answers with the first page and the note read_file
 // would have left.
-func (r mediaRoute) readText(call entity.ToolCall, prefix []byte, f io.Reader, info fs.FileInfo, path string) (dservice.ToolResult, error) {
-	if info.Size() > readFileMax {
-		return dservice.ToolResult{}, fmt.Errorf("%q is too large to page through (%d bytes > %d MiB) — read parts of it with exec (sed -n, head, tail)", path, info.Size(), readFileMax>>20)
+func (r mediaRoute) readText(call entity.ToolCall, prefix []byte, f io.Reader, size int64, path string) (dservice.ToolResult, error) {
+	if size > readFileMax {
+		return dservice.ToolResult{}, fmt.Errorf("%q is too large to page through (%d bytes > %d MiB) — read parts of it with exec (sed -n, head, tail)", path, size, readFileMax>>20)
 	}
 	rest, err := io.ReadAll(io.LimitReader(f, readFileMax+1-int64(len(prefix))))
 	if err != nil {

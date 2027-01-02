@@ -51,3 +51,21 @@ type Uploads interface {
 type ImportUploadResolver interface {
 	ResolveImportUpload(ctx context.Context, id, file string) (a valueobject.Attachment, ok bool, err error)
 }
+
+// PinnedUploadReader reads back the stored bytes one attachment pins by
+// sha256. The caller has already established that the attachment belongs
+// to the current room; the implementation establishes only the validity
+// and identity of the stored upload bytes — the canonical file:// URI,
+// the stored metadata pin, and the digest of the bytes returned.
+type PinnedUploadReader interface {
+	ReadPinnedUpload(ctx context.Context, attachment valueobject.Attachment) (data []byte, err error)
+}
+
+// UploadPreviewReader reads one stored upload's verified bytes and its
+// recorded name and media type by id — the owner-facing preview read. It
+// establishes the same confined, pin-verified identity the pinned read
+// does, never a caller-supplied path; a store that cannot serve it simply
+// does not implement the port.
+type UploadPreviewReader interface {
+	ReadPreviewUpload(ctx context.Context, id string) (data []byte, name string, mediaType string, err error)
+}

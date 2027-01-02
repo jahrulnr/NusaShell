@@ -21,6 +21,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	coretext "github.com/jahrulnr/nusashell/infrastructure/service/core/text"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // Transient upstream failures earn one provider call plus this many
@@ -1362,6 +1363,11 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 	if d.SummaryTool != nil {
 		summaryName = d.SummaryTool.Schema().Name()
 	}
+	// A permitted channel turn's file tools may read the room's own
+	// uploads through this reader; every other turn gets nil and the
+	// ordinary path policy. It is bound per tool execution below, never
+	// on the turn's context.
+	roomReader := d.roomAttachmentReader(ctx, conv)
 	for _, call := range pendingCalls(*last) {
 		if err := ctx.Err(); err != nil {
 			cause := interruptCause(ctx, err)
@@ -1651,6 +1657,7 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 				res, err := func() (res dservice.ToolResult, err error) {
 					defer func() {
 						if r := recover(); r != nil {
+							serverlog.ReportPanic("job.Deps.finishPending", r)
 							log := d.Log
 							if log == nil {
 								log = slog.Default()
@@ -1659,7 +1666,11 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 							err = apperror.New(500, "the tool hit an internal bug (panic); the stack trace is in the server log", fmt.Errorf("panic: %v", r))
 						}
 					}()
-					return tool.Execute(deadlineCtx, call, emit)
+					callCtx := deadlineCtx
+					if roomReader != nil {
+						callCtx = dservice.WithRoomAttachmentReader(callCtx, roomReader)
+					}
+					return tool.Execute(callCtx, call, emit)
 				}()
 				deadlineStop()
 				ranTool = hookTarget{Name: call.Name(), Input: call.Input()}

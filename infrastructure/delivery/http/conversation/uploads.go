@@ -1,11 +1,15 @@
 package conversation
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -14,11 +18,13 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// Uploader keeps files the owner attaches before sending.
+// Uploader keeps files the owner attaches before sending and serves them
+// back for preview.
 // *appconversation.ConversationApp satisfies it.
 type Uploader interface {
 	Upload(ctx context.Context, name, mediaType string, data []byte) (appconversation.Upload, error)
 	UploadFromFile(ctx context.Context, p appconversation.Place, path string) (appconversation.Upload, error)
+	ReadPreviewUpload(ctx context.Context, id string) (data []byte, name string, mediaType string, err error)
 }
 
 // upload takes one multipart "file", or a JSON {path} naming a file in the
@@ -74,4 +80,29 @@ func uploadPath(svc Uploader, c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"upload": up})
+}
+
+// uploadPreview serves one stored upload by id — the request never names
+// a path — with the same headers and range behavior every owner file
+// preview gets.
+func uploadPreview(svc Uploader) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		data, name, mediaType, err := svc.ReadPreviewUpload(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			transport.RespondError(c, err)
+			return
+		}
+		head := data
+		if len(head) > 512 {
+			head = head[:512]
+		}
+		transport.ServeFileHeaders(c.Writer.Header(), name, mediaType, head, c.Query("download") == "1")
+		c.Writer.Header().Set("Cache-Control", "no-cache")
+		// The verified bytes' digest is the ETag: stable across requests,
+		// and ServeContent's If-Range check compares it strongly. A zero
+		// modtime keeps Last-Modified — and date-based conditionals — out.
+		sum := sha256.Sum256(data)
+		c.Writer.Header().Set("Etag", `"`+hex.EncodeToString(sum[:])+`"`)
+		http.ServeContent(c.Writer, c.Request, name, time.Time{}, bytes.NewReader(data))
+	}
 }

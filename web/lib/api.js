@@ -141,6 +141,11 @@ export const placeFileURL = (r, path, place) => r.id
   ? fileURL(r.id, path)
   : '/api/files?' + new URLSearchParams({ ...place, path });
 
+// uploadPreviewURL is where a stored upload's verified bytes are served
+// for preview — by id only, so a restored draft chip and a fresh upload
+// share one address and no blob URL has to persist.
+export const uploadPreviewURL = (id) => `/api/uploads/${encodeURIComponent(id)}`;
+
 // linkedFileURL is the files-API URL a link or picture inside a previewed
 // document resolves through: the document's own route and place params,
 // the link as path, and the document's path as from — the server joins a

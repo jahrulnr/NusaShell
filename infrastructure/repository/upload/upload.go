@@ -112,9 +112,12 @@ func (s *Store) Get(ctx context.Context, id string) (valueobject.Attachment, err
 // attachment() writes file://<root>/<id>/<file>, so the id is the first
 // segment under the root and the file name must be the one meta.json
 // recorded — a URI that only shares the directory is not this upload's
-// attachment. A missing upload answers ok=false, not an error: the
-// queue's draft restore reports it in missing rather than failing the
-// list.
+// attachment. ok=true only when the upload still passes the same
+// verified read the preview endpoint serves — the confined opens and
+// the payload digest against the stored pin — so a missing, linked, or
+// tampered payload restores as gone. A missing upload answers ok=false,
+// not an error: the queue's draft restore reports it in missing rather
+// than failing the list.
 func (s *Store) StoredRef(ctx context.Context, uri string) (drepo.StoredRef, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return drepo.StoredRef{}, false, err
@@ -131,7 +134,7 @@ func (s *Store) StoredRef(ctx context.Context, uri string) (drepo.StoredRef, boo
 	if valueobject.ValidID(id) != nil || !strings.HasPrefix(id, "u_") {
 		return drepo.StoredRef{}, false, nil
 	}
-	dir, m, err := s.load(ctx, id)
+	data, m, err := s.readStoredUpload(ctx, id, nil, "upload")
 	if err != nil {
 		if apperror.As(err).StatusCode() == apperror.StatusNotFound {
 			return drepo.StoredRef{}, false, nil
@@ -141,11 +144,7 @@ func (s *Store) StoredRef(ctx context.Context, uri string) (drepo.StoredRef, boo
 	if filepath.Base(filepath.Clean(path)) != m.File {
 		return drepo.StoredRef{}, false, nil
 	}
-	var size int64
-	if info, err := os.Stat(filepath.Join(dir, m.File)); err == nil {
-		size = info.Size()
-	}
-	return drepo.StoredRef{ID: id, Name: m.Name, MediaType: m.MediaType, Size: size}, true, nil
+	return drepo.StoredRef{ID: id, Name: m.Name, MediaType: m.MediaType, Size: int64(len(data))}, true, nil
 }
 
 // Read returns an upload's stored bytes and media type.

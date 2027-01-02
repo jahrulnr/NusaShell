@@ -34,7 +34,8 @@ type Places interface {
 // or a container's own.
 type repository struct {
 	dservice.GitRepo
-	git dservice.Git
+	git       dservice.Git
+	container bool
 	// project is the thread's project when the files are in a container.
 	project string
 }
@@ -545,7 +546,7 @@ func (a *App) Message(request context.Context, p appconversation.Place, root str
 		return "", err
 	}
 	owners := dservice.ProjectsHolding(projects, listed, repo.Root)
-	if repo.git != a.git {
+	if repo.container {
 		// A path in a container says nothing about a folder here.
 		owners = nil
 		if repo.project != "" {
@@ -607,7 +608,7 @@ func (a *App) locate(ctx context.Context, p appconversation.Place, root string) 
 	if err != nil {
 		return "", repository{}, err
 	}
-	out := repository{git: git}
+	out := repository{git: git, container: at.Container != ""}
 	if at.Container != "" {
 		out.project = at.ProjectID
 	}

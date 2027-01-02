@@ -232,7 +232,7 @@ func contactReplayFilter(ctx context.Context, driver EnvironmentDriver) func(ent
 		if hideMemory && (tc.Name() == "memory" || tc.Name() == "owner" || strings.HasPrefix(tc.Name(), "memory_")) {
 			return false
 		}
-		if hideWorkspace && tc.Name() == "project_context" {
+		if hideWorkspace && (tc.Name() == "project_context" || tc.Name() == "read_file" || tc.Name() == "read_media") {
 			return false
 		}
 		if tc.Name() == builtinInventoryTool {
@@ -246,13 +246,20 @@ func contactReplayFilter(ctx context.Context, driver EnvironmentDriver) func(ent
 // replay: the committed head's section-change reminders carry canonical
 // room context — project text, the workspace binding, catalog deltas —
 // that the turn's fresh-rendered prompt already covers within its grant.
-// Live history keeps them; only this turn's view hides them.
+// A compaction checkpoint summarizes everything before it, including
+// tool reads the contact may not repeat, so a grant without workspace
+// reads never sees one either. Live history keeps them all; only this
+// turn's view hides them.
 func contactMessageFilter(ctx context.Context) func(entity.Message) bool {
 	rules, scoped := dservice.ContactAccessFrom(ctx)
 	if !scoped || rules.Unrestricted() {
 		return nil
 	}
+	hideCompaction := !rules.AllowsTool(valueobject.AccessReadWorkspace)
 	return func(m entity.Message) bool {
+		if hideCompaction && m.UserType() == enum.LLMUserTypeCompaction {
+			return false
+		}
 		return !m.Reminder()
 	}
 }

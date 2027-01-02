@@ -288,7 +288,7 @@ func NewHandler(d Deps) *gin.Engine {
 	// send them through NoRoute instead, which the guard still covers.
 	r.RedirectTrailingSlash = false
 	r.RedirectFixedPath = false
-	r.Use(slowRequests(), recoverProblem(), guard(d.Authorities), authboundary.Middleware(d.Auth))
+	r.Use(recoverProblem(), slowRequests(), guard(d.Authorities), authboundary.Middleware(d.Auth))
 
 	api := r.Group("/api")
 	system.Register(api, system.Deps{Shutdown: d.Shutdown})

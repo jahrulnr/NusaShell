@@ -26,6 +26,7 @@ import (
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 	"github.com/jahrulnr/nusashell/infrastructure/worker"
 )
 
@@ -280,6 +281,11 @@ type Deps struct {
 	// Contacts re-resolves and quotas channel-carried turns. Nil refuses
 	// them: a channel input without contact access cannot be verified.
 	Contacts ContactAccess
+	// Uploads is the owner upload store a permitted channel turn's file
+	// tools may read room-referenced attachments from. It serves the
+	// exception only when it also implements drepo.PinnedUploadReader;
+	// anything else leaves the ordinary path policy unchanged.
+	Uploads drepo.Uploads
 	// ChannelProgress hears each stretch of answer text a channel turn says
 	// before it goes on working (ADR-0015 §9). The text the turn closes with is
 	// not reported here: that is the reply its channel fact carries. It is
@@ -364,6 +370,7 @@ func (j *Base) IsPreempt() bool { return false }
 // gets the success it earned, not the sentinel.
 func (j *Base) finish(err *error) {
 	if r := recover(); r != nil {
+		serverlog.ReportPanic("job.Base.finish", r)
 		slog.Error("job panicked", "conversation", j.convID, "panic", r, "stack", string(debug.Stack()))
 		*err = apperror.New(500, "NusaShell hit an internal bug (panic) while running this turn; the stack trace is in the server log", fmt.Errorf("panic: %v", r))
 	}

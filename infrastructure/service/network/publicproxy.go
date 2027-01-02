@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/jahrulnr/nusashell/infrastructure/system/serverlog"
 )
 
 // proxyRefusal answers every request the proxy cannot or must not carry:
@@ -61,7 +63,7 @@ func startPublicProxy(dial func(ctx context.Context, network, address string) (n
 			},
 		},
 	}
-	p.srv = &http.Server{Handler: p, ReadHeaderTimeout: 30 * time.Second}
+	p.srv = &http.Server{Handler: serverlog.RecoverHTTP(p), ReadHeaderTimeout: 30 * time.Second}
 	go func() { _ = p.srv.Serve(ln) }()
 	return p, nil
 }

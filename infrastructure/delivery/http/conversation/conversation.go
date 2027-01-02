@@ -227,6 +227,7 @@ func Register(api *gin.RouterGroup, d Deps) {
 	}
 	if d.Uploads != nil {
 		api.POST("/uploads", upload(d.Uploads))
+		api.GET("/uploads/:id", uploadPreview(d.Uploads))
 	}
 	if d.Views != nil {
 		registerViews(api, d.Views)
