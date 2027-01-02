@@ -120,11 +120,6 @@ func (app *ConversationApp) ImportAgentSession(ctx context.Context, agentID, ses
 		return SessionImport{}, err
 	}
 	id := sessionRoomID(agentID, sessionID)
-	release, err := app.reserveImportRooms(id)
-	if err != nil {
-		return SessionImport{}, err
-	}
-	defer release()
 	infos, err := deps.Convs.List(ctx)
 	if err != nil {
 		return SessionImport{}, err
@@ -183,7 +178,6 @@ func (app *ConversationApp) ImportAgentSession(ctx context.Context, agentID, ses
 	if err := importer.ImportLive(context.WithoutCancel(ctx), room, nil); err != nil {
 		return SessionImport{}, err
 	}
-	release()
 	app.notifyChanged(id)
 	return SessionImport{ID: id, Title: room.Title, MessageCount: len(messages) - 1}, nil
 }

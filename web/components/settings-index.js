@@ -51,7 +51,7 @@ const SETTINGS = [
     { title: 'Sidekick turns', words: 'notification' },
   ] },
   { page: 'providers', tab: 'OAuth', href: '#/settings/oauth', items: [{ title: 'OAuth', wholeTab: true, words: 'sign in account chatgpt plan subscription' }] },
-  { page: 'providers', tab: 'ACP agents', href: '#/settings/agents', items: [{ title: 'ACP agents', wholeTab: true, words: 'claude codex gemini cli agent' }] },
+  { page: 'providers', tab: 'ACP agents', href: '#/settings/agents', items: [{ title: 'ACP agents', wholeTab: true, words: 'claude codex gemini cli agent import sessions' }] },
   ...[['embedding', 'Embedding', 'meaning vector'], ['rerank', 'Rerank', 'relevance order'], ['decision', 'Decision', 'guard judge'],
     ['tts', 'Text to speech', 'voice read aloud kokoro'], ['stt', 'Speech to text', 'voice transcribe'], ['llm', 'Chat', 'llm text']]
     .map(([id, title, words]) => ({ page: 'llama', tab: title, href: '#/settings/llama/' + id, items: [{ title, wholeTab: true, words: 'local model ' + words }] })),

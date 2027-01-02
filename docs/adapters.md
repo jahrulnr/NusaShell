@@ -787,6 +787,20 @@ roots, so the
 contact rule engine treats it like the other ambient-privilege built-ins and
 fails closed.
 
+The import reads what an agent keeps of its own sessions
+(`infrastructure/service/agent/history.go`) in a process that no thread uses,
+started for one call and ended with it. That process advertises no files,
+terminal, or questions, and is sent only `initialize`, `session/list`, and one
+way to replay a session: `_session/read`, the extension of the Claude and Codex
+adapters that opens nothing, where the agent advertises `_meta.sessionRead`, or
+else `session/load` without MCP servers, which ends once the replay has been
+quiet for 200 ms, and `session/close`. The replay goes through the same sink as
+a live turn, so text, reasoning, tool calls, plans, and files come out the way
+a turn here stores them. A call the history leaves open is stored as failed
+with a line that says so. The thread never holds the session's id: sharing it
+would let two clients write one session, and deleting the thread would send
+`session/delete` for the original.
+
 An ACP agent reads its MCP servers when its session opens, and ACP has no
 message that changes the list of a running session: `mcpServers` travels on
 `session/new`, `session/load`, and `session/resume` alone. Every owner session

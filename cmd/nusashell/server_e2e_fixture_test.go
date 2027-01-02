@@ -273,7 +273,12 @@ func (f *serverFixture) apiGet(path string) (int, []byte) {
 
 func (f *serverFixture) apiPost(path, body string) (int, []byte) {
 	f.t.Helper()
-	req, err := http.NewRequest(http.MethodPost, f.url+path, strings.NewReader(body))
+	return f.api(http.MethodPost, path, body)
+}
+
+func (f *serverFixture) api(method, path, body string) (int, []byte) {
+	f.t.Helper()
+	req, err := http.NewRequest(method, f.url+path, strings.NewReader(body))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -281,12 +286,12 @@ func (f *serverFixture) apiPost(path, body string) (int, []byte) {
 	req.Header.Set("Origin", f.url)
 	resp, err := f.client.Do(req)
 	if err != nil {
-		f.t.Fatalf("POST %s: %v", path, err)
+		f.t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		f.t.Fatalf("POST %s: %v", path, err)
+		f.t.Fatalf("%s %s: %v", method, path, err)
 	}
 	return resp.StatusCode, raw
 }

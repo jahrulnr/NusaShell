@@ -107,6 +107,7 @@ func (r *Runtime) openHistory(ctx context.Context, a *aggregate.Agent, h *histor
 		if admitPassErr(err) {
 			return nil, nil, err
 		}
+		r.log.Warn("the agent could not start to read its history", "agent", a.ID(), "error", err)
 		return nil, nil, apperror.New(502, "agent failed to start", err)
 	}
 	return client, end, nil

@@ -105,7 +105,7 @@ function SessionsDialog({ agents, onClose }) {
     const active = Date.now() - updatedMs(s) < ACTIVE_MS;
     const text = html`<span class="block min-w-0">
       <span class="block truncate">${s.title || 'Untitled session'}</span>
-      <span class="block text-xs text-faint truncate"><span class="font-mono">${s.folder}</span>${s.updatedAt && html` · ${relTime(s.updatedAt)}`}</span>
+      <span class="block text-xs text-faint truncate">${s.updatedAt && `${relTime(s.updatedAt)} · `}<span class="font-mono">${s.folder}</span></span>
       ${active && !s.conversationId && html`<span class="block text-xs text-warn">Active just now. If it is still working, the copy ends where it is.</span>`}
       ${failed.has(s.id) && html`<span class="block text-xs text-bad break-words">Not imported: ${failed.get(s.id)}</span>`}
     </span>`;
@@ -117,8 +117,8 @@ function SessionsDialog({ agents, onClose }) {
     </div>`;
   };
 
-  return html`<${Dialog} open=${true} onClose=${onClose} title="Import sessions" bodyClass="flex flex-col gap-3"
-    footer=${html`<span class="mr-auto text-xs text-faint" role="status">${run ? `Importing ${run.n} of ${run.of}…` : 'The original sessions stay as they are.'}</span>
+  return html`<${Dialog} open=${true} onClose=${onClose} title=${agents.length > 1 ? 'Import sessions' : `Import sessions from ${name}`} bodyClass="flex flex-col gap-3"
+    footer=${html`<span class="mr-auto text-xs text-faint" role="status">${run && `Importing ${run.n} of ${run.of}…`}</span>
       ${run ? html`<${Button} onClick=${() => { stop.current = true; setRun({ ...run, stopping: true }); }} disabled=${run.stopping}>${run.stopping ? 'Stopping…' : 'Stop'}</${Button}>`
         : html`<${Button} kind="ghost" onClick=${onClose}>Close</${Button}>
           <${Button} kind="primary" disabled=${!chosen.length} onClick=${start}>${chosen.length > 1 ? `Import ${chosen.length} sessions` : 'Import'}</${Button}>`}`}>
@@ -136,6 +136,6 @@ function SessionsDialog({ agents, onClose }) {
     ${sessions.length > 0 && (shown.length
       ? html`<div class="h-[min(48dvh,420px)] min-h-40 rounded-xl border border-line overflow-hidden"><${WindowedList} items=${shown} keyOf=${keyOf} renderRow=${row} height="100%" estimateRowHeight=${53} isSelectable=${never} resetKey=${agentID + '\n' + query} ariaLabel="Sessions" /></div>`
       : html`<p class="text-sm text-muted">No session matches.</p>`)}
-    ${sessions.length > 0 && html`<p class="text-xs text-faint">A thread gets the messages and tool results as a copy. The agent goes on in a new session that can look everything up. Times are the session's last activity, because agents keep none for each message.${st.data.more ? ' Only the newest 2,000 sessions are listed.' : ''}${st.data.own ? ` ${st.data.own} ${st.data.own === 1 ? 'session is a thread' : 'sessions are threads'} here already and not listed.` : ''}</p>`}
+    ${sessions.length > 0 && html`<p class="text-xs text-faint">A thread gets a copy of the messages and tool results, and the original session stays as it is. The agent goes on in a new session that can look everything up. Times are the session's last activity, because agents keep none for each message.${st.data.more ? ' Only the newest 2,000 sessions are listed.' : ''}${st.data.own ? ` ${st.data.own} ${st.data.own === 1 ? 'session is a thread' : 'sessions are threads'} here already and not listed.` : ''}</p>`}
   </${Dialog}>`;
 }
