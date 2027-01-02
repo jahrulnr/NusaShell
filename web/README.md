@@ -170,6 +170,7 @@ components/
   leaderboard.js      the Leaderboard page: your models' tiers, the LMArena table with rating sort, refresh polling
   charts.js           hand-rolled SVG stacks/sparklines for the Telemetry page
   agents.js           agents: edit, process status, sign-in (in a terminal here)
+  agentsessions.js    the import of an agent's own sessions as threads
   terminal.js         xterm terminals: a thread's shell, an agent's sign-in
   board.js            project board pane: list, ticket view, timeline, new ticket
   git.js              Git tab: repository picker over the server's discovered repositories (nested ones too; a scan the server cut short or failed is named), status, stage/unstage/discard (+ all), commit message, diff dialog

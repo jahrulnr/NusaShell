@@ -93,6 +93,8 @@ The agent CLI must be installed and signed in for the same user that runs NusaSh
 
 The runtime verbs `probe`, `status`, `models`, `options`, `catalog`, `restart`, `authenticate`, and `logout` call the running server. `probe <id>` proves a stored agent with its stored environment, and `probe --command <cli> --arg ...` proves a candidate before `agent add`. A probe exits 0 only when the agent is usable. `restart` stops the process, and the next turn starts it again. `authenticate` without `--method` lists the agent's sign-in methods. A method that runs in a terminal is refused there: sign in with it from Settings → Agents. While `authenticate` waits, the command polls the agent's status and, the first time the agent reports a sign-in page — a URL elicitation such as Codex's device code — prints `open: <url>` and the agent's message once, then keeps waiting.
 
+Importing what an agent did outside NusaShell (in a terminal or an editor) is in the web UI only: Settings → Providers → ACP agents → **Import sessions**. Each session becomes a thread, as a copy; the original is never changed.
+
 Agent updates are in the web UI only: Settings → Providers → ACP agents, open the agent, **Updates**. NusaShell can install them on Linux or macOS for the Claude and Codex ACP adapters installed with `npm install -g`, and for Cursor, Devin, OpenCode, and Antigravity, which run their own updater. It waits until the agent is idle first. Every other agent is updated with its own command.
 
 ## Model combos

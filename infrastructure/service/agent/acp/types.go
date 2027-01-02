@@ -85,6 +85,9 @@ func capabilityPresent(v json.RawMessage) bool {
 	return len(v) > 0 && string(v) != "null" && string(v) != "false"
 }
 
+func (r InitializeResult) SupportsList() bool {
+	return capabilityPresent(r.AgentCapabilities.SessionCapabilities.List)
+}
 func (r InitializeResult) SupportsResume() bool {
 	return capabilityPresent(r.AgentCapabilities.SessionCapabilities.Resume)
 }
@@ -119,7 +122,7 @@ func (r InitializeResult) SupportsMidTurn() bool {
 // SupportsSteering reports the _session/steering extension, advertised either
 // on agentCapabilities._meta or the initialize result's top-level _meta.
 func (r InitializeResult) SupportsSteering() bool {
-	return steeringSupported(r.AgentCapabilities.Meta) || steeringSupported(r.Meta)
+	return metaSupported(r.AgentCapabilities.Meta, "steering") || metaSupported(r.Meta, "steering")
 }
 
 func metaBool(raw json.RawMessage, key string) bool {
@@ -134,7 +137,15 @@ func metaBool(raw json.RawMessage, key string) bool {
 	return b
 }
 
-func steeringSupported(raw json.RawMessage) bool {
+// SupportsSessionRead reports the _session/read extension of the Claude and
+// Codex adapters, advertised the way steering is.
+func (r InitializeResult) SupportsSessionRead() bool {
+	return metaSupported(r.AgentCapabilities.Meta, "sessionRead") || metaSupported(r.Meta, "sessionRead")
+}
+
+// metaSupported reads an extension's flag in a _meta object: {"supported":true}
+// under key, or a bare true.
+func metaSupported(raw json.RawMessage, key string) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -142,7 +153,7 @@ func steeringSupported(raw json.RawMessage) bool {
 	if json.Unmarshal(raw, &m) != nil {
 		return false
 	}
-	body, ok := m["steering"]
+	body, ok := m[key]
 	if !ok {
 		return false
 	}
@@ -227,6 +238,17 @@ type ResumeSessionRequest struct {
 	AdditionalDirectories []string          `json:"additionalDirectories,omitempty"`
 	MCPServers            []MCPServerConfig `json:"mcpServers"`
 	SystemPrompt          *SystemPrompt     `json:"systemPrompt,omitempty"`
+}
+
+// SessionList is one page of session/list.
+type SessionList struct {
+	Sessions []struct {
+		SessionID string `json:"sessionId"`
+		Cwd       string `json:"cwd"`
+		Title     string `json:"title"`
+		UpdatedAt string `json:"updatedAt"`
+	} `json:"sessions"`
+	NextCursor string `json:"nextCursor"`
 }
 
 type SessionMode struct {

@@ -56,6 +56,40 @@ func availableCommands() []any {
 	return out
 }
 
+// keptSession is one session of FAKE_ACP_HISTORY, a JSON file with the
+// sessions this agent kept from before: what session/list answers, and the
+// updates session/load and _session/read replay.
+type keptSession struct {
+	SessionID string           `json:"sessionId"`
+	Cwd       string           `json:"cwd"`
+	Title     string           `json:"title,omitempty"`
+	UpdatedAt string           `json:"updatedAt,omitempty"`
+	Replay    []map[string]any `json:"replay,omitempty"`
+}
+
+func keptSessions() []keptSession {
+	raw, err := os.ReadFile(os.Getenv("FAKE_ACP_HISTORY"))
+	if err != nil {
+		return nil
+	}
+	var kept []keptSession
+	_ = json.Unmarshal(raw, &kept)
+	return kept
+}
+
+func keptReplay(params json.RawMessage) (id string, updates []map[string]any) {
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(params, &req)
+	for _, k := range keptSessions() {
+		if k.SessionID == req.SessionID {
+			return k.SessionID, k.Replay
+		}
+	}
+	return req.SessionID, nil
+}
+
 type server struct {
 	mu      sync.Mutex
 	out     *bufio.Writer
@@ -334,6 +368,9 @@ func (s *server) handle(msg message) {
 		if os.Getenv("FAKE_ACP_STEERING") == "1" {
 			meta["steering"] = true
 		}
+		if os.Getenv("FAKE_ACP_SESSION_READ") == "1" {
+			meta["sessionRead"] = map[string]any{"supported": true}
+		}
 		if len(meta) > 0 {
 			caps["_meta"] = meta
 		}
@@ -437,6 +474,27 @@ func (s *server) handle(msg message) {
 		if os.Getenv("FAKE_ACP_UPDATE_SPAM") == "1" {
 			s.spamOnce.Do(func() { go s.spamUpdates() })
 		}
+	case "session/list":
+		// Pages of two, so a client that reads only the first one shows.
+		kept := keptSessions()
+		var req struct {
+			Cursor string `json:"cursor"`
+		}
+		_ = json.Unmarshal(msg.Params, &req)
+		from, _ := strconv.Atoi(req.Cursor)
+		to := min(from+2, len(kept))
+		page := map[string]any{"sessions": append([]keptSession{}, kept[min(from, to):to]...)}
+		if to < len(kept) {
+			page["nextCursor"] = strconv.Itoa(to)
+		}
+		s.respond(msg.ID, page)
+	case "_session/read":
+		trace("session_read")
+		id, replay := keptReplay(msg.Params)
+		for _, update := range replay {
+			s.notify("session/update", map[string]any{"sessionId": id, "update": update})
+		}
+		s.respond(msg.ID, map[string]any{})
 	case "session/load", "session/resume":
 		traceSessionPrompt(msg.Method, msg.Params)
 		if os.Getenv("FAKE_ACP_REJECT_LOAD") == "1" {
@@ -485,8 +543,21 @@ func (s *server) handle(msg message) {
 				map[string]any{"name": "replay-control", "description": "Proves replay reached the client"},
 			}})
 		}
+		if msg.Method == "session/load" {
+			kept, updates := keptReplay(msg.Params)
+			send := func() {
+				for _, update := range updates {
+					s.notify("session/update", map[string]any{"sessionId": kept, "update": update})
+				}
+			}
+			if replay == "late" {
+				defer func() { go send() }()
+			} else {
+				send()
+			}
+		}
 		s.respond(msg.ID, s.sessionResult(id))
-		if msg.Method == "session/load" && replay == "late" {
+		if msg.Method == "session/load" && replay == "late" && os.Getenv("FAKE_ACP_HISTORY") == "" {
 			// Agents that do not wait for their replay answer load first and
 			// stream the retained conversation after it, for a while.
 			go func() {
@@ -618,8 +689,6 @@ func (s *server) handle(msg message) {
 		delete(s.openSessions, id)
 		s.mu.Unlock()
 		s.respond(msg.ID, map[string]any{})
-	case "session/list":
-		s.respond(msg.ID, map[string]any{"sessions": []any{map[string]any{"sessionId": s.sessionID(), "title": "Fake session"}}})
 	case "quota/status":
 		s.mu.Lock()
 		open := len(s.openSessions) > 0

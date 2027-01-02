@@ -297,6 +297,25 @@ type AgentProbe struct {
 	Models      []string
 }
 
+// AgentSession is one session an agent keeps in its own history.
+type AgentSession struct {
+	ID    string
+	Title string
+	// Folder is where the session worked.
+	Folder string
+	// UpdatedAt is its last activity, zero when the agent does not say.
+	UpdatedAt time.Time
+}
+
+// AgentSessionList is what an agent answers about its sessions. Supported is
+// false for an agent that cannot list them or cannot hand one over, which is
+// not the same as having none. More says the list was cut short.
+type AgentSessionList struct {
+	Supported bool
+	More      bool
+	Sessions  []AgentSession
+}
+
 // OptionsState says what an Options answer means for a picker right now.
 type OptionsState string
 
@@ -366,6 +385,13 @@ type AgentRuntime interface {
 	// not stored — the wizard's proof before it registers an agent. It writes
 	// nothing: no record, no session kept, no process left behind.
 	Probe(ctx context.Context, agent *aggregate.Agent) (AgentProbe, error)
+	// Sessions lists the sessions the agent keeps, whichever client opened
+	// them, newest first.
+	Sessions(ctx context.Context, agent *aggregate.Agent) (AgentSessionList, error)
+	// SessionHistory reads one of those sessions whole and leaves it as it
+	// is: nothing is prompted and no thread is bound to it. The messages
+	// carry no times of their own.
+	SessionHistory(ctx context.Context, agent *aggregate.Agent, sessionID string) (AgentSession, []entity.Message, error)
 	// Options lists the agent's session options for a room: its live
 	// session's when one runs, else the best fallback evidence available. State
 	// says what the answer means and source says where it came from.

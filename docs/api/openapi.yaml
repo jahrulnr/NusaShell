@@ -3754,6 +3754,69 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
 
+  /api/agents/{agentId}/sessions:
+    parameters:
+      - { name: agentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    get:
+      operationId: listAgentSessions
+      tags: [agents]
+      summary: The sessions an agent keeps from outside this install
+      description: |
+        What the agent did in a terminal, an editor, or another client,
+        newest first. The agent is started in a process of its own and
+        ended; no session is opened. Sessions that a thread here works in
+        are left out and counted in `own`.
+      responses:
+        "200":
+          description: The sessions. Read `supported` before `sessions`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentSessionList" }
+        "401": { description: The agent needs a sign-in. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { description: The agent did not start or did not answer. }
+  /api/agents/{agentId}/sessions/import:
+    parameters:
+      - { name: agentId, in: path, required: true, schema: { type: string, minLength: 1 } }
+    post:
+      operationId: importAgentSession
+      tags: [agents]
+      summary: Copy one of those sessions into a new thread
+      description: |
+        Reads the session's whole history and stores it as a thread on the
+        same agent. Nothing is prompted and the original session is not
+        changed. The thread's first message opens a new session, which gets
+        the history as a recap and a history folder. Agents name no time per
+        message, so every message carries the session's last activity.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId: { type: string, minLength: 1 }
+              additionalProperties: false
+      responses:
+        "201":
+          description: The new thread.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, title, messageCount]
+                properties:
+                  id: { type: string, description: The thread. }
+                  title: { type: string }
+                  messageCount: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { description: The agent needs a sign-in. }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { description: No such agent, or it no longer lists the session. }
+        "409": { description: "`agent_session_imported`: the session is a thread here already." }
+        "422": { description: "`agent_session_empty`: the session holds no messages." }
+        "502": { description: The agent could not hand the session over. }
   /api/agents/{agentId}/status:
     parameters:
       - { name: agentId, in: path, required: true, schema: { type: string, minLength: 1 } }
@@ -16700,6 +16763,24 @@ components:
           items: { $ref: "#/components/schemas/ConfigSelection" }
           description: "Default session options by option id, in apply order. When the agent is already stored, each is checked against what the agent offers (which starts it): an unknown option or a value it does not offer is a 400. The reserved `model` id is checked against the agent's model catalog rather than its session-option list. Replaces the stored defaults."
       additionalProperties: false
+    AgentSessionList:
+      type: object
+      required: [supported, more, own, sessions]
+      properties:
+        supported: { type: boolean, description: "False for an agent that cannot list its sessions or cannot hand one over, which is not the same as an empty list." }
+        more: { type: boolean, description: "The list was cut at 2,000 sessions." }
+        own: { type: integer, description: Sessions left out because a thread here works in them. }
+        sessions:
+          type: array
+          items:
+            type: object
+            required: [id, title, folder, updatedAt]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              folder: { type: string, description: Where the session worked. }
+              updatedAt: { type: [string, "null"], format: date-time, description: Its last activity; null when the agent does not say. }
+              conversationId: { type: string, description: The thread an earlier import made of it. }
     AgentCandidate:
       type: object
       required: [id, name, command, args, registered]

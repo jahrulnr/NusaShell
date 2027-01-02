@@ -52,14 +52,15 @@ func (testCredentials) CredentialFor(_ context.Context, p *aggregate.Provider, _
 }
 
 type fakeImportSurface struct {
-	preview     appconversation.ImportPreview
-	result      appconversation.ImportResult
-	err         error
-	previewErr  error
-	previewCall int
-	importCall  int
-	gotDoc      appconversation.ImportDocument
-	gotState    string
+	agent, session string
+	preview        appconversation.ImportPreview
+	result         appconversation.ImportResult
+	err            error
+	previewErr     error
+	previewCall    int
+	importCall     int
+	gotDoc         appconversation.ImportDocument
+	gotState       string
 }
 
 func (f *fakeImportSurface) PreviewImport(_ context.Context, doc appconversation.ImportDocument) (appconversation.ImportPreview, error) {
@@ -73,6 +74,16 @@ func (f *fakeImportSurface) Import(_ context.Context, doc appconversation.Import
 	f.gotDoc = doc
 	f.gotState = expectedState
 	return f.result, f.err
+}
+
+func (f *fakeImportSurface) AgentSessions(_ context.Context, agentID string) (appconversation.AgentSessionsView, error) {
+	f.agent = agentID
+	return appconversation.AgentSessionsView{Supported: true, Sessions: []appconversation.AgentSessionView{{ID: "s/1", Title: "One"}}}, nil
+}
+
+func (f *fakeImportSurface) ImportAgentSession(_ context.Context, agentID, sessionID string) (appconversation.SessionImport, error) {
+	f.agent, f.session = agentID, sessionID
+	return appconversation.SessionImport{ID: "c_1", Title: "One", MessageCount: 2}, nil
 }
 
 // importRouter mounts the two routes the way Register does, with a
@@ -860,5 +871,30 @@ func TestImportIgnoresEditableInTheDocument(t *testing.T) {
 	}
 	if !sawOwner {
 		t.Fatal("the imported owner line lost its editable answer")
+	}
+}
+
+func TestAgentSessionRoutes(t *testing.T) {
+	fake := &fakeImportSurface{}
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	registerImport(router.Group("/api"), fake)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call("GET", "/api/agents/codex/sessions", ""); rec.Code != 200 || fake.agent != "codex" ||
+		!strings.Contains(rec.Body.String(), `"sessions":[{"id":"s/1","title":"One","folder":"","updatedAt":null}]`) {
+		t.Fatalf("list = %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("POST", "/api/agents/codex/sessions/import", `{"sessionId":"s/1"}`); rec.Code != 201 || fake.session != "s/1" ||
+		rec.Body.String() != `{"id":"c_1","title":"One","messageCount":2}` {
+		t.Fatalf("import = %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("POST", "/api/agents/codex/sessions/import", `{}`); rec.Code != 400 {
+		t.Fatalf("an import without a session answered %d", rec.Code)
 	}
 }

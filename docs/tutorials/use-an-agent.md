@@ -28,6 +28,17 @@ A server that you add or turn on in **Settings → Tools**, or that the agent in
 
 Some agents offer "always allow" for a tool. For `owner_mcp` `call` that covers every server reached this way, so allow it once if you want to be asked each time.
 
+## Bring in earlier work
+
+What you did with an agent in a terminal, an editor, or another app can go on in NusaShell. In **Settings → Providers → ACP agents**, press **Import sessions**, pick the agent, tick the sessions you want, and press **Import**. Each one becomes a thread in the folder it worked in, or in the project whose first folder that is.
+
+- **It is a copy.** The original session stays as it was, also when you go on here or delete the thread.
+- **The agent goes on in a new session.** With your next message it gets a summary of the thread, and it can look up every earlier message and tool result.
+- **Times are approximate.** Agents keep no time for each message, so all of them show when the session was last active.
+- **Import a session that is at rest.** One that is still working is copied as far as it got.
+
+NusaShell reads the sessions through the agent itself, so the agent must be installed and signed in. Claude and Codex with a recent ACP adapter hand over a session without opening it. Other agents open it to read it, and may start the MCP servers and hooks from their own configuration for that moment. An agent that has no way to list or hand over its sessions says so.
+
 ## Update an agent
 
 Open the agent in **Settings → Providers → ACP agents**. The **Updates** section checks for a new version. When there is one, **Update** installs it: NusaShell waits until the agent has finished its work, and your next message starts the new version. The download can take several minutes; you can close the window while it runs. Nothing is installed until you press **Update**.

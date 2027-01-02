@@ -339,13 +339,13 @@ func (p *Process) handleMessage(msg rpcMessage) {
 		case <-p.done:
 		}
 	case len(msg.ID) > 0:
-		// A prompt response must not overtake earlier session updates. Keep
+		// A prompt or read response must not overtake earlier session updates. Keep
 		// reading stdout while the notification handler drains, since it may
 		// need to service an agent request in the meantime.
 		p.mu.Lock()
 		call := p.pending[idKey(msg.ID)]
 		p.mu.Unlock()
-		if call != nil && call.method == "session/prompt" {
+		if call != nil && (call.method == "session/prompt" || call.method == "_session/read") {
 			barrier := make(chan struct{})
 			select {
 			case p.notifCh <- notifMsg{barrier: barrier}:

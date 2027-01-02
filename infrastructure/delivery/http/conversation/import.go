@@ -28,14 +28,20 @@ const importBodyLimit = 64 << 20 // 64 MiB
 type ImportSurface interface {
 	PreviewImport(ctx context.Context, doc appconversation.ImportDocument) (appconversation.ImportPreview, error)
 	Import(ctx context.Context, doc appconversation.ImportDocument, expectedState string) (appconversation.ImportResult, error)
+	// AgentSessions lists the sessions an agent keeps from outside this
+	// install, and ImportAgentSession copies one into a new thread.
+	AgentSessions(ctx context.Context, agentID string) (appconversation.AgentSessionsView, error)
+	ImportAgentSession(ctx context.Context, agentID, sessionID string) (appconversation.SessionImport, error)
 }
 
-// registerImport mounts the two import routes. They are ordinary /api
-// POSTs — same auth and CSRF group as every other mutation.
+// registerImport mounts the import routes. They are ordinary /api routes —
+// same auth and CSRF group as every other read and mutation.
 func registerImport(api *gin.RouterGroup, svc ImportSurface) {
 	h := &importHandler{svc: svc, maxBytes: importBodyLimit}
 	api.POST("/conversations/import/preview", h.preview)
 	api.POST("/conversations/import", h.confirm)
+	api.GET("/agents/:id/sessions", h.agentSessions)
+	api.POST("/agents/:id/sessions/import", h.importAgentSession)
 }
 
 type importHandler struct {
@@ -94,6 +100,43 @@ func (h *importHandler) confirm(c *gin.Context) {
 	}
 	res.State = importStateToken(res.State, digest)
 	c.JSON(http.StatusOK, res)
+}
+
+func (h *importHandler) agentSessions(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	view, err := h.svc.AgentSessions(c.Request.Context(), id)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
+func (h *importHandler) importAgentSession(c *gin.Context) {
+	id, ok := transport.PathID(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		SessionID string `json:"sessionId"`
+	}
+	if !transport.DecodeJSON(c, &body) {
+		return
+	}
+	if body.SessionID == "" {
+		transport.WriteProblem(c, http.StatusBadRequest, "invalid_argument", "sessionId is required")
+		return
+	}
+	res, err := h.svc.ImportAgentSession(c.Request.Context(), id, body.SessionID)
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, res)
 }
 
 // readDocument enforces the transport contract — JSON content type, a
