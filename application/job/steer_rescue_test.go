@@ -19,7 +19,7 @@ type emptyQueue struct {
 // its original id.
 func TestRescueLeavesDurableSteerForTheQueue(t *testing.T) {
 	var calls []valueobject.UserInput
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		Inputs: emptyQueue{},
 		NextTurn: func(_ string, in valueobject.UserInput, _ valueobject.TurnOrigin) error {
 			calls = append(calls, in)
@@ -60,7 +60,7 @@ func TestRescueHandsNondurableSteerToNextTurn(t *testing.T) {
 		t.Fatalf("NextTurn calls = %+v, want one carrying in-rescue", calls)
 	}
 	// No acceptance id at all: the mailbox entry is the only copy.
-	calls = run(t, Deps{Credentials: testCredentials{}, Inputs: emptyQueue{}}, valueobject.UserInput{Text: "rescue me"})
+	calls = run(t, Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Inputs: emptyQueue{}}, valueobject.UserInput{Text: "rescue me"})
 	if len(calls) != 1 || calls[0].InputID != "" {
 		t.Fatalf("NextTurn calls = %+v, want one carrying the unaccepted input", calls)
 	}

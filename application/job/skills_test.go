@@ -46,7 +46,7 @@ func skillsDriver(t *testing.T, store drepo.Skills) (EnvironmentBundle, *skillDi
 // announced baseline.
 func TestRunTurnCarriesSkillsCatalogInTheHead(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("fixture")}
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -79,18 +79,15 @@ func TestRunTurnCarriesSkillsCatalogInTheHead(t *testing.T) {
 	if got := len(headSectionReminders(conv)); got != 1 {
 		t.Fatalf("catalog change reminders = %d, want exactly 1", got)
 	}
-	stored, err := d.Convs.Load(t.Context(), conv.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := loadRoom(t, d, conv.ID())
 	if !stored.HeadCommitted() {
-		t.Fatal("the committed head did not persist")
+		t.Fatal("the committed head was not kept for the next turn")
 	}
 	requireAnnounced(t, stored, headSkills, "- late [builtin]")
 }
 
 func TestAgentCanCallSkillsCatalogAfterHydration(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		Convs:  repoconversation.NewConversationRepository(t.TempDir()),
 		Config: config.ConversationConfig{MaxTurnStep: 4},
 	}
@@ -179,7 +176,7 @@ func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 	for _, reactive := range []bool{false, true} {
 		t.Run(map[bool]string{false: "budget", true: "413"}[reactive], func(t *testing.T) {
 			store := &scriptedSkillsStore{catalog: deltaCatalog("fixture")}
-			d := Deps{Credentials: testCredentials{},
+			d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 				SummaryTool: mustSummaryTool(t),
 				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 				Config:      config.ConversationConfig{MaxTurnStep: 4, CompactBudgetPct: 100, CompactKeepTail: 1},
@@ -208,12 +205,8 @@ func TestSkillsHeadSurvivesCompaction(t *testing.T) {
 			if !strings.Contains(conv.SystemPrompt(), "- fixture [builtin]") {
 				t.Fatal("the post-fold prompt lost the catalog the committed head carried")
 			}
-			stored, err := d.Convs.Load(t.Context(), conv.ID())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if stored.Head() != conv.Head() {
-				t.Fatal("the head committed at the fold was not stored, so the next turn would render another")
+			if loadRoom(t, d, conv.ID()).Head() != conv.Head() {
+				t.Fatal("the head committed at the fold was not kept, so the next turn would render another")
 			}
 		})
 	}

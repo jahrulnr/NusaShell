@@ -48,7 +48,7 @@ func (s *headRecordingSvc) Send(_ context.Context, conv *aggregate.Conversation,
 // catalog's audience gate resolves the way production does.
 func headDeps(t *testing.T, store *scriptedSkillsStore) (Deps, EnvironmentBundle) {
 	t.Helper()
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -381,7 +381,7 @@ func TestConfinedTurnBypassesTheCommittedHead(t *testing.T) {
 			t.Fatalf("confined prompt leaked %q:\n%s", banned, prompt)
 		}
 	}
-	if conv.Head() != head1 || !maps.Equal(conv.Announced(), announced1) {
+	if kept := loadRoom(t, d, "confined-room"); kept.Head() != head1 || !maps.Equal(kept.Announced(), announced1) {
 		t.Fatal("the confined turn moved the committed head or its baselines")
 	}
 	if got := len(headReminders(conv)); got != 1 {

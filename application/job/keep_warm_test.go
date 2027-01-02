@@ -103,9 +103,9 @@ func pingModel(t *testing.T, id string) entity.Model {
 func pingDeps(t *testing.T, providers drepo.Provider) Deps {
 	t.Helper()
 	return Deps{
-		Credentials: testCredentials{},
-		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
-		Providers:   providers,
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
+		Convs:     repoconversation.NewConversationRepository(t.TempDir()),
+		Providers: providers,
 	}
 }
 
@@ -391,7 +391,7 @@ func warmReportFixture(t *testing.T, cfg config.ConversationConfig) (Deps, *aggr
 	model := pingModel(t, "m1")
 	prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 	d := Deps{
-		Credentials: testCredentials{},
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Providers:   repo,
@@ -492,7 +492,7 @@ func TestWarmCachePingNilAfterEndFold(t *testing.T) {
 	model.SetMaxImages(4)
 	prov, repo := savePingProvider(t, "gw1", "http://provider.test", enum.StyleCompletion, model)
 	d := Deps{
-		Credentials: testCredentials{},
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Providers:   repo,
@@ -646,7 +646,7 @@ func TestKeepAlivePingResendsLastRequest(t *testing.T) {
 
 			convsDir := t.TempDir()
 			d := Deps{
-				Credentials: testCredentials{},
+				Credentials: testCredentials{}, Heads: NewRoomHeads(),
 				SummaryTool: mustSummaryTool(t),
 				Convs:       repoconversation.NewConversationRepository(convsDir),
 				Providers:   providers,
@@ -775,7 +775,7 @@ func TestWarmCachePingNilOnChatGPTBackend(t *testing.T) {
 
 	cfg := warmConfig()
 	d := Deps{
-		Credentials: testCredentials{},
+		Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Providers:   providers,

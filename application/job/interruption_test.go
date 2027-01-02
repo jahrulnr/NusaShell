@@ -169,7 +169,7 @@ func TestRunTurnCancelStoresNamedInterruption(t *testing.T) {
 func canceledTurnInterruption(t *testing.T, stop func(context.CancelCauseFunc)) valueobject.TurnInterruption {
 	t.Helper()
 	repo := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       honoringConvs{repo},
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

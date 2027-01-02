@@ -889,24 +889,6 @@ func TestConversationHeadReset(t *testing.T) {
 	}
 }
 
-// A fork carries the committed head and its announced digests — copied,
-// not aliased, so announcing on the copy never reaches the source.
-func TestConversationForkCopiesHead(t *testing.T) {
-	c := mustConv(t)
-	c.CommitHead("HEAD", map[string]string{"skills": "d1"})
-	fork, err := c.Fork()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !fork.HeadCommitted() || fork.Head() != "HEAD" || fork.Announced()["skills"] != "d1" {
-		t.Fatalf("fork head = %q announced=%v", fork.Head(), fork.Announced())
-	}
-	fork.Announce("skills", "d2")
-	if c.Announced()["skills"] != "d1" {
-		t.Fatal("the fork shared its announced map with the source")
-	}
-}
-
 // A sandboxed room's mark is set once at creation and never comes off
 // (#395): every room kind the sandbox does not cover refuses it, and a
 // marked room refuses the moves that would take it off the runtime,

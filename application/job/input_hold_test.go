@@ -31,7 +31,7 @@ func holdDeps(t *testing.T) Deps {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(dir), Inputs: repoinputqueue.New(db)}
+	return Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(dir), Inputs: repoinputqueue.New(db)}
 }
 
 // seedHoldRoom saves a provider-bound room and returns its id — the

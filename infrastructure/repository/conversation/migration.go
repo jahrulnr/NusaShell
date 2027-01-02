@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,6 +94,11 @@ func FileMigrationSteps() []filemigration.Step {
 			Version: 14,
 			Name:    "one_history",
 			Apply:   migrateOneHistory,
+		},
+		{
+			Version: 15,
+			Name:    "system_head_takeout",
+			Apply:   migrateSystemHeadTakeout,
 		},
 	}
 }
@@ -1925,5 +1931,75 @@ func migrateCompletionHoldFromFailure(ctx context.Context, storageDir, backupDir
 		}
 		slog.Info("file migration completion_hold_from_failure", "conversation", e.Name())
 	}
+	return nil
+}
+
+// migrateSystemHeadTakeout removes what released versions stored of the system
+// prompt from every room's meta.json: the committed head, the section texts
+// the model was told, and the tool list. Nothing takes their place, because the
+// harness builds all three when the room's next turn runs (ADR-0032). A record
+// that cannot be read is logged and left: nobody reads these members any more,
+// so it must not keep the other rooms from starting.
+func migrateSystemHeadTakeout(ctx context.Context, storageDir, backupDir string) error {
+	root := filepath.Join(storageDir, "conversations")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	rooms, freed := 0, 0
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		path := filepath.Join(root, e.Name(), metaFile)
+		raw, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		pairs, err := metaObjectPairs(raw)
+		if err != nil {
+			slog.Warn("file migration system_head_takeout left a damaged record", "conversation", e.Name(), "error", err)
+			continue
+		}
+		kept := slices.DeleteFunc(slices.Clone(pairs), func(p metaKV) bool {
+			return p.key == "head" || p.key == "announced" || p.key == "tools"
+		})
+		if len(kept) == len(pairs) {
+			continue
+		}
+		var b strings.Builder
+		b.WriteByte('{')
+		for i, p := range kept {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			key, err := json.Marshal(p.key)
+			if err != nil {
+				return err
+			}
+			b.Write(key)
+			b.WriteByte(':')
+			b.Write(p.val)
+		}
+		b.WriteByte('}')
+		if err := backupMigrationFile(backupDir, e.Name(), path); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(path, []byte(b.String()), 0o600); err != nil {
+			return err
+		}
+		rooms++
+		freed += len(raw) - b.Len()
+	}
+	slog.Info("file migration system_head_takeout", "conversations", rooms, "bytes", freed)
 	return nil
 }

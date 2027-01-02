@@ -13,9 +13,9 @@ import (
 )
 
 // stepAnnouncedKeys are announced baselines the step boundary owns outside
-// the head — the turn's origin. They are never head sections, so the removal
-// pass must not read them as vanished ones.
-var stepAnnouncedKeys = map[string]bool{"origin": true}
+// the head — the turn's origin, and the note that a rebuilt head owes. They are
+// never head sections, so the removal pass must not read them as vanished ones.
+var stepAnnouncedKeys = map[string]bool{recordOrigin: true, headRebuilt: true}
 
 // syncContext is the step boundary's one announcement pass, run before
 // each provider call on unconfined turns. Every standing section re-renders
@@ -28,9 +28,9 @@ var stepAnnouncedKeys = map[string]bool{"origin": true}
 // All of it persists as ONE harness message:
 // the model reads the boundary's whole context delta at once. Announced
 // baselines advance only for what was written, so a section the pass could
-// not evaluate keeps its baseline; announced keys this binary no longer
-// recognizes — the retired name+input record keys — drop silently. A
-// boundary with nothing to say writes nothing.
+// not evaluate keeps its baseline. They live with the head in memory, so only
+// the message is stored. A head built over older section notes says first that
+// it replaces them. A boundary with nothing to say writes nothing.
 //
 // Completions are events the turn chooses when to read, not standing state:
 // the caller passes the exact records this boundary may spend — the first
@@ -39,19 +39,12 @@ var stepAnnouncedKeys = map[string]bool{"origin": true}
 // and every other boundary passes none — so the store is never read here
 // and an occurrence the boundary did not render is never acknowledged.
 func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, origin valueobject.TurnOrigin, completions []dservice.Completion) error {
-	// Retired record keys — name+"\x00"+input — are dropped without a
-	// word: the model was never told a section by that name, so there is
-	// nothing to announce as removed.
-	dirty := false
-	for key := range conv.Announced() {
-		if strings.Contains(key, "\x00") {
-			conv.Unannounce(key)
-			dirty = true
-		}
-	}
-
 	var blocks []string
 	announces := map[string]string{}
+	if note := conv.Announced()[headRebuilt]; note != "" {
+		blocks = append(blocks, note)
+		announces[headRebuilt] = ""
+	}
 	// Section diffs need the committed baseline they compare against —
 	// head and announced clear together on a fold, and the next turn's
 	// recommit carries the rebuilt sections in the prompt itself, so a
@@ -67,7 +60,7 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 			current[s.name] = true
 			prior, ok := announced[s.name]
 			if body, changed := s.changeBody(prior, ok); changed {
-				blocks = append(blocks, "Head section \""+s.name+"\" changed:\n\n"+body)
+				blocks = append(blocks, headSectionNote+s.name+"\" changed:\n\n"+body)
 				announces[s.name] = s.text
 			}
 		}
@@ -88,7 +81,7 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 			return strings.Compare(a, b)
 		})
 		for _, name := range removed {
-			blocks = append(blocks, "Head section \""+name+"\" was removed.")
+			blocks = append(blocks, sectionRemovedNote(name))
 			announces[name] = ""
 		}
 	}
@@ -96,9 +89,9 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 
 	if o, ok := origin.Normalized(); ok {
 		baseline := "turn origin: " + o.Description()
-		if announced["origin"] != baseline {
-			blocks = append(blocks, entity.RecordReminder("origin", baseline))
-			announces["origin"] = baseline
+		if announced[recordOrigin] != baseline {
+			blocks = append(blocks, entity.RecordReminder(recordOrigin, baseline))
+			announces[recordOrigin] = baseline
 		}
 	}
 
@@ -138,8 +131,8 @@ func (d Deps) syncContext(ctx context.Context, convID string, conv *aggregate.Co
 	for name, text := range announces {
 		conv.Announce(name, text)
 	}
-	if dirty || len(announces) > 0 {
-		return d.Convs.Save(ctx, conv)
+	if len(announces) > 0 && conv.HeadCommitted() {
+		d.Heads.keep(conv)
 	}
 	return nil
 }

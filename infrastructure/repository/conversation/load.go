@@ -168,26 +168,13 @@ func (r *ConversationRepository) Load(ctx context.Context, convID string) (*aggr
 	if r := meta.Routing; r != nil {
 		c.SetRouting(&valueobject.Routing{ReplyToOrigin: r.ReplyToOrigin, MirrorFinal: r.MirrorFinal, NotifyApprovals: r.NotifyApprovals})
 	}
-	// systemPrompt is not restored: it is code (embedded templates), and
-	// older metas carrying a stamped copy are ignored so every room gets
-	// the current template. The committed head is different — it is room
-	// state the turn persists, restored with the texts of what the
-	// model was already told.
-	c.CommitHead(meta.Head, meta.Announced)
+	// A stored room has no system prompt, head, or tools: the harness builds
+	// them (ADR-0032).
 	u, err := decodeUsage(meta.Usage)
 	if err != nil {
 		return nil, err
 	}
 	c.AddUsage(u)
-	var schemas []valueobject.ToolSchema
-	for _, t := range meta.Tools {
-		s, err := decodeToolSchema(t)
-		if err != nil {
-			return nil, err
-		}
-		schemas = append(schemas, s)
-	}
-	c.SetTools(schemas)
 	// Activation rides ActivateToolFamilies so hydration normalizes the
 	// stored set — sorted, deduplicated — the same way tool_load writes it.
 	c.ActivateToolFamilies(meta.ToolFamilies...)

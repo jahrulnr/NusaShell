@@ -23,7 +23,7 @@ func (refuseSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggregate
 }
 
 func TestProviderRefusalIsAStoredTurnFailure(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 2},

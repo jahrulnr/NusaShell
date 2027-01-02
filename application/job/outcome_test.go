@@ -80,7 +80,7 @@ func outcomeRoom(t *testing.T, d Deps, prior string) *aggregate.Conversation {
 // or this step's tool request — reading as a finished turn.
 func TestATurnStoresRunningUntilItsOutcome(t *testing.T) {
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 4}}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 4}}
 	conv := outcomeRoom(t, d, "completed")
 	svc := &toolThenAnswerSvc{convs: convs}
 	if err := d.runTurn(t.Context(), conv.ID(), conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
@@ -110,7 +110,7 @@ func (b brokenSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *aggrega
 // the top of a step — never leaves running behind.
 func TestACanceledTurnSettlesRunning(t *testing.T) {
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	d := Deps{Credentials: testCredentials{}, SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 2}}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 2}}
 	conv := outcomeRoom(t, d, "completed")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

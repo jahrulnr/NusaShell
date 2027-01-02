@@ -63,7 +63,7 @@ func (s *slowCacheSvc) Send(ctx context.Context, conv *aggregate.Conversation, p
 // checks the defer runs.
 func cacheWarmRoom(t *testing.T, cfg config.ConversationConfig, seeds int) (Deps, *aggregate.Conversation) {
 	t.Helper()
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      cfg,

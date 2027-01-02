@@ -41,7 +41,7 @@ func (s *statsSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggr
 func statsDeps(t *testing.T) (Deps, repository.Conversation) {
 	t.Helper()
 	convs := repoconversation.NewConversationRepository(t.TempDir())
-	return Deps{Credentials: testCredentials{},
+	return Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       convs,
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

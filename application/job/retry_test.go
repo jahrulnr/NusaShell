@@ -50,7 +50,7 @@ func (s *flakySvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggr
 // A transient 5xx clears on its own: the turn retries inside the same
 // call and completes — the user never sees the blip.
 func TestRunTurnRetriesTransientUpstreamFailure(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -71,7 +71,7 @@ func TestRunTurnRetriesTransientUpstreamFailure(t *testing.T) {
 // Each retry pause is announced on the turn's stream before it starts — a
 // provider asking for quiet reads as a pause, not as a stalled reply.
 func TestRunTurnAnnouncesRetryWait(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -99,7 +99,7 @@ func TestRunTurnAnnouncesRetryWait(t *testing.T) {
 
 // Client statuses never clear on their own — one call and out.
 func TestRunTurnNoRetryOnClientError(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -117,7 +117,7 @@ func TestRunTurnNoRetryOnClientError(t *testing.T) {
 // A provider that stays down exhausts the bounded retries and the turn
 // fails — the backlog never stalls on it.
 func TestRunTurnRetryExhaustion(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -203,7 +203,7 @@ func shrinkOffline(t *testing.T, poll, cap time.Duration) {
 // then takes the same provider attempt again when connectivity returns.
 func TestRunTurnWaitsOfflineThenRetries(t *testing.T) {
 	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -241,7 +241,7 @@ func TestRunTurnWaitsOfflineThenRetries(t *testing.T) {
 // consuming either bounded provider retry; it then immediately resumes.
 func TestRunTurnWaitsForDNSRecoveryThenRetries(t *testing.T) {
 	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -274,7 +274,7 @@ func TestRunTurnWaitsForDNSRecoveryThenRetries(t *testing.T) {
 func TestRunTurnDoesNotWaitForMissingProviderDNSName(t *testing.T) {
 	shrinkOffline(t, time.Millisecond, 20*time.Millisecond)
 	probe := &scriptProbe{online: []bool{false}, resolves: []bool{false}}
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -314,7 +314,7 @@ func TestRunTurnUpstream408RetriesAndCanExhaustAsFailure(t *testing.T) {
 		{name: "exhausts", fails: 9, want: int32(1 + len(sendRetryBackoff))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := Deps{Credentials: testCredentials{},
+			d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 				SummaryTool: mustSummaryTool(t),
 				Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 				Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -366,7 +366,7 @@ func (s *scriptedFailureSvc) Send(_ context.Context, conv *aggregate.Conversatio
 // the record a reloaded client reads.
 func TestRunTurnOfflineCapFailsWithOfflineCode(t *testing.T) {
 	shrinkOffline(t, time.Millisecond, 2*time.Millisecond)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -395,7 +395,7 @@ func TestRunTurnOfflineCapFailsWithOfflineCode(t *testing.T) {
 // turn immediately instead of sitting out the cap.
 func TestRunTurnCancelDuringOfflineWait(t *testing.T) {
 	shrinkOffline(t, 20*time.Millisecond, time.Minute)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -453,7 +453,7 @@ func (s *streamThenRecoverSvc) Send(_ context.Context, conv *aggregate.Conversat
 // attempt's partial lands as the interrupted reply — reasoning-only
 // output counts the same way.
 func TestRunTurnStreamedReplyBlocksRetry(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -520,7 +520,7 @@ func (s *commitThenFailSvc) Send(_ context.Context, conv *aggregate.Conversation
 // the failure: that message is the turn's outcome, and the error surfaces
 // instead of a second attempt.
 func TestRunTurnNoRetryAfterAppendedMessage(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -548,7 +548,7 @@ func TestRunTurnNoRetryAfterAppendedMessage(t *testing.T) {
 // retries. Without it a Retry regenerates the answer and the partial the
 // reader watched vanishes.
 func TestRunTurnKeepsStreamedTextOnFailure(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -582,7 +582,7 @@ func TestRunTurnKeepsStreamedTextOnFailure(t *testing.T) {
 // A 413 after emitted output can't compact-and-retry either — the
 // delta already crossed the wire, so the overflow error propagates.
 func TestRunTurn413AfterEmittedDeltaPropagates(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -643,7 +643,7 @@ func (s *retryAfterSvc) Send(_ context.Context, _ *aggregate.Conversation, _ *ag
 }
 
 func TestRunTurnHonorsRetryAfter(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -665,7 +665,7 @@ func TestRunTurnHonorsRetryAfter(t *testing.T) {
 // its length, and a retry waits at least as long as a first call.
 func TestRunTurnSlowDownPacesEveryCall(t *testing.T) {
 	const pause = 20 * time.Millisecond
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, SlowDown: config.Duration(pause)},
@@ -696,7 +696,7 @@ func TestRunTurnSlowDownPacesEveryCall(t *testing.T) {
 
 // A stop during the pause ends the turn without calling the provider.
 func TestRunTurnSlowDownStops(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, SlowDown: config.Duration(time.Minute)},
@@ -721,7 +721,7 @@ func TestRunTurnSlowDownStops(t *testing.T) {
 func TestRunTurnSlowDownFollowsLiveSetting(t *testing.T) {
 	var live atomic.Int64
 	live.Store(int64(time.Minute))
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

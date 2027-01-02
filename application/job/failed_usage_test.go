@@ -42,7 +42,7 @@ func (s *billedRefusal) Send(_ context.Context, conv *aggregate.Conversation, _ 
 
 func billedDeps(t *testing.T) Deps {
 	t.Helper()
-	return Deps{Credentials: testCredentials{},
+	return Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},

@@ -206,7 +206,7 @@ func hydrationDeps(t *testing.T, svc dservice.TextModelService) Deps {
 	if err := providers.Save(t.Context(), &prov); err != nil {
 		t.Fatal(err)
 	}
-	return Deps{Credentials: testCredentials{},
+	return Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Providers:   providers,
@@ -224,7 +224,7 @@ func hydrationDeps(t *testing.T, svc dservice.TextModelService) Deps {
 // all — and no injection record lands in the history. A prompt the caller
 // already set is kept verbatim: the head never commits under it.
 func TestRunTurnCommitsWorkspaceIntoHead(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -254,12 +254,9 @@ func TestRunTurnCommitsWorkspaceIntoHead(t *testing.T) {
 	if got := contextRecordCalls(msgs); got != 0 {
 		t.Fatalf("workspace injection records = %d, want 0", got)
 	}
-	stored, err := d.Convs.Load(t.Context(), "room")
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := loadRoom(t, d, "room")
 	if !stored.HeadCommitted() {
-		t.Fatal("the committed head did not persist")
+		t.Fatal("the committed head was not kept for the next turn")
 	}
 	requireAnnouncedWorkspace(t, stored, dir)
 
@@ -285,7 +282,7 @@ func TestRunTurnCommitsWorkspaceIntoHead(t *testing.T) {
 // With no bound workspace the section cites the driver's fallback root;
 // with neither it renders "(unset)".
 func TestRunTurnWorkspaceSectionFallbackAndUnset(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -311,7 +308,7 @@ func TestRunTurnWorkspaceSectionFallbackAndUnset(t *testing.T) {
 // loop step: a tool round-trip changes nothing, so no reminder lands and
 // no record is written.
 func TestRunTurnSingleWorkspaceSectionThroughToolLoop(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -371,7 +368,7 @@ func (s *overflowOnceSvc) Send(_ context.Context, conv *aggregate.Conversation, 
 // fold the history is checkpoint + kept tail + retried reply, with no
 // workspace record anywhere, and the fold commits the new head at once.
 func TestRunTurn413FoldLeavesNoWorkspaceRecord(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, CompactKeepTail: 1},
@@ -428,10 +425,7 @@ func TestEditKeepsCommittedWorkspaceHead(t *testing.T) {
 	if err := d.runTurn(t.Context(), "room", conv, driver, nil, model, svc, nil, nil, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := d.Convs.Load(t.Context(), "room")
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := loadRoom(t, d, "room")
 	if len(before.Messages()) != 2 {
 		t.Fatalf("seeded history = %d, want 2", len(before.Messages()))
 	}
@@ -442,10 +436,7 @@ func TestEditKeepsCommittedWorkspaceHead(t *testing.T) {
 	if err := j.Execute(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	after, err := d.Convs.Load(t.Context(), "room")
-	if err != nil {
-		t.Fatal(err)
-	}
+	after := loadRoom(t, d, "room")
 	msgs := after.Messages()
 	if len(msgs) != 2 || msgs[0].Content() != "edited" {
 		t.Fatalf("regenerated history = %+v", msgs)
@@ -535,7 +526,7 @@ func (s *sysImitator) Send(_ context.Context, conv *aggregate.Conversation, _ *a
 // permission gate, not the executor: the call name resolves in the
 // catalog but ToolPermissionSystem keeps it out of the agent's reach.
 func TestSystemContextImitationDeniedByPermissionGate(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -570,7 +561,7 @@ func TestSystemContextImitationDeniedByPermissionGate(t *testing.T) {
 // driver's default — and runTurn binds that single value into tool
 // execution context (exec cwd included) and into the record's text.
 func TestTurnWorkspaceBindingFallbackAndExecution(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -682,7 +673,7 @@ func (s *foldWatchSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *
 // the next call still cites the workspace and the next turn sends the very
 // same prompt. [checkpoint, answered call, reply].
 func TestRunTurnCompactRecommitsHeadAtTheFold(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, CompactBudgetPct: 100, CompactKeepTail: 1},
@@ -739,7 +730,7 @@ func TestRunTurnCompactRecommitsHeadAtTheFold(t *testing.T) {
 // the fold, rides the prompt, and nothing is re-recorded.
 // [checkpoint, answered call, reply].
 func TestRunTurn413FoldRecommitsHeadAtTheFold(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, CompactKeepTail: 1},
@@ -793,7 +784,7 @@ func TestRunTurn413FoldRecommitsHeadAtTheFold(t *testing.T) {
 // tail rides forward untouched —
 // [checkpoint, user, answered call, reply].
 func TestRunTurn413FoldKeepsTailAcrossTheNewHead(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, CompactKeepTail: 2},
@@ -837,7 +828,7 @@ func TestRunTurn413FoldKeepsTailAcrossTheNewHead(t *testing.T) {
 // start and never touches it again: the tool round-trip lands no record
 // and no reminder — section delivery is not a loop step.
 func TestRunTurnNoFoldLeavesHeadQuiet(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4, CompactBudgetPct: 100, CompactKeepTail: 1},
@@ -873,7 +864,7 @@ func TestRunTurnNoFoldLeavesHeadQuiet(t *testing.T) {
 // scan: an unchanged binding announces nothing, and a rebind announces
 // exactly one reminder — the head string itself never moves.
 func TestWorkspaceSectionDedupsAcrossTurns(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -938,7 +929,7 @@ func TestWorkspaceSectionDedupsAcrossTurns(t *testing.T) {
 // — or a zero/unknown origin that has nothing to say — is handled
 // without churning history.
 func TestRunTurnRecordsOriginAndDedups(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -1002,20 +993,17 @@ func TestRunTurnRecordsOriginAndDedups(t *testing.T) {
 		t.Fatalf("automation origin reminder = %q", got[2])
 	}
 
-	stored, err := d.Convs.Load(t.Context(), "room")
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := loadRoom(t, d, "room")
 	if got := recordReminders(stored, "origin"); len(got) != 3 {
 		t.Fatal("origin reminders did not persist")
 	}
 	if want := `turn origin: automation "Daily report"`; stored.Announced()["origin"] != want {
-		t.Fatalf("persisted announced origin = %q, want %q", stored.Announced()["origin"], want)
+		t.Fatalf("kept announced origin = %q, want %q", stored.Announced()["origin"], want)
 	}
 }
 
 func TestOriginOldJSONBaselineAnnouncedOnce(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -1044,7 +1032,7 @@ func TestOriginOldJSONBaselineAnnouncedOnce(t *testing.T) {
 // once that it no longer holds; the cleared baseline keeps it from repeating on
 // the next turn.
 func TestExWorkerAnnouncementIsRemovedOnce(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
 	driver := &contextScript{}
 	origin := valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}
@@ -1111,7 +1099,7 @@ func (s *contextScript) ToolContexts(_ context.Context, skip map[string]bool) ([
 // the skills catalog stays out: its own section owns that name. The
 // announced baselines hold the full render under the bare name.
 func TestHeadContextRecordsCommitAsSections(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
 	driver := &contextScript{contexts: []ToolContext{
 		{Name: "runtime_context", Input: `{"path":"/ws"}`, Output: `{"currentDate":"2026-01-01T00:00:00Z"}`},
@@ -1143,11 +1131,8 @@ func TestHeadContextRecordsCommitAsSections(t *testing.T) {
 			t.Fatalf("announced carries a retired record key %q", key)
 		}
 	}
-	// The commit's own save carries the baselines — mirror the reload.
-	stored, err := d.Convs.Load(t.Context(), conv.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The baselines are kept for the turn that loads the room next.
+	stored := loadRoom(t, d, conv.ID())
 	if got := stored.Announced()["project_context"]; got != "paths" {
 		t.Fatalf("stored announced[project_context] = %q, want paths", got)
 	}
@@ -1158,7 +1143,7 @@ func TestHeadContextRecordsCommitAsSections(t *testing.T) {
 // compares semantic content only. A semantic change still announces —
 // and the baseline keeps the full-fidelity output, never the key.
 func TestHeadContextRecordDedupsOnNormalizedOutput(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
 	driver := &contextScript{}
 
@@ -1221,7 +1206,7 @@ func TestHeadContextRecordDedupsOnNormalizedOutput(t *testing.T) {
 // one. The skills entry proves the head-delivered name stays out of the
 // pass.
 func TestSyncContextAnnouncesOnlyChangedSections(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
 	driver := &contextScript{}
 	pass := func(runtime, paths string) {
@@ -1268,7 +1253,7 @@ func TestSyncContextAnnouncesOnlyChangedSections(t *testing.T) {
 // An empty context set writes nothing at a quiet boundary, and a
 // production error aborts the pass before any partial note persists.
 func TestSyncContextEmptyAndError(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
 	driver := &contextScript{}
 	if err := d.syncSystemHead(t.Context(), conv, driver, valueobject.TurnOrigin{}); err != nil {
@@ -1322,7 +1307,7 @@ func (t *tickingTool) DedupKey(output string) string {
 // text, and a ToolDeduper tool attaches its normalizer. Two passes
 // differing only in the volatile field dedup to one record.
 func TestBundleToolContextsRunsSystemToolsSorted(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
 	sysSchema := func(name string) valueobject.ToolSchema {
 		s, err := valueobject.NewToolSchema(name, "stub "+name, nil, true, enum.ToolPermissionSystem)
@@ -1385,7 +1370,7 @@ func TestBundleToolContextsRunsSystemToolsSorted(t *testing.T) {
 // input still names path+folders, and the committed head's workspace
 // section cites them in the same sentence.
 func TestBundleToolContextsExtraFoldersReachTheHead(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "room", "go")
 	schema, err := valueobject.NewToolSchema("project_context", "stub", nil, true, enum.ToolPermissionSystem)
 	if err != nil {
@@ -1433,7 +1418,7 @@ func projectSections(conv *aggregate.Conversation) []string {
 // under it on every unrelated edit. A changed layout or AGENTS.md still
 // re-announces — this is value dedup, not a "same name, skip" shortcut.
 func TestProjectContextNotReinjectedWhenOnlyCountsChange(t *testing.T) {
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "project-counts", "go")
 	root := t.TempDir()
 	conv.SetWorkspace(root)
@@ -1533,15 +1518,24 @@ func deltaCatalog(names ...string) drepo.SkillCatalog {
 	return drepo.SkillCatalog{Skills: skills}
 }
 
-// headPass runs one head-maintenance pass on a freshly loaded room — the
-// same syncSystemHead call a turn makes — and answers the loaded
-// conversation.
-func headPass(t *testing.T, d Deps, convID string, driver EnvironmentDriver) *aggregate.Conversation {
+// loadRoom loads a room as its next turn meets it: the stored record with the
+// head this server keeps for it.
+func loadRoom(t *testing.T, d Deps, convID string) *aggregate.Conversation {
 	t.Helper()
 	conv, err := d.Convs.Load(t.Context(), convID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.Heads.restore(conv)
+	return conv
+}
+
+// headPass runs one head-maintenance pass on a freshly loaded room — the
+// same syncSystemHead call a turn makes — and answers the loaded
+// conversation.
+func headPass(t *testing.T, d Deps, convID string, driver EnvironmentDriver) *aggregate.Conversation {
+	t.Helper()
+	conv := loadRoom(t, d, convID)
 	if err := d.syncSystemHead(t.Context(), conv, driver, valueobject.TurnOrigin{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1553,10 +1547,7 @@ func headPass(t *testing.T, d Deps, convID string, driver EnvironmentDriver) *ag
 // and answers the loaded conversation.
 func stepPass(t *testing.T, d Deps, convID string, driver EnvironmentDriver) *aggregate.Conversation {
 	t.Helper()
-	conv, err := d.Convs.Load(t.Context(), convID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conv := loadRoom(t, d, convID)
 	if err := d.syncContext(t.Context(), convID, conv, driver, valueobject.TurnOrigin{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1636,7 +1627,7 @@ func skillsNotice(t *testing.T, conv *aggregate.Conversation) (added, changed, r
 // removals before the section goes quiet again.
 func TestSkillsHeadDeltaLifecycle(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha", "beta")}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	seedRoom(t, d.Convs, "skills-head", "go")
 	driver := skillsHeadDriver(t, store)
 
@@ -1713,7 +1704,7 @@ func TestSkillsHeadDeltaLifecycle(t *testing.T) {
 // against.
 func TestSkillsHeadIncomparableBaselineAnnouncesFullCatalog(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	seedRoom(t, d.Convs, "skills-incomparable", "go")
 	driver := skillsHeadDriver(t, store)
 
@@ -1722,9 +1713,7 @@ func TestSkillsHeadIncomparableBaselineAnnouncesFullCatalog(t *testing.T) {
 
 	// Corrupt the baseline the way a foreign write or an old shape would.
 	conv.Announce(headSkills, "error: discovery failed")
-	if err := d.Convs.Save(t.Context(), conv); err != nil {
-		t.Fatal(err)
-	}
+	d.Heads.keep(conv)
 	conv = turnPass(t, d, "skills-incomparable", driver)
 	if got := len(headReminders(conv)); got != 1 {
 		t.Fatalf("incomparable pass reminders = %d, want 1", got)
@@ -1748,7 +1737,7 @@ func TestSkillsHeadIncomparableBaselineAnnouncesFullCatalog(t *testing.T) {
 // against what the model was told.
 func TestSkillsHeadCatalogFailureKeepsBaseline(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	seedRoom(t, d.Convs, "skills-failure", "go")
 	driver := skillsHeadDriver(t, store)
 
@@ -1787,7 +1776,7 @@ func TestSkillsHeadRespectsTheCatalogAudience(t *testing.T) {
 		SkillCatalog: store,
 		Tools:        map[string]dservice.Tool{"skills": &skillDiscovery{schema: schema, text: `{"skills":[]}`}},
 	}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	seedRoom(t, d.Convs, "skills-audience", "go")
 
 	conv := headPass(t, d, "skills-audience", driver)
@@ -1812,7 +1801,7 @@ func TestSkillsHeadRebindDiffsTheCatalog(t *testing.T) {
 			"/ws/b": deltaCatalog("alpha", "beta"),
 		},
 	}
-	d := Deps{Credentials: testCredentials{}, Convs: repoconversation.NewConversationRepository(t.TempDir())}
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: repoconversation.NewConversationRepository(t.TempDir())}
 	conv := seedRoom(t, d.Convs, "skills-rebind", "go")
 	conv.SetWorkspace("/ws/a")
 	if err := d.Convs.Save(t.Context(), conv); err != nil {
@@ -1873,7 +1862,7 @@ func systemContextStub(t *testing.T, name, text string) dservice.Tool {
 // boundary's whole announcement is the turn's origin: exactly one harness
 // message carrying exactly one block.
 func TestFirstTurnCommitsSectionsAnnouncesOnlyOrigin(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -1922,7 +1911,7 @@ func TestFirstTurnCommitsSectionsAnnouncesOnlyOrigin(t *testing.T) {
 // byte-identical.
 func TestStepBoundaryBundlesSkillsAndMemoryChanges(t *testing.T) {
 	store := &scriptedSkillsStore{catalog: deltaCatalog("alpha")}
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -2000,7 +1989,7 @@ func (s *stubCompletions) WakeDone(string, []dservice.Completion) {}
 // the completions clear only after that message persisted.
 func TestStepBoundaryBundlesOriginAndCompletions(t *testing.T) {
 	completions := &stubCompletions{}
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -2063,55 +2052,5 @@ func TestStepBoundaryBundlesOriginAndCompletions(t *testing.T) {
 	}
 	if len(completions.pending) != 1 {
 		t.Fatal("the stub's pending set was consumed — a real store keeps it until acknowledgement")
-	}
-}
-
-// Announced baselines this binary no longer recognizes — the retired
-// name+input record keys — drop silently at the boundary: no reminder, no
-// "was removed" block, and the save carries the cleaned map forward.
-func TestStepBoundaryDropsLegacyAnnouncedKeys(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
-		SummaryTool: mustSummaryTool(t),
-		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
-		Config:      config.ConversationConfig{MaxTurnStep: 4},
-	}
-	conv := seedRoom(t, d.Convs, "legacy-keys", "hi")
-	driver := EnvironmentBundle{
-		DefaultRoot: "/ws",
-		Tools:       map[string]dservice.Tool{"owner": systemContextStub(t, "owner", "owner profile text")},
-	}
-	if err := d.syncSystemHead(t.Context(), conv, driver, valueobject.TurnOrigin{}); err != nil {
-		t.Fatal(err)
-	}
-	// The retired shape: a record baseline keyed name+input, beside the
-	// section baseline the new model announces under the bare name.
-	conv.Announce("owner\x00{\"path\":\"/x\"}", "retired baseline")
-	if err := d.Convs.Save(t.Context(), conv); err != nil {
-		t.Fatal(err)
-	}
-
-	conv = sendOn(t, t.Context(), d, "legacy-keys", "next", driver, &headRecordingSvc{})
-	announced := conv.Announced()
-	for key := range announced {
-		if strings.Contains(key, "\x00") {
-			t.Fatalf("announced still carries a retired record key %q", key)
-		}
-	}
-	if _, ok := announced["owner"]; !ok {
-		t.Fatal("the owner section baseline was lost with the legacy key")
-	}
-	for _, block := range reminderBlocks(conv) {
-		if strings.Contains(block, "was removed") {
-			t.Fatalf("a retired key announced a removal: %q", block)
-		}
-	}
-	stored, err := d.Convs.Load(t.Context(), "legacy-keys")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for key := range stored.Announced() {
-		if strings.Contains(key, "\x00") {
-			t.Fatalf("the cleaned announced map did not persist — stored key %q", key)
-		}
 	}
 }

@@ -248,6 +248,7 @@ func New(
 	// turn's snapshot and the context waiting for the next prompt
 	// (ADR-0023 §8). It lives in memory with the app.
 	app.deps.HookRooms = appjob.NewHookRooms()
+	app.deps.Heads = appjob.NewRoomHeads()
 	// A job-side queue transition — hold, persist, purge — announces the
 	// room's queue exactly like an app-side one does.
 	app.deps.InputQueueChanged = app.notifyQueue
@@ -286,6 +287,7 @@ func New(
 	app.OnDeleted(func(convID string) {
 		app.terms().killPlace("c:" + convID)
 		app.deps.HookRooms.Forget(convID)
+		app.deps.Heads.Forget(convID)
 	})
 	return app
 }

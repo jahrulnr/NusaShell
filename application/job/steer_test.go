@@ -73,7 +73,7 @@ func (t pushTool) Execute(context.Context, entity.ToolCall, dservice.ToolEmitter
 // step — after the tool result persisted, before the second provider
 // call — as an ordinary user message with a steer event.
 func TestRunTurnFoldsSteerAfterToolResult(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -417,7 +417,7 @@ func (s *captureSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *ag
 // Input posted before the job even starts — a steer queued behind the
 // worker's earlier work — folds at step zero, before the first call.
 func TestRunTurnFoldsSteerBeforeFirstCall(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -470,7 +470,7 @@ func (s doneSvc) Send(_ context.Context, conv *aggregate.Conversation, _ *aggreg
 // consumed — it stays in the inbox for the caller to recall or reroute;
 // it must not leak into history.
 func TestRunTurnLeavesUnconsumedSteer(t *testing.T) {
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       repoconversation.NewConversationRepository(t.TempDir()),
 		Config:      config.ConversationConfig{MaxTurnStep: 4},
@@ -580,7 +580,7 @@ func (c *scriptedAppendConvs) AppendMessage(ctx context.Context, convID string, 
 // AppendMessage results line up with the steered fold.
 func seedSteerRoom(t *testing.T, convs drepo.Conversation) (*aggregate.Conversation, *Deps) {
 	t.Helper()
-	d := &Deps{Credentials: testCredentials{}, Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 4}}
+	d := &Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 4}}
 	conv, _ := aggregate.NewConversation("room")
 	user, _ := entity.NewMessage(enum.RoleUser, "hi")
 	conv.Append(user)
@@ -611,7 +611,7 @@ func TestRunTurnSteerAppendCommittedDespiteError(t *testing.T) {
 		committed bool
 		err       error
 	}{true, errors.New("post-commit flush")})
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 4}}
 	steers := NewSteeringInput()
 	receipt := steers.Submit(valueobject.UserInput{Text: "steer me"})
@@ -635,7 +635,7 @@ func TestRunTurnSteerAppendFailureLeavesUnconsumed(t *testing.T) {
 		committed bool
 		err       error
 	}{false, errors.New("disk gone")})
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t), Convs: convs, Config: config.ConversationConfig{MaxTurnStep: 4}}
 	steers := NewSteeringInput()
 	failed := steers.Submit(valueobject.UserInput{Text: "first line"})
@@ -819,7 +819,7 @@ func TestRescueLogsAFailedFollowUp(t *testing.T) {
 	if _, err := s.SubmitBefore(valueobject.UserInput{Text: "verdict from PA", Relay: &valueobject.Relay{ID: "c_pa"}}, 0, &rec); err != nil {
 		t.Fatal(err)
 	}
-	j := &Send{Deps: Deps{Credentials: testCredentials{}, Log: slog.New(slog.NewTextHandler(&buf, nil)), FollowUp: func(string, entity.Message) error { return applied }}, exec: agentExec{}}
+	j := &Send{Deps: Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Log: slog.New(slog.NewTextHandler(&buf, nil)), FollowUp: func(string, entity.Message) error { return applied }}, exec: agentExec{}}
 	j.Opts.Steering = s
 	j.Bind("c_log", nil)
 	j.Deps.rescueSteers(j.ConvID(), s, j.Opts.Origin, j.exec != nil && j.exec.followUpRelay() && j.Opts.AcceptedRecord == nil)
@@ -846,7 +846,7 @@ func TestRescueLogsNothingWhenItSucceeds(t *testing.T) {
 	if _, err := s.SubmitBefore(valueobject.UserInput{Text: "arrived", Relay: &valueobject.Relay{ID: "c_pa"}}, 0, &rec); err != nil {
 		t.Fatal(err)
 	}
-	j := &Send{Deps: Deps{Credentials: testCredentials{}, Log: slog.New(slog.NewTextHandler(&buf, nil)), FollowUp: func(string, entity.Message) error { return nil }}, exec: agentExec{}}
+	j := &Send{Deps: Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(), Log: slog.New(slog.NewTextHandler(&buf, nil)), FollowUp: func(string, entity.Message) error { return nil }}, exec: agentExec{}}
 	j.Opts.Steering = s
 	j.Bind("c_quiet", nil)
 	j.Deps.rescueSteers(j.ConvID(), s, j.Opts.Origin, j.exec != nil && j.exec.followUpRelay() && j.Opts.AcceptedRecord == nil)

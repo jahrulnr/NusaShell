@@ -1,7 +1,6 @@
 package repoconversation
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -75,7 +74,6 @@ type metaRecord struct {
 	AgentOptionsByModel map[string]valueobject.ConfigSelections `json:"agentOptionsByModel,omitempty"`
 	AgentContext        *agentContextRecord                     `json:"agentContext,omitempty"`
 	AgentTitle          string                                  `json:"agentTitle,omitempty"`
-	Tools               []toolSchemaRecord                      `json:"tools,omitempty"`
 	// ToolFamilies is the room's active deferred built-in tool families —
 	// new data with no migration: absent means none activated.
 	ToolFamilies   []string    `json:"toolFamilies,omitempty"`
@@ -105,11 +103,6 @@ type metaRecord struct {
 	// AutoContinue is the room's resume pick; absent = inherit the server
 	// default, so on/off are the only words ever stored.
 	AutoContinue string `json:"autoContinue,omitempty"`
-	// Head is the room's committed system head and Announced the text of
-	// each head section the model was last told — new optional data, no
-	// migration: absent means the next turn builds the head.
-	Head      string            `json:"head,omitempty"`
-	Announced map[string]string `json:"announced,omitempty"`
 	// RefusedInputs is what each bound provider/model proved it refuses in
 	// this room, keyed "providerId/modelId" → input modalities — optional
 	// additive state a probe learns; records that predate it simply have
@@ -225,11 +218,10 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 		AgentTitle:          conv.AgentTitle(),
 		Usage:               encodeUsage(conv.Usage()),
 		Terminal:            conv.Terminal(),
-		Head:                conv.Head(),
-		Announced:           conv.Announced(),
 		RefusedInputs:       conv.RefusedInputsMap(),
-		// SystemPrompt is deliberately absent: the prompt ships embedded in
-		// the binary, so it is applied in memory, never persisted.
+		// The system prompt, the committed head it comes from, and the tool
+		// list are deliberately absent: the harness builds them from what this
+		// version ships, so a stored copy could only go stale (ADR-0032).
 	}
 	for _, role := range enum.SideRoles() {
 		if retained := conv.RetainedSide(role); retained.IsZero() {
@@ -267,9 +259,6 @@ func metaFor(conv *aggregate.Conversation) metaRecord {
 	if r := conv.Routing(); r != nil {
 		m.Routing = &routingRecord{ReplyToOrigin: r.ReplyToOrigin, MirrorFinal: r.MirrorFinal, NotifyApprovals: r.NotifyApprovals}
 	}
-	for _, t := range conv.Tools() {
-		m.Tools = append(m.Tools, encodeToolSchema(t))
-	}
 	m.ToolFamilies = conv.ToolFamilies()
 	return m
 }
@@ -287,14 +276,6 @@ type usageRecord struct {
 	CacheReadTokens  int `json:"cacheReadTokens"`
 	CacheWriteTokens int `json:"cacheWriteTokens"`
 	OutputTokens     int `json:"outputTokens"`
-}
-
-type toolSchemaRecord struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
-	Enabled     bool            `json:"enabled"`
-	Permission  string          `json:"permission,omitempty"`
 }
 
 // jsonl line envelope: messages, the replies being written, patches, and the
@@ -964,28 +945,6 @@ func encodeUsage(u valueobject.Usage) usageRecord {
 		CacheWriteTokens: u.CacheWriteTokens(),
 		OutputTokens:     u.OutputTokens(),
 	}
-}
-
-func encodeToolSchema(s valueobject.ToolSchema) toolSchemaRecord {
-	return toolSchemaRecord{
-		Name:        s.Name(),
-		Description: s.Description(),
-		Parameters:  s.Parameters(),
-		Enabled:     s.Enabled(),
-		Permission:  s.Permission().String(),
-	}
-}
-
-func decodeToolSchema(r toolSchemaRecord) (valueobject.ToolSchema, error) {
-	var perm enum.ToolPermission
-	if r.Permission != "" {
-		parsed, ok := enum.ParseToolPermission(r.Permission)
-		if !ok {
-			return valueobject.ToolSchema{}, fmt.Errorf("unknown permission %q", r.Permission)
-		}
-		perm = parsed
-	}
-	return valueobject.NewToolSchema(r.Name, r.Description, r.Parameters, r.Enabled, perm)
 }
 
 func decodeRouting(r *routingRecord) *valueobject.Routing {

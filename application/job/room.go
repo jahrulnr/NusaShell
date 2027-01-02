@@ -42,6 +42,7 @@ func (j *Clear) Execute(execCtx context.Context) (err error) {
 		if err := d.Convs.Clear(ctx, conv); err != nil {
 			return err
 		}
+		d.Heads.Forget(convID)
 		d.discardAgentSession(convID, agentID, session)
 		d.discardParkedSessions(convID, parked)
 		return nil
@@ -78,7 +79,11 @@ func (j *Fork) Execute(execCtx context.Context) (err error) {
 		if j.Dst == nil {
 			return apperror.NewInternalError("fork has no destination", fmt.Errorf("job.Fork without Dst"))
 		}
-		return j.Deps.Convs.Fork(ctx, j.ConvID(), j.Dst)
+		if err := j.Deps.Convs.Fork(ctx, j.ConvID(), j.Dst); err != nil {
+			return err
+		}
+		j.Deps.Heads.copyTo(j.ConvID(), j.Dst.ID())
+		return nil
 	}()
 	return err
 }

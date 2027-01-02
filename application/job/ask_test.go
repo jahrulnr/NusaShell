@@ -54,7 +54,7 @@ func askDeps(t *testing.T, timeout time.Duration) (Deps, drepo.Conversation, *El
 	t.Helper()
 	repo := repoconversation.NewConversationRepository(t.TempDir())
 	broker := NewElicitations(timeout)
-	return Deps{Credentials: testCredentials{},
+	return Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool:  mustSummaryTool(t),
 		Convs:        repo,
 		Config:       config.ConversationConfig{MaxTurnStep: 8},
@@ -1115,7 +1115,7 @@ func TestAskOwnerBlockingResolutionDurableBeforePublish(t *testing.T) {
 	inner := repoconversation.NewConversationRepository(t.TempDir())
 	repo := &partRecorder{Conversation: inner, called: make(chan struct{}, 1)}
 	broker := NewElicitations(time.Minute)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool:  mustSummaryTool(t),
 		Convs:        repo,
 		Config:       config.ConversationConfig{MaxTurnStep: 8},
@@ -1181,7 +1181,7 @@ func TestAskOwnerBlockingPersistenceFailureWithholdsResolved(t *testing.T) {
 	inner := repoconversation.NewConversationRepository(t.TempDir())
 	repo := &partRecorder{Conversation: inner, fail: errors.New("disk full"), called: make(chan struct{}, 1)}
 	broker := NewElicitations(time.Minute)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool:  mustSummaryTool(t),
 		Convs:        repo,
 		Config:       config.ConversationConfig{MaxTurnStep: 8},
@@ -1222,7 +1222,7 @@ func TestAskOwnerNonBlockingPersistenceFailureWithholdsResolved(t *testing.T) {
 	inner := repoconversation.NewConversationRepository(t.TempDir())
 	repo := &partRecorder{Conversation: inner, fail: errors.New("disk full"), called: make(chan struct{}, 1)}
 	broker := NewElicitations(time.Minute)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool:  mustSummaryTool(t),
 		Convs:        repo,
 		Config:       config.ConversationConfig{MaxTurnStep: 8},

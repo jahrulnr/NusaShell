@@ -124,7 +124,7 @@ func (c *countingOutputs) Reserve(ctx context.Context, convID, callID string) (d
 func spillFixture(t *testing.T, root string, outputs drepo.ToolOutput) (Deps, *aggregate.Conversation, drepo.Conversation) {
 	t.Helper()
 	repo := repoconversation.NewConversationRepository(root)
-	d := Deps{Credentials: testCredentials{},
+	d := Deps{Credentials: testCredentials{}, Heads: NewRoomHeads(),
 		SummaryTool: mustSummaryTool(t),
 		Convs:       honoringConvs{repo},
 		ToolOutputs: outputs,
