@@ -44,16 +44,17 @@ func infoForMeta(meta metaRecord) drepo.ConversationInfo {
 		detachedAt = meta.SideDetachedAt.UTC()
 	}
 	return drepo.ConversationInfo{
-		ID:         meta.ID,
-		Generation: meta.Generation,
-		Title:      meta.Title,
-		ProviderID: meta.ProviderID,
-		ModelID:    meta.ModelID,
-		Effort:     meta.Effort,
-		Upstream:   meta.Upstream,
-		PersonaID:  meta.PersonaID,
-		FusionID:   meta.FusionID,
-		ComboID:    meta.ComboID,
+		ID:             meta.ID,
+		Generation:     meta.Generation,
+		Title:          meta.Title,
+		ProviderID:     meta.ProviderID,
+		ModelID:        meta.ModelID,
+		Effort:         meta.Effort,
+		Upstream:       meta.Upstream,
+		PersonaID:      meta.PersonaID,
+		FusionID:       meta.FusionID,
+		ComboID:        meta.ComboID,
+		ParkedSessions: meta.ParkedSessions,
 		Marks: valueobject.RoomMarks{
 			Resident:   meta.Resident,
 			WatchOf:    meta.WatchOf,

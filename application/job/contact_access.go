@@ -41,6 +41,11 @@ func (d Deps) bindContactAccess(ctx context.Context, conv *aggregate.Conversatio
 	if conv.Environment() != enum.EnvironmentLocal && !rules.Unrestricted() {
 		return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot use a thread that runs on another machine", nil)
 	}
+	if err := comboTurnFrom(ctx).narrow(conv, func(kind enum.Runtime) bool {
+		return rules.AllowsRuntime(kind) && (kind != enum.RuntimeAgent || rules.AllowsFolder(TurnWorkspace(conv, driver)))
+	}); err != nil {
+		return ctx, adm, err
+	}
 	if !rules.AllowsRuntime(conv.Runtime()) || !rules.AllowsProject(conv.ProjectID()) {
 		return ctx, adm, apperror.NewCoded(403, "channel_access", "this contact cannot use the room's runtime or project", nil)
 	}

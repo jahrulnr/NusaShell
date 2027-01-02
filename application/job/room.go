@@ -37,12 +37,13 @@ func (j *Clear) Execute(execCtx context.Context) (err error) {
 		if err != nil {
 			return err // 404 — no room, nothing to clear
 		}
-		agentID, session := conv.AgentID(), conv.AgentSession()
+		agentID, session, parked := conv.AgentID(), conv.AgentSession(), conv.ParkedSessions()
 		conv.ClearHistory()
 		if err := d.Convs.Clear(ctx, conv); err != nil {
 			return err
 		}
 		d.discardAgentSession(convID, agentID, session)
+		d.discardParkedSessions(convID, parked)
 		return nil
 	}()
 	return err

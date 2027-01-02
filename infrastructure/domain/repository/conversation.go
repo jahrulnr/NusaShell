@@ -35,6 +35,9 @@ type ConversationInfo struct {
 	// runtime itself. The binding fields are then the member that served
 	// last.
 	ComboID string
+	// ParkedSessions are the sessions the combo's other agents hold for the
+	// room, by agent id.
+	ParkedSessions map[string]valueobject.AgentSession
 	// Marks is the room's stored role marks as one value: resident, the
 	// watch room's resident, the sidekick's lead, and the sandbox mark.
 	Marks valueobject.RoomMarks

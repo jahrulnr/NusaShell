@@ -277,7 +277,6 @@ func (c Conversation) Fork() (*Conversation, error) {
 	// A fork of a lead runs the same fusion and opens its own side rooms on
 	// its first handoffs; a fork of a side room is an ordinary room.
 	fork.fusionID = c.fusionID
-	fork.comboID = c.comboID
 	// The bound pair lands before the workspace: a changed environment or
 	// target clears the stored cwd, and the fork keeps its source's.
 	if err := fork.SetEnvironment(c.environment, c.environmentTargetID); err != nil {
@@ -314,6 +313,7 @@ func forkTitle(source string) string {
 // copyBinding copies one binding onto a fresh room. The kind decides which
 // constructor runs. Callers do not.
 func (c *Conversation) copyBinding(src Conversation) error {
+	c.comboID = src.comboID
 	switch src.Runtime() {
 	case enum.RuntimeHarness:
 		c.SetProviderID(src.providerID)
@@ -1066,6 +1066,13 @@ func (c *Conversation) parkSession() {
 	c.parkedSessions[c.agentID] = valueobject.AgentSession{ID: c.agentSession, ReadThrough: read}
 }
 
+// KeepParkedSessions drops the parked sessions of agents that cannot serve the
+// room's combo again: one it ran before it was put on the combo, or a member
+// taken off it since.
+func (c *Conversation) KeepParkedSessions(member func(agentID string) bool) {
+	maps.DeleteFunc(c.parkedSessions, func(agentID string, _ valueobject.AgentSession) bool { return !member(agentID) })
+}
+
 // AgentReadThrough is the last message the bound agent's session has seen;
 // "" when the session has seen them all, or there is none.
 func (c Conversation) AgentReadThrough() string { return c.agentReadThrough }
@@ -1763,7 +1770,7 @@ func (c Conversation) Runtime() enum.Runtime {
 // provider-bound one report the same runtime kind. A room that leads a
 // fusion is already bound: the fusion names its lead.
 func (c Conversation) Unbound() bool {
-	return c.agentID == "" && c.providerID == "" && c.modelID == "" && c.studio == "" && c.fusionID == ""
+	return c.agentID == "" && c.providerID == "" && c.modelID == "" && c.studio == "" && c.fusionID == "" && c.comboID == ""
 }
 
 // ErrStudioRoom refuses chat-room bindings and personas on a studio room:

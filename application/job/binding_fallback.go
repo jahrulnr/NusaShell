@@ -68,7 +68,8 @@ func (d Deps) resolveHarnessWithFallback(ctx context.Context, convID string, con
 	if err == nil {
 		return prov, model, svc, nil, nil
 	}
-	if opts == nil {
+	if opts == nil || comboTurnFrom(ctx) != nil {
+		// A combo brings its own stand-ins.
 		return nil, model, nil, nil, err
 	}
 	// WebUI sends the picker values on every turn, so the room's stored ids

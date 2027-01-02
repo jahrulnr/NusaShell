@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"slices"
@@ -95,39 +96,77 @@ func (d Deps) comboPlace(ctx context.Context, environment enum.Environment, mark
 	return place
 }
 
+// pickCombo applies what a turn's request names as the room's runtime to the
+// room's combo. Naming a combo puts the room on it. On a combo, the pair of
+// the member that served last is what an open tab still shows and not a pick;
+// any other runtime takes the room off the combo. The picks a combo's members
+// own are dropped.
+func (d Deps) pickCombo(conv *aggregate.Conversation, providerID, modelID *string, opts *SendOptions) error {
+	id := valueobject.ComboOf(strings.TrimSpace(*providerID), strings.TrimSpace(*modelID))
+	switch {
+	case *providerID == valueobject.ComboProviderID:
+		if d.Combos == nil {
+			return apperror.New(503, "model combos unavailable", nil)
+		}
+		if id == "" {
+			return apperror.New(400, "the pick names no model combo", nil)
+		}
+		if opts.Agent != "" {
+			return apperror.New(400, "pick either an agent or a model combo", nil)
+		}
+		if err := conv.SetCombo(id); err != nil {
+			return RoomMoveError(err, "invalid model combo")
+		}
+	case conv.ComboID() == "":
+		return nil
+	case opts.Agent != "" && opts.Agent != conv.AgentID(),
+		*providerID != "" && *providerID != conv.ProviderID(),
+		*modelID != "" && *modelID != conv.ModelID():
+		return conv.SetCombo("")
+	}
+	*providerID, *modelID = "", ""
+	opts.Agent, opts.Effort, opts.Upstream, opts.AgentOptions = "", "", "", nil
+	return nil
+}
+
 // startCombo begins a turn of a room that runs on a combo: it picks the
 // starter and binds the room to it. nil means the room runs on its own
 // binding. A combo deleted since leaves the room on the member that served
 // last, as a deleted fusion leaves its lead.
-func (d Deps) startCombo(ctx context.Context, conv *aggregate.Conversation, projectID string, images bool) (*comboTurn, error) {
+//
+// place is where the turn runs, and input what it brings: both are read before
+// a new room has claimed its marks and its project.
+func (d Deps) startCombo(ctx context.Context, conv *aggregate.Conversation, place dservice.ComboPlace, input []valueobject.Attachment, onBind func(turnExecutor)) (*comboTurn, error) {
 	if conv.ComboID() == "" || d.Combos == nil {
 		return nil, nil
 	}
-	if projectID == "" {
-		projectID = conv.ProjectID()
-	}
+	images := slices.ContainsFunc(input, func(a valueobject.Attachment) bool { return strings.HasPrefix(a.MediaType(), "image/") })
+	served := !boundRuntime(conv).IsZero()
 	need := appcombo.Need{Images: images, Tokens: conv.EstimatedTokens(), Paused: func(b valueobject.RuntimeBinding) bool {
 		return agentPaused(b.AgentID(), b.AgentModel(), "")
 	}}
-	walk, err := d.Combos.Start(ctx, conv.ComboID(), d.comboPlace(ctx, conv.Environment(), conv.Marks(), projectID), need)
+	walk, err := d.Combos.Start(ctx, conv.ComboID(), place, need)
 	if err != nil {
-		if errors.Is(err, appcombo.ErrGone) && !conv.Unbound() {
+		if errors.Is(err, appcombo.ErrGone) && served {
 			if serr := conv.SetCombo(""); serr != nil {
 				return nil, serr
 			}
 			return nil, nil
 		}
-		if errors.Is(err, appcombo.ErrAllRemoved) && !conv.Unbound() {
+		if errors.Is(err, appcombo.ErrAllRemoved) && served {
 			// Every member was removed: this is a room whose model is gone,
 			// and the rule for that applies.
 			return nil, nil
 		}
 		return nil, err
 	}
-	ct := &comboTurn{d: d, convID: conv.ID(), walk: walk}
+	ct := &comboTurn{d: d, convID: conv.ID(), walk: walk, onBind: onBind}
 	if !ct.next(conv) {
 		return nil, apperror.New(500, "the combo lost its members while the turn started", nil)
 	}
+	conv.KeepParkedSessions(func(agentID string) bool {
+		return slices.ContainsFunc(walk.Combo.Members(), func(m valueobject.FusionSide) bool { return m.Binding().AgentID() == agentID })
+	})
 	return ct, nil
 }
 
@@ -163,12 +202,21 @@ func bindMember(conv *aggregate.Conversation, b valueobject.RuntimeBinding) erro
 	return nil
 }
 
-// rebind puts a room loaded again during the turn on the serving member.
+// rebind puts a room loaded again after its history was rewritten on the
+// combo and the serving member. No agent session outlives the rewrite: each
+// has read the history it replaced.
 func (ct *comboTurn) rebind(conv *aggregate.Conversation) error {
 	if ct == nil {
 		return nil
 	}
-	return bindMember(conv, ct.member.Binding())
+	if err := conv.SetCombo(ct.walk.Combo.ID()); err != nil {
+		return err
+	}
+	if err := bindMember(conv, ct.member.Binding()); err != nil {
+		return err
+	}
+	conv.ForgetAgentSession()
+	return nil
 }
 
 // narrow applies what a contact may use once the turn knows who wrote. The
@@ -414,10 +462,11 @@ func (ct *comboTurn) announce(ctx context.Context, conv *aggregate.Conversation,
 // nobody is left. The thread is the handover: the next member runs on the
 // stored history, where every finished tool call stands with its result, so
 // none of them runs again.
-func (ct *comboTurn) carryOn(ctx context.Context, r comboRun, err error) (turnExecutor, resolvedRoute, error) {
+func (ct *comboTurn) carryOn(ctx context.Context, r comboRun, ex turnExecutor, rt resolvedRoute, err error) (turnExecutor, resolvedRoute, error) {
+	if ct == nil {
+		return ex, rt, err
+	}
 	d := ct.d
-	var ex turnExecutor
-	var rt resolvedRoute
 	for err != nil {
 		reason, ok := comboReason(err)
 		if !ok || ctx.Err() != nil {
@@ -436,9 +485,11 @@ func (ct *comboTurn) carryOn(ctx context.Context, r comboRun, err error) (turnEx
 		if !ct.next(r.conv) {
 			return ex, rt, ct.exhausted(ctx, r.conv, err)
 		}
-		if ex, rt, err = ct.open(ctx, r.conv, r.driver); err != nil {
-			return ex, rt, ct.exhausted(ctx, r.conv, err)
+		next, route, oerr := ct.open(ctx, r.conv, r.driver)
+		if oerr != nil {
+			return ex, rt, ct.exhausted(ctx, r.conv, oerr)
 		}
+		ex, rt = next, route
 		if err := ct.announce(ctx, r.conv, r.onEvent, worked, cut); err != nil {
 			return ex, rt, err
 		}
@@ -452,6 +503,62 @@ func (ct *comboTurn) carryOn(ctx context.Context, r comboRun, err error) (turnEx
 		err = ex.run(rctx, d, ct.convID, r.conv, r.driver, r.user, rt, r.onEvent, r.box, r.origin, "")
 	}
 	return ex, rt, nil
+}
+
+// settleTurn ends an edit or a resume once its model stopped: on a combo a
+// member that failed hands over first, and the room is saved on the runtime
+// that answered.
+func (d Deps) settleTurn(ctx context.Context, r comboRun, ex turnExecutor, rt resolvedRoute, opts SendOptions, err error) error {
+	if ex, rt, err = comboTurnFrom(ctx).carryOn(ctx, r, ex, rt, err); err != nil {
+		return err
+	}
+	ex.commit(r.conv, rt, opts)
+	return d.Convs.Save(ctx, r.conv)
+}
+
+// takeUp readies an agent that resumes a turn another member left: it starts
+// from a line written now, so what stands above it, the unfinished work
+// included, is part of what the agent is told. The agent whose own work it is
+// needs no such line.
+func (ct *comboTurn) takeUp(ctx context.Context, conv *aggregate.Conversation, userID string) error {
+	if ct == nil || ct.line != nil || (conv.AgentSession() != "" && conv.AgentReadThrough() == "") {
+		return nil
+	}
+	if worked, _ := turnWork(conv, userID); !worked {
+		return nil
+	}
+	line, err := entity.NewUserMessage(valueobject.UserInput{Text: entity.ReminderText("This turn stopped before it was finished, and you go on with it. Part of the work is already done above: go on from there and do not repeat a finished step.")})
+	if err != nil {
+		return err
+	}
+	line.SetUserType(enum.LLMUserTypeHarness)
+	conv.Append(line)
+	if _, err := ct.d.Convs.AppendMessage(ctx, ct.convID, line); err != nil {
+		return err
+	}
+	ct.line = &line
+	return nil
+}
+
+// retireSessions removes the agent sessions a room held when its turn began
+// and holds no more.
+func (d Deps) retireSessions(conv *aggregate.Conversation, before map[string]valueobject.AgentSession) {
+	for agentID, s := range before {
+		d.retireAgentSession(conv.ID(), agentID, s.ID, conv)
+	}
+}
+
+// heldSessions are every agent session a room holds: the bound agent's and
+// those of its combo's other agents.
+func heldSessions(conv *aggregate.Conversation) map[string]valueobject.AgentSession {
+	held := maps.Clone(conv.ParkedSessions())
+	if held == nil {
+		held = map[string]valueobject.AgentSession{}
+	}
+	if conv.AgentSession() != "" {
+		held[conv.AgentID()] = valueobject.AgentSession{ID: conv.AgentSession()}
+	}
+	return held
 }
 
 // leave notes how far the agent that failed had read. One that never answered
@@ -479,6 +586,16 @@ func (ct *comboTurn) exhausted(ctx context.Context, conv *aggregate.Conversation
 	failConversation(conv, err)
 	_ = ct.d.Convs.Save(context.WithoutCancel(ctx), conv)
 	return err
+}
+
+// turnInput is the message the room's latest turn answers.
+func turnInput(conv *aggregate.Conversation) entity.Message {
+	for _, m := range slices.Backward(conv.Messages()) {
+		if m.Role() == enum.RoleUser && !m.Steer() && m.UserType().AnswersPrompt() {
+			return m
+		}
+	}
+	return entity.Message{}
 }
 
 // turnWork reads what the turn answering userID has in the thread already:
