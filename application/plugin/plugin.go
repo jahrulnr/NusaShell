@@ -535,14 +535,14 @@ func (v MarketplaceView) count(entries []MarketplaceEntryView) MarketplaceView {
 }
 
 // entryUpdates reports whether the entry now names another release of the
-// installed package. The recommended catalog ships inside NusaShell, so its
-// version is the release; every other catalog pins one in the source, and an
+// installed package. The recommended catalog ships inside NusaShell and states
+// versions; every other catalog pins one in the source, and an
 // entry with no pin says nothing about it.
 func entryUpdates(entry valueobject.PluginMarketplaceEntry, p *aggregate.Plugin) bool {
 	if entry.Removed != "" || !entry.Source.SameOrigin(p.Source()) {
 		return false
 	}
-	if entry.Source.Kind == enum.PluginSourceBuiltin {
+	if p.ID().Marketplace() == valueobject.RecommendedMarketplace {
 		return entry.Version != "" && entry.Version != p.Version()
 	}
 	return entry.Installable && entry.Source.Pinned() && entry.Source != p.Source()

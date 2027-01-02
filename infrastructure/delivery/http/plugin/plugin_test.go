@@ -114,8 +114,17 @@ func TestPluginHTTPFlowUsesRealApplicationAndNeverLeaksSecrets(t *testing.T) {
 		t.Fatalf("marketplace add = %d %s", res.status, res.body)
 	}
 	res = call(http.MethodGet, "/api/plugin-marketplaces/local-market", ``)
-	if res.status != 200 || !strings.Contains(res.body, `"name":"demo"`) {
+	if res.status != 200 || !strings.Contains(res.body, `"total":1`) {
 		t.Fatalf("marketplace show = %d %s", res.status, res.body)
+	}
+	res = call(http.MethodGet, "/api/plugin-entries?marketplace=local-market&q=dem&limit=5", ``)
+	if res.status != 200 || !strings.Contains(res.body, `"name":"demo"`) || !strings.Contains(res.body, `"total":1`) {
+		t.Fatalf("entries = %d %s", res.status, res.body)
+	}
+	for path, want := range map[string]int{"/api/plugin-entries?marketplace=nope": 404, "/api/plugin-entries?limit=x": 400, "/api/plugin-tools/node": 503} {
+		if res = call(http.MethodGet, path, ``); res.status != want {
+			t.Fatalf("%s = %d %s", path, res.status, res.body)
+		}
 	}
 
 	res = call(http.MethodDelete, "/api/plugins/demo%40direct?keepData=false", ``)

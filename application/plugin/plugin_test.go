@@ -36,6 +36,10 @@ func (f fakeFetcher) Fetch(_ context.Context, src valueobject.PluginSource) (str
 	return f.dir, f.revision, func() {}, nil
 }
 
+func (f fakeFetcher) FetchMarketplace(ctx context.Context, src valueobject.PluginSource, _ []valueobject.PluginMarketplaceEntry) (string, string, func(), error) {
+	return f.Fetch(ctx, src)
+}
+
 func openApp(t *testing.T, fetcher dservice.PluginFetcher) (*App, *repoplugin.Repository, string, *reposecret.Store) {
 	t.Helper()
 	root := t.TempDir()
@@ -614,16 +618,24 @@ func TestMarketplaceLifecycleAndInstallFromGitRelativeEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added.Name != "qa-market" || added.Revision == "" || len(added.Entries) != 2 {
+	if added.Name != "qa-market" || added.Revision == "" || added.Total != 2 || added.Usable != 1 || len(added.Entries) != 0 {
 		t.Fatalf("added marketplace = %+v", added)
 	}
+	entries := func() []EntryRow {
+		t.Helper()
+		page, err := app.Entries(ctx, EntryQuery{Marketplace: "qa-market", All: true, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.Data
+	}
 	var demo, blocked MarketplaceEntryView
-	for _, entry := range added.Entries {
+	for _, entry := range entries() {
 		if entry.Name == "demo" {
-			demo = entry
+			demo = entry.MarketplaceEntryView
 		}
 		if entry.Name == "blocked" {
-			blocked = entry
+			blocked = entry.MarketplaceEntryView
 		}
 	}
 	if !demo.Installable || demo.Source.Kind != enum.PluginSourceGit || demo.Source.URL != url || demo.Source.Subdir != "plugins/demo" {
@@ -655,11 +667,7 @@ func TestMarketplaceLifecycleAndInstallFromGitRelativeEntry(t *testing.T) {
 	if view.ID != "demo@qa-market" || view.Source.URL != url || view.Source.Subdir != "plugins/demo" {
 		t.Fatalf("installed view = %+v", view)
 	}
-	shown, err := app.Marketplace(ctx, "qa-market")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range shown.Entries {
+	for _, entry := range entries() {
 		if entry.Name == "demo" && (!entry.Installed || entry.InstalledVersion == "" || entry.Enabled) {
 			t.Fatalf("installed join = %+v", entry)
 		}

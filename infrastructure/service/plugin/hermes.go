@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +50,7 @@ type hermesEntry struct {
 	Version     any      `yaml:"version"`
 	DocsURL     string   `yaml:"docs_url"`
 	Platforms   []string `yaml:"platforms"`
-	KnownIssues []string `yaml:"known_issues"`
+	KnownIssues any      `yaml:"known_issues"`
 }
 
 type hermesRemoved struct {
@@ -146,7 +148,7 @@ func (f *Fetcher) hermesCatalog(ctx context.Context, dir string, previous []valu
 // format is known.
 func hermesListing(name string, raw hermesEntry) valueobject.PluginMarketplaceEntry {
 	entry := valueobject.PluginMarketplaceEntry{Name: name, Title: strings.TrimSpace(raw.Title), Description: strings.TrimSpace(raw.Description),
-		Category: raw.Category, Publisher: raw.Maintainer, Tier: raw.Tier, Notes: raw.KnownIssues, Unchecked: true}
+		Category: raw.Category, Publisher: raw.Maintainer, Tier: raw.Tier, Notes: hermesNotes(raw.KnownIssues), Unchecked: true}
 	if raw.Version != nil {
 		entry.Version = strings.TrimSpace(fmt.Sprint(raw.Version))
 	}
@@ -176,6 +178,32 @@ func hermesListing(name string, raw hermesEntry) valueobject.PluginMarketplaceEn
 	}
 	entry.Installable = true
 	return entry
+}
+
+// hermesNotes reads the known issues. They are sentences people write in YAML
+// without quotes, so one with a colon arrives as a map, and some write one
+// sentence where a list belongs.
+func hermesNotes(raw any) []string {
+	switch v := raw.(type) {
+	case nil:
+		return nil
+	case []any:
+		var out []string
+		for _, item := range v {
+			out = append(out, hermesNotes(item)...)
+		}
+		return out
+	case map[string]any:
+		var out []string
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			out = append(out, key+": "+strings.Join(hermesNotes(v[key]), " "))
+		}
+		return out
+	}
+	if text := strings.TrimSpace(fmt.Sprint(raw)); text != "" {
+		return []string{text}
+	}
+	return nil
 }
 
 var oauthWord = regexp.MustCompile(`(?i)\boauth\b`)
