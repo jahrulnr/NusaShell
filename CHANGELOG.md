@@ -141,6 +141,7 @@ NusaShell Desktop releases separately; its notes are in [desktop/CHANGELOG.md](d
 
 ### Fixed
 
+- **An agent's old messages no longer end up in its new answer.** Some agents, such as older versions of Gemini CLI, send a thread's earlier messages again a moment after NusaShell reopens it, and that text and its tool calls became part of the next reply. NusaShell now waits until the agent has finished sending them, usually a fifth of a second.
 - **The page starts again when the network changes while it loads.** Docker changes it when it starts a container, and the browser then drops what it was fetching: the page stayed on the word NusaShell until you reloaded it.
 - **A recap names the right message numbers.** In a thread with quiet heartbeats, the numbers an agent read in its recap could point a little beside the message, so looking one up found another.
 - **NusaBoss's heartbeat runs once you pick a model for NusaBoss.** The heartbeat works in a thread of its own, and that thread stayed without a model, so every check failed and nothing told you why. While the heartbeat has no model it now takes the one you pick for NusaBoss, whether that is an API model, an agent, or a fusion; an install that was already waiting is filled at the next start. A heartbeat with a model keeps it, also when you change NusaBoss later. The model shows above NusaBoss's thread and in **Settings → NusaBoss**, and both say so when there is none.
