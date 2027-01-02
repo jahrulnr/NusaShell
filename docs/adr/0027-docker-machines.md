@@ -99,12 +99,15 @@ links is the fallback, and it is always there to read.
 
 | Computer | What the click does |
 |---|---|
-| Ubuntu, Debian and their relatives | the distribution's Docker, set up rootless |
+| Ubuntu, Debian and their relatives | Docker's own repository, set up rootless; a release it has no packages for gets the distribution's Docker, regular, with the `docker` group |
 | Fedora, RHEL and their relatives | Docker's own repository, set up rootless |
 | openSUSE | the distribution's Docker, set up rootless |
 | Arch, Alpine | the distribution's Docker, regular, with the `docker` group |
 | Windows | WSL 2 when it is missing, then Docker Desktop for this user |
 | macOS | Docker Desktop |
+
+The distributions' own package on Ubuntu and Debian leaves out the tools that
+set Docker up rootless, which is why Docker's repository comes first there.
 
 Rootless is first on Linux because the `docker` group is root on the computer: a
 model in an ordinary thread could use it to read any file. An existing regular
@@ -112,11 +115,12 @@ Docker stays usable, and the page says what the group means. NusaShell never
 replaces or removes a Docker that is there.
 
 Administrator rights come from root, from a `sudo` that needs no password, or
-from the system's own password window (polkit, UAC, the macOS dialog). NusaShell
-never sees the password. Where none of these exists, the page shows the
+from the system's own password window (polkit, UAC). NusaShell never sees the
+password. On macOS nothing needs them: the app is copied into Applications, and
+Docker Desktop asks for its terms in its own window. Where none of these exists, the page shows the
 commands. What needs a restart or a new sign-in is said before the click, and
-setup goes on by itself afterwards. Docker Desktop's terms are shown with their
-link and accepted by the owner in the dialog; without that the click does
+setup goes on by itself afterwards. On Windows, Docker Desktop's terms are shown with
+their link and accepted by the owner in the dialog; without that the click does
 nothing.
 
 "Installed" is not "usable", so the page tells these apart: not installed;

@@ -927,6 +927,12 @@ The `ssh_targets` row holds only which way the machine signs in (`auth`,
 migration `0078`); the entries it no longer uses are deleted with the edit
 that stops using them, or with the machine.
 
+A Docker template's secrets are entries named `docker/<template id>/env/<name>`
+(`docker_templates`, `docker_containers`, and `docker_state`, migration
+`0093`). The rows hold the names only. What is in a container is not in
+NusaShell's storage and not in its backup: it lives in Docker, as a container
+and a volume that carry NusaShell's label.
+
 ## Diagnostic log
 
 `logs/` implements the `Logger` port — a write-only diagnostic sink for

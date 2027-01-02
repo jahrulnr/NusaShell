@@ -66,12 +66,11 @@ func Register(api *gin.RouterGroup, svc Service) {
 	if svc == nil {
 		return
 	}
-	g := api.Group("/docker")
-	g.GET("", func(c *gin.Context) {
+	api.GET("/docker", func(c *gin.Context) {
 		v, err := svc.Status(c.Request.Context())
 		answer(c, http.StatusOK, v, err)
 	})
-	g.PUT("/endpoint", func(c *gin.Context) {
+	api.PUT("/docker/endpoint", func(c *gin.Context) {
 		var in struct {
 			Endpoint string `json:"endpoint"`
 		}
@@ -80,31 +79,31 @@ func Register(api *gin.RouterGroup, svc Service) {
 			answer(c, http.StatusOK, v, err)
 		}
 	})
-	g.POST("/setup", func(c *gin.Context) {
+	api.POST("/docker/setup", func(c *gin.Context) {
 		var in dservice.DockerSetupRun
 		if transport.DecodeJSON(c, &in) {
 			v, err := svc.Setup(c.Request.Context(), in)
 			answer(c, http.StatusAccepted, v, err)
 		}
 	})
-	g.DELETE("/jobs/:id", func(c *gin.Context) {
+	api.DELETE("/docker/jobs/:id", func(c *gin.Context) {
 		answer(c, http.StatusNoContent, nil, svc.Cancel(c.Param("id")))
 	})
-	g.GET("/usage", func(c *gin.Context) {
+	api.GET("/docker/usage", func(c *gin.Context) {
 		v, err := svc.Usage(c.Request.Context())
 		answer(c, http.StatusOK, v, err)
 	})
-	registries(g, svc)
-	templates(g, svc)
-	containers(g, svc)
+	registries(api, svc)
+	templates(api, svc)
+	containers(api, svc)
 }
 
-func registries(g *gin.RouterGroup, svc Service) {
-	g.GET("/registries", func(c *gin.Context) {
+func registries(api *gin.RouterGroup, svc Service) {
+	api.GET("/docker/registries", func(c *gin.Context) {
 		v, err := svc.Registries(c.Request.Context())
 		answer(c, http.StatusOK, gin.H{"items": v}, err)
 	})
-	g.POST("/registries", func(c *gin.Context) {
+	api.POST("/docker/registries", func(c *gin.Context) {
 		var in appdocker.SignInInput
 		if transport.DecodeJSON(c, &in) {
 			v, err := svc.SignIn(c.Request.Context(), in)
@@ -112,24 +111,24 @@ func registries(g *gin.RouterGroup, svc Service) {
 		}
 	})
 	// The address holds slashes and a port, so it rides the query.
-	g.DELETE("/registries", func(c *gin.Context) {
+	api.DELETE("/docker/registries", func(c *gin.Context) {
 		answer(c, http.StatusNoContent, nil, svc.SignOut(c.Request.Context(), c.Query("host")))
 	})
 }
 
-func templates(g *gin.RouterGroup, svc Service) {
-	g.GET("/templates", func(c *gin.Context) {
+func templates(api *gin.RouterGroup, svc Service) {
+	api.GET("/docker/templates", func(c *gin.Context) {
 		v, err := svc.Templates(c.Request.Context())
 		answer(c, http.StatusOK, gin.H{"items": v, "starters": appdocker.Starters()}, err)
 	})
-	g.POST("/templates", func(c *gin.Context) {
+	api.POST("/docker/templates", func(c *gin.Context) {
 		var in appdocker.TemplateInput
 		if transport.DecodeJSON(c, &in) {
 			v, err := svc.CreateTemplate(c.Request.Context(), in)
 			answer(c, http.StatusCreated, v, err)
 		}
 	})
-	g.POST("/templates/import", func(c *gin.Context) {
+	api.POST("/docker/templates/import", func(c *gin.Context) {
 		var in struct {
 			Name string `json:"name"`
 			Text string `json:"text"`
@@ -139,21 +138,21 @@ func templates(g *gin.RouterGroup, svc Service) {
 			answer(c, http.StatusOK, v, err)
 		}
 	})
-	g.PUT("/templates/:id", func(c *gin.Context) {
+	api.PUT("/docker/templates/:id", func(c *gin.Context) {
 		var in appdocker.TemplateInput
 		if transport.DecodeJSON(c, &in) {
 			v, err := svc.UpdateTemplate(c.Request.Context(), c.Param("id"), in)
 			answer(c, http.StatusOK, v, err)
 		}
 	})
-	g.DELETE("/templates/:id", func(c *gin.Context) {
+	api.DELETE("/docker/templates/:id", func(c *gin.Context) {
 		answer(c, http.StatusNoContent, nil, svc.DeleteTemplate(c.Request.Context(), c.Param("id")))
 	})
-	g.POST("/templates/:id/build", func(c *gin.Context) {
+	api.POST("/docker/templates/:id/build", func(c *gin.Context) {
 		v, err := svc.Build(c.Request.Context(), c.Param("id"))
 		answer(c, http.StatusAccepted, v, err)
 	})
-	g.GET("/templates/:id/export", func(c *gin.Context) {
+	api.GET("/docker/templates/:id/export", func(c *gin.Context) {
 		name, text, err := svc.Export(c.Request.Context(), c.Param("id"))
 		if err != nil {
 			transport.RespondError(c, err)
@@ -170,12 +169,12 @@ func attach(c *gin.Context, name string) {
 	c.Header("Cache-Control", "no-store")
 }
 
-func containers(g *gin.RouterGroup, svc Service) {
-	g.GET("/containers", func(c *gin.Context) {
+func containers(api *gin.RouterGroup, svc Service) {
+	api.GET("/docker/containers", func(c *gin.Context) {
 		v, err := svc.Containers(c.Request.Context())
 		answer(c, http.StatusOK, gin.H{"items": v}, err)
 	})
-	g.POST("/containers", func(c *gin.Context) {
+	api.POST("/docker/containers", func(c *gin.Context) {
 		var in struct {
 			TemplateID string `json:"templateId"`
 			Name       string `json:"name"`
@@ -185,11 +184,11 @@ func containers(g *gin.RouterGroup, svc Service) {
 			answer(c, http.StatusCreated, v, err)
 		}
 	})
-	g.GET("/containers/:id", func(c *gin.Context) {
+	api.GET("/docker/containers/:id", func(c *gin.Context) {
 		v, err := svc.Container(c.Request.Context(), c.Param("id"))
 		answer(c, http.StatusOK, v, err)
 	})
-	g.PATCH("/containers/:id", func(c *gin.Context) {
+	api.PATCH("/docker/containers/:id", func(c *gin.Context) {
 		var in struct {
 			Name string `json:"name"`
 		}
@@ -198,18 +197,18 @@ func containers(g *gin.RouterGroup, svc Service) {
 			answer(c, http.StatusOK, v, err)
 		}
 	})
-	g.DELETE("/containers/:id", func(c *gin.Context) {
+	api.DELETE("/docker/containers/:id", func(c *gin.Context) {
 		answer(c, http.StatusNoContent, nil, svc.DeleteContainer(c.Request.Context(), c.Param("id"), c.Query("forget") == "true"))
 	})
-	g.POST("/containers/:id/stop", func(c *gin.Context) {
+	api.POST("/docker/containers/:id/stop", func(c *gin.Context) {
 		v, err := svc.StopContainer(c.Request.Context(), c.Param("id"))
 		answer(c, http.StatusOK, v, err)
 	})
-	g.POST("/containers/:id/setup", func(c *gin.Context) {
+	api.POST("/docker/containers/:id/setup", func(c *gin.Context) {
 		v, err := svc.RunSetup(c.Request.Context(), c.Param("id"))
 		answer(c, http.StatusAccepted, v, err)
 	})
-	g.GET("/containers/:id/files", func(c *gin.Context) {
+	api.GET("/docker/containers/:id/files", func(c *gin.Context) {
 		name, tar, err := svc.Download(c.Request.Context(), c.Param("id"))
 		if err != nil {
 			transport.RespondError(c, err)
@@ -219,7 +218,7 @@ func containers(g *gin.RouterGroup, svc Service) {
 		attach(c, name)
 		c.DataFromReader(http.StatusOK, -1, "application/x-tar", tar, nil)
 	})
-	g.GET("/containers/:id/ports", func(c *gin.Context) {
+	api.GET("/docker/containers/:id/ports", func(c *gin.Context) {
 		v, err := svc.Ports(c.Request.Context(), c.Param("id"))
 		answer(c, http.StatusOK, gin.H{"items": v}, err)
 	})
@@ -227,11 +226,11 @@ func containers(g *gin.RouterGroup, svc Service) {
 		n, _ := strconv.Atoi(c.Param("port")) // 0 is refused by the use case
 		return n
 	}
-	g.PUT("/containers/:id/ports/:port", func(c *gin.Context) {
+	api.PUT("/docker/containers/:id/ports/:port", func(c *gin.Context) {
 		v, err := svc.OpenPort(c.Request.Context(), c.Param("id"), port(c))
 		answer(c, http.StatusOK, v, err)
 	})
-	g.DELETE("/containers/:id/ports/:port", func(c *gin.Context) {
+	api.DELETE("/docker/containers/:id/ports/:port", func(c *gin.Context) {
 		answer(c, http.StatusNoContent, nil, svc.ClosePort(c.Param("id"), port(c)))
 	})
 }
