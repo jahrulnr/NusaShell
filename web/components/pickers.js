@@ -181,7 +181,7 @@ export function studioCatalogGroups(providers, kind, needle = '') {
   }).filter((x) => x.models.length);
 }
 
-export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, allowCombo = false, placement = 'top-end', localOnly = false, optional = false }) {
+export function ModelPicker({ room, value, onPick, simple = false, allowFusion = false, allowCombo = false, placement = 'top-end', localOnly = false, optional = false, empty = 'Choose model' }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   // The agent-gone card asks for this picker by raising room.pickAgents: one
@@ -231,7 +231,7 @@ export function ModelPicker({ room, value, onPick, simple = false, allowFusion =
   const broken = isBindingBroken(info);
   const checked = catalogChecked(s, healthRuntime);
   const failed = catalogFailed(s, healthRuntime);
-  const storedLabel = combo ? comboName(s, combo) : sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || 'Choose model';
+  const storedLabel = combo ? comboName(s, combo) : sel.runtime === 'agent' ? agentModelLabel(s, sel.agentId, sel.modelId) : cur ? (cur.name || cur.id) : sel.modelId || empty;
   const label = fusionLabel || (fusion ? fusion.name : chipName(storedLabel, info, checked));
   const chosen = sel.runtime === 'agent' || sel.runtime === 'fusion' || !!((sel.runtime === 'harness' || sel.runtime === 'studio') && sel.modelId);
   // The record's pending is the pick that applies to the next turn — the
@@ -843,8 +843,10 @@ export function ModelBody({ room, value, onPick, simple = false, allowFusion = f
       e.preventDefault();
       stepHighlight(e.key === 'ArrowDown' ? 1 : -1);
     } else if (e.key === 'Enter') {
+      // Enter here only ever picks: in a form it must not submit the form.
+      e.preventDefault();
       const it = itemsRef.current.find((x) => x.key === activeKey);
-      if (it && pickerItemSelectable(it)) { e.preventDefault(); activateItem(it); }
+      if (it && pickerItemSelectable(it)) activateItem(it);
     } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !q.trim()) {
       e.preventDefault();
       stepScope(e.key === 'ArrowRight' ? 1 : -1);

@@ -286,7 +286,7 @@ function ComboEditor({ combo }) {
         <${Field} label="Name">
           <${TextInput} value=${f.name} maxLength=${40} placeholder="e.g. Always answers" onInput=${(e) => set({ name: e.target.value })} />
         </${Field}>
-        <${Field} label="Description" hint="One line the model picker shows in search.">
+        <${Field} label="Description" hint="One line for yourself. The model picker finds the combo by it too.">
           <${TextInput} value=${f.description} maxLength=${160} placeholder="What the combo is for" onInput=${(e) => set({ description: e.target.value })} />
         </${Field}>
       </div>
@@ -308,8 +308,7 @@ function ComboEditor({ combo }) {
             onRemove=${() => setMembers((l) => l.filter((x) => memberKey(x) !== memberKey(m)))} />`)}
         </ol>`}
         <div class="rounded-xl border border-dashed border-line px-2 py-1.5 flex flex-wrap items-center gap-2 text-sm text-muted">
-          <${Icon} name="plus" size=${14} class="ml-1.5 text-faint shrink-0" />
-          <${ModelPicker} key=${f.members.length} simple optional placement="bottom-start" value=${{ runtime: '' }} onPick=${(v) => take(v)} />
+          <${ModelPicker} simple optional empty="Add a model" placement="bottom-start" value=${{ runtime: '' }} onPick=${(v) => take(v)} />
           <span class="text-xs text-faint">${f.members.length ? 'Takes over when the ones above cannot answer.' : 'The model you want most, then the ones that may take over.'}</span>
         </div>
         <p role="status" class="sr-only">${said}</p>
