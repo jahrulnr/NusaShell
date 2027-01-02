@@ -71,9 +71,18 @@ func (p *uiPage) theme(name string) {
 	p.do(command(emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{Features: []*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: name}}}))
 }
 
-// picture keeps what the page shows now.
+// picture checks that the page fits its window, and keeps what it shows now.
 func (p *uiPage) picture(name string) {
 	p.t.Helper()
+	wide, err := chromedp.Run(p.ctx, chromedp.Evaluate[[]string](`[...document.querySelectorAll('main *, dialog[open] *')].filter((el) => {
+		const r = el.getBoundingClientRect();
+		if (!r.width || !el.checkVisibility() || r.right <= innerWidth + 1) return false;
+		for (let up = el.parentElement; up; up = up.parentElement) if (getComputedStyle(up).overflowX !== 'visible') return false;
+		return true;
+	}).map((el) => el.outerHTML.slice(0, 160))`))
+	if err != nil || len(wide) > 0 {
+		p.t.Errorf("%s: wider than the window: %q, %v", name, wide, err)
+	}
 	if p.pictures == "" {
 		return
 	}
