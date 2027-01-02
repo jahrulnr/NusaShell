@@ -65,7 +65,7 @@ func (r *Runtime) SessionHistory(ctx context.Context, a *aggregate.Agent, sessio
 	}
 	found := list.Sessions[i]
 	h.mu.Lock()
-	h.folder = found.Folder
+	h.session = found
 	h.mu.Unlock()
 
 	if client.Capabilities().SupportsSessionRead() {
@@ -155,12 +155,12 @@ func listSessions(ctx context.Context, client *acp.Client) (dservice.AgentSessio
 // historyHandler turns one session's replay into messages as it arrives.
 type historyHandler struct {
 	ctx       context.Context
-	sessionID string
+	sessionID string // the one to read; "" for a handler that only lists
 	save      func(ctx context.Context, name, mediaType string, data []byte) (valueobject.Attachment, error)
 
 	mu       sync.Mutex
-	folder   string
-	heard    time.Time // the last update of this session
+	session  dservice.AgentSession // as listed, once known
+	heard    time.Time             // the last update of this session
 	messages []entity.Message
 	err      error
 	// open collects the message being replayed: a user's or an agent's turn,
@@ -190,8 +190,8 @@ func (h *historyHandler) OnNotification(method, sessionID string, raw json.RawMe
 		h.closeLocked()
 		h.open = newTurnSink(h.ctx, nil, nil)
 		h.open.save = h.save
-		if h.folder != "" {
-			h.open.folders = []string{h.folder}
+		if h.session.Folder != "" {
+			h.open.folders = []string{h.session.Folder}
 		}
 		h.user, h.userID = user, u.MessageID
 	}
@@ -229,6 +229,11 @@ func (h *historyHandler) closeLocked() {
 	if t == nil {
 		return
 	}
+	if at := h.session.UpdatedAt; !at.IsZero() {
+		for _, c := range t.calls {
+			c.at = at
+		}
+	}
 	msg, err := t.finish(acp.PromptResult{StopReason: "end_turn"}, nil, false)
 	if err != nil {
 		h.err = errors.Join(h.err, err)
@@ -248,9 +253,12 @@ func (h *historyHandler) closeLocked() {
 		return
 	}
 	for _, c := range msg.ToolCalls() {
-		if c.Failed() && c.Output() == "" {
-			_ = msg.SetToolOutput(c.ID(), missingToolResult)
+		out := c.Output()
+		if c.Failed() && out == "" {
+			out = missingToolResult
 		}
+		// The time the call took is not known, and the time since is not it.
+		_ = msg.SetStoredToolOutput(c.ID(), out, "")
 	}
 	if len(msg.Parts()) > 0 || len(msg.ToolCalls()) > 0 {
 		h.messages = append(h.messages, *msg)

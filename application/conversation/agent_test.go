@@ -59,6 +59,10 @@ type scriptedAgent struct {
 	// asks the agent to stop at a safe point. yields counts the asks.
 	yielded chan struct{}
 	yields  int
+	// kept are the sessions the agent has from outside, and history what
+	// each of them holds.
+	kept    dservice.AgentSessionList
+	history []entity.Message
 	// beforePrompt delays the moment the scripted agent takes the prompt,
 	// holding the send open while session setup has already run.
 	beforePrompt func(context.Context) error
@@ -193,6 +197,19 @@ func (a *scriptedAgent) Models(context.Context, *aggregate.Agent) ([]dservice.Ag
 
 // Probe is the port's unauthenticated proof for the wizard; no conversation
 // test asks for one, so it answers the zero verdict.
+func (a *scriptedAgent) Sessions(context.Context, *aggregate.Agent) (dservice.AgentSessionList, error) {
+	return a.kept, nil
+}
+
+func (a *scriptedAgent) SessionHistory(_ context.Context, _ *aggregate.Agent, sessionID string) (dservice.AgentSession, []entity.Message, error) {
+	for _, s := range a.kept.Sessions {
+		if s.ID == sessionID {
+			return s, slices.Clone(a.history), nil
+		}
+	}
+	return dservice.AgentSession{}, nil, apperror.New(404, "the agent no longer lists this session", nil)
+}
+
 func (a *scriptedAgent) Probe(context.Context, *aggregate.Agent) (dservice.AgentProbe, error) {
 	return dservice.AgentProbe{}, nil
 }
