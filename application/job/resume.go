@@ -118,6 +118,9 @@ func (j *Resume) Execute(execCtx context.Context) (err error) {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "resume canceled", err)
 		}
+		if err := d.recoverStreams(ctx, convID); err != nil {
+			return err
+		}
 		conv, err := d.Convs.Load(ctx, convID)
 		if err != nil {
 			return err // 404 — nothing to resume

@@ -21,7 +21,7 @@ type Service interface {
 	List(ctx context.Context) ([]appplugin.View, error)
 	Get(ctx context.Context, id valueobject.PluginID) (appplugin.View, error)
 	Install(ctx context.Context, source valueobject.PluginSource, marketplace string) (appplugin.View, error)
-	InstallFromMarketplace(ctx context.Context, market, plugin string) (appplugin.View, error)
+	InstallFromMarketplace(ctx context.Context, market, plugin string, choice appplugin.InstallChoice) (appplugin.View, error)
 	Enable(ctx context.Context, id valueobject.PluginID) (appplugin.EnableResult, error)
 	Disable(ctx context.Context, id valueobject.PluginID) (appplugin.View, error)
 	Update(ctx context.Context, id valueobject.PluginID) (appplugin.View, bool, error)
@@ -36,6 +36,7 @@ type Service interface {
 	Marketplaces(ctx context.Context) ([]appplugin.MarketplaceView, error)
 	Suggested(ctx context.Context) ([]valueobject.SuggestedMarketplace, error)
 	Entries(ctx context.Context, q appplugin.EntryQuery) (appplugin.EntryPage, error)
+	Release(ctx context.Context, market, ref, version string) (appplugin.EntryRow, error)
 	Tool(ctx context.Context, tool string) (dservice.ToolOffer, error)
 	InstallTool(ctx context.Context, tool string) (dservice.ToolOffer, error)
 	AddMarketplace(ctx context.Context, source valueobject.PluginSource) (appplugin.MarketplaceView, error)
@@ -69,6 +70,7 @@ func Register(api *gin.RouterGroup, svc Service) {
 	api.POST("/plugin-marketplaces", s.addMarketplace)
 	api.GET("/plugin-marketplaces/:name", s.marketplace)
 	api.GET("/plugin-entries", s.entries)
+	api.GET("/plugin-releases", s.release)
 	api.GET("/plugin-tools/:tool", s.tool)
 	api.POST("/plugin-tools/:tool/install", s.installTool)
 	api.POST("/plugin-marketplaces/:name/refresh", s.refreshMarketplace)
@@ -116,6 +118,8 @@ func (s *server) install(c *gin.Context) {
 		Source      *valueobject.PluginSource `json:"source"`
 		Marketplace string                    `json:"marketplace"`
 		Name        string                    `json:"name"`
+		Version     string                    `json:"version"`
+		AcceptScan  bool                      `json:"acceptScan"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		transport.RespondError(c, apperror.New(400, "invalid body", err))
@@ -125,8 +129,8 @@ func (s *server) install(c *gin.Context) {
 	var err error
 	switch {
 	case body.Source != nil && body.Marketplace == "" && body.Name == "":
-		if body.Source.Kind == enum.PluginSourceBuiltin {
-			err = apperror.New(400, "a builtin plugin is installed by marketplace and name", nil)
+		if body.Source.Kind == enum.PluginSourceBuiltin || body.Source.Kind.Registry() {
+			err = apperror.New(400, "a "+body.Source.Kind.String()+" plugin is installed by marketplace and name", nil)
 			break
 		}
 		if validateErr := body.Source.Validate(); validateErr != nil {
@@ -135,7 +139,7 @@ func (s *server) install(c *gin.Context) {
 		}
 		v, err = s.svc.Install(c.Request.Context(), *body.Source, "")
 	case body.Source == nil && body.Marketplace != "" && body.Name != "":
-		v, err = s.svc.InstallFromMarketplace(c.Request.Context(), body.Marketplace, body.Name)
+		v, err = s.svc.InstallFromMarketplace(c.Request.Context(), body.Marketplace, body.Name, appplugin.InstallChoice{Version: body.Version, AcceptScan: body.AcceptScan})
 	default:
 		err = apperror.New(400, "body is either {source} or {marketplace, name}", nil)
 	}
@@ -415,7 +419,7 @@ func (s *server) installTool(c *gin.Context) {
 
 // entries pages through the catalogs: limit defaults to 50 and caps at 100.
 func (s *server) entries(c *gin.Context) {
-	q := appplugin.EntryQuery{Marketplace: c.Query("marketplace"), Text: c.Query("q"), Category: c.Query("category"), Tier: c.Query("tier"), All: c.Query("all") == "true", Uninstalled: c.Query("uninstalled") == "true", Limit: 50}
+	q := appplugin.EntryQuery{Marketplace: c.Query("marketplace"), Text: c.Query("q"), Category: c.Query("category"), Tier: c.Query("tier"), All: c.Query("all") == "true", Uninstalled: c.Query("uninstalled") == "true", Kind: c.Query("kind"), Cursor: c.Query("cursor"), Limit: 50}
 	for name, value := range map[string]*int{"limit": &q.Limit, "offset": &q.Offset} {
 		raw := c.Query(name)
 		if raw == "" {
@@ -438,6 +442,21 @@ func (s *server) entries(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, page)
+}
+
+// release answers one package of a registry as it is right now, for the owner to
+// read before the install.
+func (s *server) release(c *gin.Context) {
+	if c.Query("marketplace") == "" || c.Query("ref") == "" {
+		transport.RespondError(c, apperror.New(400, "marketplace and ref are required", nil))
+		return
+	}
+	row, err := s.svc.Release(c.Request.Context(), c.Query("marketplace"), c.Query("ref"), c.Query("version"))
+	if err != nil {
+		transport.RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, row)
 }
 
 func (s *server) addMarketplace(c *gin.Context) {

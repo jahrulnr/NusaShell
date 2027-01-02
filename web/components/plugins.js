@@ -7,7 +7,7 @@ import { useLiveRead } from '../lib/freshness.js';
 import { useGitInstallOffer } from '../lib/git.js';
 import { toast } from '../lib/store.js';
 import { searchItems } from '../lib/search.js';
-import { Catalog, EntryRow } from './plugincatalog.js';
+import { Catalog, EntryRow, RegistryCatalog, entryKey } from './plugincatalog.js';
 import { missingPrograms } from './plugintool.js';
 import { pollMCPRuntime } from '../lib/mcpruntime.js';
 import { Icon } from './icons.js';
@@ -256,9 +256,11 @@ export function Plugins() {
       return;
     }
     setSetup({ install: {
-      body: { marketplace: market.name, name: entry.name },
+      body: { marketplace: market.name, name: entry.ref || entry.name },
+      // A registry's package goes through its security scan first.
+      release: entry.ref ? { marketplace: market.name, ref: entry.ref } : null,
       label: entry.title || entry.name,
-      long: entry.source?.kind === 'git' || entry.source?.kind === 'npm',
+      long: !!entry.ref || entry.source?.kind === 'git' || entry.source?.kind === 'npm',
     } });
   };
 
@@ -268,7 +270,12 @@ export function Plugins() {
       const r = await api.updatePlugin(p.id);
       await pluginsLive.reload();
       toast(r.upToDate ? `${p.name} is up to date.` : `Updated to ${r.view.version}.`);
-    } catch (e) { toast(errorText(e), 'error'); } finally { setBusy(''); }
+    } catch (e) {
+      // The new version's scan is not clean: the owner reads it first.
+      if (e?.code === 'plugin_scan_review' && e.data?.ref) {
+        setSetup({ install: { body: { marketplace: p.marketplace, name: e.data.ref }, release: { marketplace: p.marketplace, ref: e.data.ref }, label: displayName(p), long: true, update: true } });
+      } else toast(errorText(e), 'error');
+    } finally { setBusy(''); }
   };
 
   const saveConfig = async (p) => {
@@ -342,7 +349,7 @@ export function Plugins() {
   const addSuggested = async (s) => {
     setSuggestBusy(s.name);
     try {
-      const v = await api.addMarketplace({ kind: 'git', url: s.url, ...(s.subdir && { subdir: s.subdir }) });
+      const v = await api.addMarketplace({ kind: s.live ? 'clawhub' : 'git', url: s.url, ...(s.subdir && { subdir: s.subdir }) });
       await marketsLive.reload();
       setOpenMarket(v.name);
     } catch (e) { toast(errorText(e), 'error'); } finally { setSuggestBusy(''); }
@@ -368,7 +375,7 @@ export function Plugins() {
     onNeeds=${() => setSetup({ plugin: p, label: displayName(p), review: true })}
     onEnable=${enable} onProgram=${programAction} onAllowHooks=${allowHooks} onStopHooks=${stopHooks} />`;
 
-  const entryRow = (e, origin) => html`<${EntryRow} key=${e.marketplace + ':' + e.name} entry=${e} origin=${origin}>
+  const entryRow = (e, origin) => html`<${EntryRow} key=${entryKey(e)} entry=${e} origin=${origin}>
     <${EntryActions} entry=${e} plugin=${e.installed ? findPlugin(e.marketplace, e.name) : null}
       onOpen=${() => openSetup({ market: { name: e.marketplace }, entry: e })} onUpdate=${updatePlugin} busy=${busy} />
   </${EntryRow}>`;
@@ -410,10 +417,11 @@ export function Plugins() {
       <${Catalog} key="search" query=${q} renderRow=${(e) => entryRow(e, e.builtin ? 'Recommended' : e.marketplace)} empty=${results.length ? html`<span></span>` : html`<div class=${cx(card, 'p-5')}>
         <p class="text-sm text-muted">Nothing matches “${q}”.</p>
         ${!!suggested.length && html`<div class="mt-3 flex flex-col gap-3">${suggested.map((s) => html`<div key=${s.name} class="flex flex-col items-start gap-1">
-          <${Button} disabled=${!gitReady} busy=${suggestBusy === s.name} onClick=${() => addSuggested(s)}>${`Search ${s.title || s.name}`}</${Button}>
+          <${Button} disabled=${!s.live && !gitReady} busy=${suggestBusy === s.name} onClick=${() => addSuggested(s)}>${`Search ${s.title || s.name}`}</${Button}>
           ${!!suggestedLine(s) && html`<span class="text-xs text-faint">${suggestedLine(s)}</span>`}
         </div>`)}</div>`}
       </div>`} />
+      ${marketList.filter((m) => m.live).map((m) => html`<${Section} key=${m.name} title="On ClawHub" class="mt-8"><${RegistryCatalog} market=${m} query=${q} renderRow=${(e) => entryRow(e, '')} /></${Section}>`)}
     ` : html`
       <div class="flex flex-col gap-8">
         ${installedSection()}
@@ -458,6 +466,7 @@ function PluginRow({ p, expanded, runtime, catalog, drafts, setDrafts, busy, row
     </div>
     ${p.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" /><span>${p.problem}</span></div>`}
     ${p.catalog?.removed && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px shrink-0" /><span>Its marketplace took this plugin out: ${p.catalog.removed} It gets no more updates. Uninstall it if you no longer trust it.</span></div>`}
+    ${p.catalog?.alert && html`<div class="mt-2 text-xs text-bad flex gap-1.5" role="alert"><${Icon} name="alert" size=${14} class="mt-px shrink-0" /><span>${p.catalog.alert} Turn it off or uninstall it unless you know why.</span></div>`}
     ${p.catalog?.gone && html`<div class="mt-2 text-xs text-faint">No longer in its marketplace. The installed version keeps working.</div>`}
     ${p.enabled && missingPrograms(p).map((n) => html`<div key=${n.command} class="mt-2 text-xs text-warn flex flex-wrap items-center gap-1.5"><${Icon} name="alert" size=${14} class="shrink-0" /><span>It needs ${n.tool === 'node' ? 'Node.js' : n.tool || n.command}, and that is not on this computer.</span>${n.tool && html`<${Button} onClick=${onNeeds}>Set up</${Button}>`}</div>`)}
     ${missingText && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" /><span>${missingText}</span></div>`}
@@ -679,19 +688,19 @@ function MorePlugins({ st, suggested, suggestBusy, onBrowseSuggested, openMarket
             ${s.description && html`<div class="text-xs text-muted mt-0.5">${s.description}</div>`}
             ${!!suggestedFacts(s) && html`<div class="text-xs text-faint mt-1">${suggestedFacts(s)}</div>`}
           </div>
-          <${Button} disabled=${!gitReady} busy=${suggestBusy === s.name} onClick=${() => onBrowseSuggested(s)}>${suggestBusy === s.name ? 'Downloading…' : 'Browse'}</${Button}>
+          <${Button} disabled=${!s.live && !gitReady} busy=${suggestBusy === s.name} onClick=${() => onBrowseSuggested(s)}>${suggestBusy !== s.name ? 'Browse' : s.live ? 'Adding…' : 'Downloading…'}</${Button}>
         </div>`)}
         ${markets.map((m) => html`<div key=${m.name} class="px-4 py-3">
           <div class="flex flex-wrap items-start gap-3">
-            <button type="button" class="flex-1 min-w-0 text-left" onClick=${() => setOpenMarket(openMarket === m.name ? '' : m.name)}>
+            <button type="button" class=${cx('flex-1 min-w-0 text-left', m.live && 'basis-52')} onClick=${() => setOpenMarket(openMarket === m.name ? '' : m.name)}>
               <div class="font-medium text-sm">${m.name}</div>
               <div class="text-xs text-faint truncate mt-0.5">${sourceText(m.source)}</div>
-              <div class="text-xs text-muted mt-1">${m.total || 0} plugin${m.total === 1 ? '' : 's'}${m.usable < m.total ? `, ${m.usable} can run here` : ''}${m.limited > 0 ? ` (${m.limited} may not connect)` : ''}${m.updatedAt ? ` · updated ${relTime(m.updatedAt)}` : ''}</div>
+              <div class="text-xs text-muted mt-1">${m.live ? `Searched on ClawHub itself${m.updatedAt ? ` · installed plugins checked ${relTime(m.updatedAt)}` : ''}` : html`${m.total || 0} plugin${m.total === 1 ? '' : 's'}${m.usable < m.total ? `, ${m.usable} can run here` : ''}${m.limited > 0 ? ` (${m.limited} may not connect)` : ''}${m.updatedAt ? ` · updated ${relTime(m.updatedAt)}` : ''}`}</div>
               ${m.problem && html`<div class="mt-2 text-xs text-warn flex gap-1.5"><${Icon} name="alert" size=${14} class="mt-px" />${m.problem}</div>`}
             </button>
-            <div class="flex gap-2 ml-auto"><${Button} disabled=${m.source?.kind === 'git' && !gitReady} busy=${localBusy === 'refresh:' + m.name} onClick=${() => refresh(m)}>Refresh</${Button}><${Button} kind="danger" busy=${localBusy === 'remove:' + m.name} onClick=${() => remove(m)}>Remove</${Button}></div>
+            <div class="flex gap-2 ml-auto"><${Button} disabled=${m.source?.kind === 'git' && !gitReady} busy=${localBusy === 'refresh:' + m.name} onClick=${() => refresh(m)}>${m.live ? 'Check for updates' : 'Refresh'}</${Button}><${Button} kind="danger" busy=${localBusy === 'remove:' + m.name} onClick=${() => remove(m)}>Remove</${Button}></div>
           </div>
-          ${openMarket === m.name && html`<div class="mt-3 pt-3 border-t border-line"><${Catalog} market=${m} renderRow=${(e) => entryRow(e, '')} /></div>`}
+          ${openMarket === m.name && html`<div class="mt-3 pt-3 border-t border-line"><${m.live ? RegistryCatalog : Catalog} market=${m} renderRow=${(e) => entryRow(e, '')} /></div>`}
         </div>`)}
         ${!suggested.length && !markets.length && html`<div class="px-4 py-5 text-sm text-muted">No marketplaces yet.</div>`}
         <div class="px-4 py-3">

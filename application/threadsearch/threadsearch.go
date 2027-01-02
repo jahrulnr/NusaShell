@@ -166,9 +166,9 @@ func (w *watching) AppendMessage(ctx context.Context, convID string, msg entity.
 	return persisted, err
 }
 
-// PersistStreamMessage indexes the canonical reply a stream journal
-// commits — the same live hook AppendMessage fires, gated on the line
-// actually landing (inserted) so an idempotent retry never re-indexes.
+// PersistStreamMessage indexes the reply a stream becomes — the same live
+// hook AppendMessage fires, gated on the line actually landing (inserted) so
+// an idempotent retry never re-indexes.
 func (w *watching) PersistStreamMessage(ctx context.Context, convID string, msg entity.Message) (bool, error) {
 	inserted, err := w.Conversation.PersistStreamMessage(ctx, convID, msg)
 	if inserted {

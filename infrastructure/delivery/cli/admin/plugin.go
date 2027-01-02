@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -18,6 +19,7 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
+	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 	repoplugin "github.com/jahrulnr/nusashell/infrastructure/repository/plugin"
 	"github.com/jahrulnr/nusashell/infrastructure/repository/store"
 	serviceplugin "github.com/jahrulnr/nusashell/infrastructure/service/plugin"
@@ -34,6 +36,7 @@ Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   list [--json]
   show <name@marketplace> [--json]
   install <dir|git-url> [--ref R] [--sha S] [--path subdir] [--json]
+  install <@publisher/name|publisher/skills/name>@clawhub [--version V] [--accept-scan] [--json]
   enable <name@marketplace> [--yes]
   disable <name@marketplace>
   uninstall <name@marketplace> [--keep-data]
@@ -46,6 +49,7 @@ Plugins packaged for Claude Code, Codex, Cursor, or Agent Plugins.
   marketplace add <dir|git-url> [--ref R] [--path subdir] [--json]
   marketplace list [--json]
   marketplace show <name> [--search TEXT] [--all] [--json]
+  marketplace show clawhub [--skills] [--search TEXT] [--category C] [--cursor C] [--all] [--json]
   marketplace refresh <name>
   marketplace remove <name>
   runtime <node|uv> [--install] [--yes] [--json]   what plugin servers start with
@@ -95,6 +99,8 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	subdir := fs.String("path", "", "plugin subdirectory in the repository")
 	yes := fs.Bool("yes", false, "enable without confirmation")
 	keepData := fs.Bool("keep-data", false, "keep plugin data")
+	version := fs.String("version", "", "version to install from a registry")
+	acceptScan := fs.Bool("accept-scan", false, "install although the registry's security scan is not clean")
 	var unset repeatStrings
 	fs.Var(&unset, "unset", "remove a plugin config key")
 	var pos []string
@@ -229,7 +235,7 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if id, idErr := valueobject.ParsePluginID(pos[0]); idErr == nil {
 			if _, statErr := os.Stat(pos[0]); os.IsNotExist(statErr) {
 				if _, marketErr := app.Marketplace(ctx, id.Marketplace()); marketErr == nil {
-					v, err := app.InstallFromMarketplace(ctx, id.Marketplace(), id.Name())
+					v, err := app.InstallFromMarketplace(ctx, id.Marketplace(), id.Name(), appplugin.InstallChoice{})
 					if err != nil {
 						printErr(stderr, err)
 						return 1
@@ -237,6 +243,28 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 					printView(v)
 					return 0
 				}
+			}
+		}
+		// A registry's own names hold a slash, which no plugin id does.
+		if at := strings.LastIndex(pos[0], "@"); at > 0 && strings.Contains(pos[0][:at], "/") {
+			if market, marketErr := app.Marketplace(ctx, pos[0][at+1:]); marketErr == nil && market.Live {
+				name := pos[0][:at]
+				release, err := app.Release(ctx, market.Name, name, *version)
+				if err != nil {
+					printErr(stderr, err)
+					return 1
+				}
+				printScan(stderr, release)
+				v, err := app.InstallFromMarketplace(ctx, market.Name, name, appplugin.InstallChoice{Version: release.Version, AcceptScan: *acceptScan})
+				if err != nil {
+					printErr(stderr, err)
+					if apperror.As(err).Code() == "plugin_scan_review" {
+						fmt.Fprintln(stderr, "Read the scan above. To install it anyway, run the same command with --accept-scan.")
+					}
+					return 1
+				}
+				printView(v)
+				return 0
 			}
 		}
 		source := valueobject.PluginSource{Ref: *ref, SHA: *sha, Subdir: *subdir}
@@ -429,6 +457,11 @@ func Plugin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			v, noop, err := app.Update(ctx, id)
 			if err != nil {
 				printErr(stderr, err)
+				if apperror.As(err).Code() == "plugin_scan_review" {
+					if v, getErr := app.Get(ctx, id); getErr == nil && v.Catalog != nil {
+						fmt.Fprintf(stderr, "To read the scan, run: nusashell plugin install %s@%s\n", v.Catalog.Ref, id.Marketplace())
+					}
+				}
 				return 1
 			}
 			if noop {
@@ -453,11 +486,33 @@ func pluginByteSize(n int64) string {
 }
 
 func newPluginApp(files *repoplugin.Repository, b *Boot) *appplugin.App {
+	fetcher := serviceplugin.NewFetcher(pluginassets.Recommended())
 	return appplugin.New(appplugin.Deps{Plugins: files, Marketplaces: repoplugin.NewMarketplaceRepository(files), Files: files,
-		Fetcher: serviceplugin.NewFetcher(pluginassets.Recommended()), Secrets: b.Secrets(), Accounts: files,
+		Fetcher: fetcher, Registry: fetcher, Secrets: b.Secrets(), Accounts: files,
 		Recommended: pluginassets.Recommended(), LookPath: system.LookPath, GOOS: runtime.GOOS,
 		Programs: serviceprogram.New(filepath.Join(b.cfg.Storage.Dir, "plugins", "programs")),
 		Checker:  serviceplugin.NewChecker(), Tools: toolinstall.New()})
+}
+
+// printScan shows what a registry's security scan says about one release.
+func printScan(w io.Writer, entry appplugin.EntryRow) {
+	if entry.Scan == nil {
+		return
+	}
+	word := map[valueobject.PluginScanVerdict]string{valueobject.PluginScanClean: "clean", valueobject.PluginScanReview: "needs a look",
+		valueobject.PluginScanMalicious: "malicious"}[entry.Scan.Verdict]
+	if word == "" {
+		word = "not finished"
+	}
+	fmt.Fprintf(w, "%s %s  security scan by ClawHub: %s\n", entry.Title, entry.Version, word)
+	for line := range strings.Lines(entry.Scan.Summary) {
+		if line = strings.TrimSpace(line); line != "" {
+			fmt.Fprintf(w, "  %s\n", line)
+		}
+	}
+	if entry.Scan.URL != "" {
+		fmt.Fprintf(w, "  %s\n", entry.Scan.URL)
+	}
 }
 
 func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
@@ -479,6 +534,9 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 	subdir := fs.String("path", "", "marketplace subdirectory in the repository")
 	search := fs.String("search", "", "show only entries with these words")
 	all := fs.Bool("all", false, "show entries NusaShell cannot install too")
+	skills := fs.Bool("skills", false, "a registry's skills in place of its plugins")
+	category := fs.String("category", "", "show only this category")
+	cursor := fs.String("cursor", "", "the next page of a registry")
 	var pos []string
 	rest := args[1:]
 	for {
@@ -527,7 +585,11 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 		if v.Builtin {
 			builtIn = "  built in"
 		}
-		fmt.Fprintf(stdout, "%s%s  %d entries (%d installable, %d unavailable/unsupported)\n", v.Name, builtIn, v.Total, v.Usable, v.Total-v.Usable)
+		if v.Live {
+			fmt.Fprintf(stdout, "%s  asked live at %s\n", v.Name, v.Source.URL)
+		} else {
+			fmt.Fprintf(stdout, "%s%s  %d entries (%d installable, %d unavailable/unsupported)\n", v.Name, builtIn, v.Total, v.Usable, v.Total-v.Usable)
+		}
 		if v.Problem != "" {
 			fmt.Fprintf(stdout, "  problem: %s\n", v.Problem)
 		}
@@ -545,13 +607,16 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 				if entry.UpdateAvailable {
 					state += ", update available"
 				}
-				label := entry.Name
+				label := cmp.Or(entry.Ref, entry.Name)
 				if entry.Title != "" {
 					label += " (" + entry.Title + ")"
 				}
 				fmt.Fprintf(stdout, "  %s  %s\n", label, state)
 				if entry.Unchecked {
 					fmt.Fprintln(stdout, "    not checked yet: the install looks whether NusaShell can run it")
+				}
+				if entry.Scan != nil && entry.Scan.Verdict != valueobject.PluginScanClean {
+					fmt.Fprintf(stdout, "    security scan: %s\n", entry.Scan.Verdict)
 				}
 				if entry.Limit != "" {
 					fmt.Fprintf(stdout, "    limit: %s\n", entry.Limit)
@@ -639,7 +704,14 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 			printErr(stderr, err)
 			return 1
 		}
-		page, err := app.Entries(ctx, appplugin.EntryQuery{Marketplace: v.Name, Text: *search, All: *all || v.Builtin, Limit: max(v.Total, 1)})
+		query := appplugin.EntryQuery{Marketplace: v.Name, Text: *search, Category: *category, All: *all || v.Builtin, Cursor: *cursor, Limit: max(v.Total, 1)}
+		if v.Live {
+			query.Limit = 50
+		}
+		if *skills {
+			query.Kind = string(valueobject.RegistrySkills)
+		}
+		page, err := app.Entries(ctx, query)
 		if err != nil {
 			printErr(stderr, err)
 			return 1
@@ -651,6 +723,9 @@ func pluginMarketplace(args []string, stdout, stderr io.Writer) int {
 		printMarket(v)
 		if page.Hidden > 0 && !*asJSON {
 			fmt.Fprintf(stdout, "%d more cannot run in NusaShell; --all shows them with the reason.\n", page.Hidden)
+		}
+		if page.Next != "" && !*asJSON {
+			fmt.Fprintf(stdout, "More follow: --cursor %s\n", page.Next)
 		}
 	case "refresh":
 		v, err := app.RefreshMarketplace(ctx, pos[0])

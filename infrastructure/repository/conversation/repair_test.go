@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,8 +139,13 @@ func TestRepairOrphanRejectsMalformedSegments(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"non-message", "non-message line", func(t *testing.T, dir string, _ []byte) {
+		{"no message", "no valid message", func(t *testing.T, dir string, _ []byte) {
 			if err := os.WriteFile(filepath.Join(dir, "0.jsonl"), []byte("{\"type\":\"tool_output\"}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unknown line", "unknown line", func(t *testing.T, dir string, active []byte) {
+			if err := os.WriteFile(filepath.Join(dir, "0.jsonl"), append(active, "{\"type\":\"later\"}\n"...), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -164,6 +170,53 @@ func TestRepairOrphanRejectsMalformedSegments(t *testing.T) {
 			tc.mutate(t, dir, active)
 			if err := r.RepairOrphan(t.Context(), "c1", drepo.RepairCommit); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("repair error = %v; want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A sealed message takes its output patch and its stream lines along, so a
+// segment a crash orphaned holds them too — in both crash windows.
+func TestRepairOrphanWithPatchAndStreamLines(t *testing.T) {
+	long := strings.Repeat("isi jawaban yang panjang ", 10)
+	for _, window := range []string{"before the active rewrite", "before the metadata"} {
+		t.Run(window, func(t *testing.T) {
+			r, id, head := previewRoom(t)
+			stream(t, r, id, head, outputPieces("call-1", long)...)
+			if err := r.UpdateToolCallOutput(t.Context(), id, patchCall(t, "call-1", long+"exit 0")); err != nil {
+				t.Fatal(err)
+			}
+			reply := streamTestHead()
+			stream(t, r, id, reply, textPieces(long)...)
+			msg := streamAssistantMsg(t, long)
+			msg.SetID(reply.MessageID)
+			commit(t, r, id, msg)
+			appendMsgs(t, r, id, "next")
+			want := messageContents(history(t, r, id))
+
+			fail, action := metaFile, drepo.RepairCommit
+			if window == "before the active rewrite" {
+				fail, action = activeFile, drepo.RepairDiscardDuplicate
+			}
+			unblock := blockAtomicWrites(t, fail)
+			if err := compactAt(t, r, id, streamAssistantMsg(t, "S"), 3); err == nil {
+				t.Fatal("compact must fail while the write is blocked")
+			}
+			unblock()
+			if action == drepo.RepairCommit {
+				want = append(append(append([]string(nil), want[:3]...), "S"), want[3:]...)
+			} else if _, err := os.Stat(filepath.Join(r.convDir(id), "0.jsonl")); err != nil {
+				t.Skip("the store cleaned its own segment up")
+			}
+			if err := r.RepairOrphan(t.Context(), id, action); err != nil {
+				t.Fatal(err)
+			}
+			msgs := history(t, NewConversationRepository(r.path), id)
+			if got := messageContents(msgs); !slices.Equal(got, want) {
+				t.Fatalf("history = %q\nwant %q", got, want)
+			}
+			if out := msgs[1].ToolCalls()[0].Output(); out != long+"exit 0" {
+				t.Fatalf("output = %q", out)
 			}
 		})
 	}

@@ -520,7 +520,10 @@ func (s *Local) Read(ctx context.Context, workspace, name string) (drepo.Skill, 
 				header := "This is the plugin command /" + skill.Name + ". $ARGUMENTS stands for the text the user wrote with it; $1, $2, … for its words in order."
 				return skill, header + "\n\n" + skill.Vars.Expand(body), nil
 			}
-			return skill, expandPluginSkillBody(string(raw), skill.Vars), nil
+			// OpenClaw's skills name their own folder {baseDir}. With a dollar
+			// sign in front it is a shell variable of the skill's own.
+			folder := strings.NewReplacer("${baseDir}", "${baseDir}", "{baseDir}", filepath.Dir(skill.Path))
+			return skill, folder.Replace(expandPluginSkillBody(string(raw), skill.Vars)), nil
 		}
 		return skill, string(raw), err
 	}

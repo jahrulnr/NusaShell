@@ -39,7 +39,7 @@ func TestSnapshotRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendMsgs(t, repo, "c1", "one", "two")
-	if err := repo.BeginStreamJournal(ctx, "c1", rec(t, `{"seq":1,"text":"watched"}`)); err != nil {
+	if err := repo.BeginReplyStream(ctx, "c1", streamTestHead(), textPieces("watched")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -80,7 +80,7 @@ func TestSnapshotRoom(t *testing.T) {
 	}
 
 	// The copy holds the room's records and the spilled file…
-	for _, rel := range []string{metaFile, activeFile, streamJournalFile} {
+	for _, rel := range []string{metaFile, activeFile} {
 		if _, err := os.Stat(filepath.Join(dst, rel)); err != nil {
 			t.Fatalf("snapshot missing %s: %v", rel, err)
 		}
@@ -113,12 +113,12 @@ func TestSnapshotRoom(t *testing.T) {
 	if n := len(loaded.Messages()); n != 2 {
 		t.Fatalf("snapshot holds %d messages, want 2", n)
 	}
-	journal, err := snapRepo.ReadStreamJournal(ctx, "c1")
+	streams, err := snapRepo.OpenReplyStreams(ctx, "c1")
 	if err != nil {
-		t.Fatalf("snapshot stream journal: %v", err)
+		t.Fatalf("snapshot open streams: %v", err)
 	}
-	if len(journal) != 1 || string(journal[0]) != `{"seq":1,"text":"watched"}` {
-		t.Fatalf("snapshot stream journal = %q", journal)
+	if len(streams) != 1 || len(streams[0].Pieces) != 1 || streams[0].Pieces[0].Part.Text != "watched" {
+		t.Fatalf("snapshot open streams = %+v", streams)
 	}
 }
 

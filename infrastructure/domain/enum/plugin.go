@@ -29,6 +29,11 @@ const (
 	PluginSourceGit     PluginSourceKind = "git"
 	PluginSourceNPM     PluginSourceKind = "npm"
 	PluginSourceBuiltin PluginSourceKind = "builtin"
+	PluginSourceClawHub PluginSourceKind = "clawhub"
 )
 
 func (k PluginSourceKind) String() string { return string(k) }
+
+// Registry reports a source that is a service asked over HTTP: it lists and
+// searches its packages itself, so NusaShell stores no copy of the list.
+func (k PluginSourceKind) Registry() bool { return k == PluginSourceClawHub }

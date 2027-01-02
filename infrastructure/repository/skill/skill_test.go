@@ -163,7 +163,7 @@ func TestPluginSkillsAreNamespacedExpandedAndReadOnly(t *testing.T) {
 	if err := os.MkdirAll(skillDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	raw := "---\nname: helper\ndescription: Use when testing plugins\n---\n\nRun ${CLAUDE_PLUGIN_ROOT}/bin/help and keep ${PLUGIN_DATA}/state.\n"
+	raw := "---\nname: helper\ndescription: Use when testing plugins\n---\n\nRun ${CLAUDE_PLUGIN_ROOT}/bin/help and keep ${PLUGIN_DATA}/state. Then {baseDir}/scripts/now.sh, not ${baseDir}.\n"
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(raw), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +184,9 @@ func TestPluginSkillsAreNamespacedExpandedAndReadOnly(t *testing.T) {
 	}
 	if skill.Name != "demo:helper" || !strings.Contains(text, "Run "+pluginRoot+"/bin/help") || !strings.Contains(text, "keep "+vars.Data+"/state") {
 		t.Fatalf("expanded plugin skill = %+v %q", skill, text)
+	}
+	if !strings.Contains(text, "Then "+skillDir+"/scripts/now.sh, not ${baseDir}.") {
+		t.Fatalf("the skill's own folder = %q", text)
 	}
 	if strings.Contains(text, "${CLAUDE_PLUGIN_ROOT}") || !strings.HasPrefix(text, "---\nname: helper") {
 		t.Fatalf("expansion changed frontmatter or missed body: %q", text)

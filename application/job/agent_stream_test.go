@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ import (
 
 // agentJournalStub is an AgentRuntime whose Prompt and Follow hand the
 // test the call's context and event sink, so a test can watch what the
-// journal held mid-callback and whether a storage failure cut the
+// history held mid-callback and whether a storage failure cut the
 // attempt's own context. The approver the turn installs is captured so a
 // test can run a real broker resolution through it.
 type agentJournalStub struct {
@@ -64,21 +65,11 @@ func (s *agentJournalStub) Steer(context.Context, string, valueobject.UserInput,
 	return false
 }
 
-func streamJournalHead(t *testing.T, dir, convID string) (string, int) {
-	t.Helper()
-	head, pieces, err := repoconversation.NewConversationRepository(dir).ReadReplyStream(t.Context(), convID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return head.MessageID, len(pieces)
-}
-
-// Every durable transcript event — text, reasoning, a delegated call with
-// its output and verdict — is journaled before it may publish: a fresh
-// repository read inside the callback, before Prompt returns, already
-// shows all five pieces. A clean return commits one canonical assistant
-// that adopted the journal's reserved id, then clears the journal.
-func TestAgentStreamJournalsBeforePublish(t *testing.T) {
+// Every transcript event — text, reasoning, a delegated call with its output
+// and verdict — reaches the history while Prompt still runs. A clean return
+// commits one assistant message under the stream's reserved id, which closes
+// the stream.
+func TestAgentStreamReachesTheHistoryWhileItRuns(t *testing.T) {
 	dir := t.TempDir()
 	convs := repoconversation.NewConversationRepository(dir)
 	stub := &agentJournalStub{}
@@ -94,10 +85,8 @@ func TestAgentStreamJournalsBeforePublish(t *testing.T) {
 		on(event.NewToolCallEvent(tc))
 		on(event.NewToolOutputEvent(tc, "partial out"))
 		on(event.NewToolResultEvent(tc, false))
-		head, pieces, err := repoconversation.NewConversationRepository(dir).ReadReplyStream(t.Context(), p.Conversation.ID())
-		if err != nil {
-			return err
-		}
+		time.Sleep(streamFlushAfter + streamFlushAfter/2)
+		head, pieces := openStream(t, dir, p.Conversation.ID())
 		headID, midPieces = head.MessageID, len(pieces)
 		m, err := entity.NewMessage(enum.RoleAssistant, "agent says done")
 		if err != nil {
@@ -114,7 +103,7 @@ func TestAgentStreamJournalsBeforePublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	if headID == "" {
-		t.Fatal("journal head never observed mid-prompt")
+		t.Fatal("stream never observed mid-prompt")
 	}
 	if midPieces != 5 {
 		t.Fatalf("mid-prompt pieces = %d, want delta+reasoning+call+output+result", midPieces)
@@ -133,17 +122,16 @@ func TestAgentStreamJournalsBeforePublish(t *testing.T) {
 		t.Fatalf("assistant messages = %d, want 1", len(assistants))
 	}
 	if assistants[0].ID() != headID {
-		t.Fatalf("canonical id = %q, journal reserved %q", assistants[0].ID(), headID)
+		t.Fatalf("canonical id = %q, stream reserved %q", assistants[0].ID(), headID)
 	}
-	if _, n := streamJournalHead(t, dir, conv.ID()); n != 0 {
-		t.Fatalf("journal pieces after success = %d, want cleared", n)
+	if _, pieces := openStream(t, dir, conv.ID()); len(pieces) != 0 {
+		t.Fatalf("open pieces after success = %d", len(pieces))
 	}
 }
 
-// A Follow attempt runs the same recorder: its streamed reply journals,
-// its canonical assistant adopts the reserved id, and the journal clears
-// — the held-run path is not a journaling exemption.
-func TestAgentFollowJournalsLikePrompt(t *testing.T) {
+// A Follow attempt runs the same recorder: its reply streams into the history
+// and its message adopts the reserved id.
+func TestAgentFollowStreamsLikePrompt(t *testing.T) {
 	dir := t.TempDir()
 	convs := repoconversation.NewConversationRepository(dir)
 	stub := &agentJournalStub{}
@@ -151,10 +139,8 @@ func TestAgentFollowJournalsLikePrompt(t *testing.T) {
 	stub.followFn = func(_ context.Context, f dservice.AgentFollow, on event.TurnEventHandler) error {
 		on(event.NewDeltaEvent("followed up "))
 		on(event.NewDeltaEvent("with more"))
-		head, _, err := repoconversation.NewConversationRepository(dir).ReadReplyStream(t.Context(), f.Conversation.ID())
-		if err != nil {
-			return err
-		}
+		on(event.NewInputSteerEvent(valueobject.UserInput{Text: "steer", InputID: "in_1"}))
+		head, _ := openStream(t, dir, f.Conversation.ID())
 		headID = head.MessageID
 		m, err := entity.NewMessage(enum.RoleAssistant, "followed up with more")
 		if err != nil {
@@ -186,16 +172,16 @@ func TestAgentFollowJournalsLikePrompt(t *testing.T) {
 	if len(assistants) != 1 || assistants[0].ID() != headID {
 		t.Fatalf("assistants = %+v, want one adopting %q", assistants, headID)
 	}
-	if _, n := streamJournalHead(t, dir, conv.ID()); n != 0 {
-		t.Fatalf("journal pieces after follow = %d, want cleared", n)
+	if _, pieces := openStream(t, dir, conv.ID()); len(pieces) != 0 {
+		t.Fatalf("open pieces after follow = %d", len(pieces))
 	}
 }
 
-// A journal write failure mid-prompt suppresses the failed event and
-// everything after it, cancels the attempt's own context promptly, and
-// ends the turn on the storage error — the runtime's appended suffix is
-// never persisted and the durable prefix stays recoverable.
-func TestAgentStreamJournalErrorSuppresses(t *testing.T) {
+// A failed write mid-prompt suppresses the event that needed it and everything
+// after, cancels the attempt's own context promptly, and ends the turn on the
+// storage error — the runtime's appended suffix is never persisted and what was
+// written stays recoverable.
+func TestAgentStreamWriteErrorEndsTheTurn(t *testing.T) {
 	dir := t.TempDir()
 	inner := repoconversation.NewConversationRepository(dir)
 	repo := &brokenStreamRepo{Conversation: inner, appendErr: errors.New("disk full")}
@@ -203,10 +189,11 @@ func TestAgentStreamJournalErrorSuppresses(t *testing.T) {
 	var published []string
 	var cancelSeen error
 	stub.promptFn = func(ctx context.Context, p dservice.AgentPrompt, on event.TurnEventHandler) error {
-		on(event.NewDeltaEvent("chunk one "))  // Begin lands — published
-		on(event.NewDeltaEvent("chunk two"))   // Append fails — suppressed
-		cancelSeen = ctx.Err()                 // the child ctx is already dead
-		on(event.NewDeltaEvent("chunk three")) // latched — suppressed
+		on(event.NewDeltaEvent("chunk one "))
+		on(event.NewInputSteerEvent(valueobject.UserInput{Text: "steer", InputID: "in_1"})) // written
+		on(event.NewInputSteerEvent(valueobject.UserInput{Text: "again", InputID: "in_2"})) // refused
+		cancelSeen = ctx.Err()                                                              // the child ctx is already dead
+		on(event.NewDeltaEvent("chunk two"))                                                // suppressed
 		m, err := entity.NewMessage(enum.RoleAssistant, "all chunks")
 		if err != nil {
 			return err
@@ -225,16 +212,16 @@ func TestAgentStreamJournalErrorSuppresses(t *testing.T) {
 	}
 	err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, onEvent, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, "")
 	if err == nil {
-		t.Fatal("journal failure must surface")
+		t.Fatal("a failed write must surface")
 	}
 	if apperror.As(err).StatusCode() != 500 {
 		t.Fatalf("error = %v, want the storage 500", err)
 	}
 	if len(published) != 1 || published[0] != "chunk one " {
-		t.Fatalf("published = %v — only the durable first chunk may publish", published)
+		t.Fatalf("published = %v", published)
 	}
 	if cancelSeen == nil {
-		t.Fatal("attempt ctx not canceled on journal failure")
+		t.Fatal("attempt ctx not canceled on a failed write")
 	}
 	loaded, lerr := inner.Load(t.Context(), conv.ID())
 	if lerr != nil {
@@ -242,10 +229,10 @@ func TestAgentStreamJournalErrorSuppresses(t *testing.T) {
 	}
 	for _, m := range loaded.Messages() {
 		if m.Role() == enum.RoleAssistant {
-			t.Fatalf("canonical assistant %q persisted despite journal failure", m.Content())
+			t.Fatalf("canonical assistant %q persisted despite the failed write", m.Content())
 		}
 	}
-	// The durable prefix survives for startup recovery.
+	// What was written survives for recovery.
 	recovered, rerr := RecoverReplyStream(t.Context(), inner, conv.ID(), enum.InterruptCauseDied)
 	if rerr != nil || !recovered {
 		t.Fatalf("recovery = %v,%v", recovered, rerr)
@@ -261,12 +248,12 @@ func TestAgentStreamJournalErrorSuppresses(t *testing.T) {
 		}
 	}
 	if len(assistants) != 1 || assistants[0].Content() != "chunk one " {
-		t.Fatalf("recovered assistants = %+v, want the durable chunk", assistants)
+		t.Fatalf("recovered assistants = %+v, want the written chunk", assistants)
 	}
 }
 
 // Callbacks arrive on the runtime's own goroutines: concurrent emits are
-// serialized by the turn mutex — journal order stays intact and no
+// serialized by the turn mutex — every chunk is kept whole and no
 // callback ever touches the aggregate.
 func TestAgentStreamConcurrentCallbacksSerialized(t *testing.T) {
 	dir := t.TempDir()
@@ -283,9 +270,12 @@ func TestAgentStreamConcurrentCallbacksSerialized(t *testing.T) {
 			}(i)
 		}
 		wg.Wait()
-		// Every callback returned only after its journal write landed.
-		if _, n := streamJournalHead(t, dir, p.Conversation.ID()); n != workers {
-			t.Fatalf("journal pieces = %d, want %d", n, workers)
+		on(event.NewInputSteerEvent(valueobject.UserInput{Text: "steer", InputID: "in_1"}))
+		_, pieces := openStream(t, dir, p.Conversation.ID())
+		for i := range workers {
+			if want := fmt.Sprintf("c%d ", i); len(pieces) == 0 || !strings.Contains(pieces[0].Part.Text, want) {
+				t.Errorf("history lost %q: %+v", want, pieces)
+			}
 		}
 		m, err := entity.NewMessage(enum.RoleAssistant, "concurrent reply")
 		if err != nil {
@@ -301,15 +291,15 @@ func TestAgentStreamConcurrentCallbacksSerialized(t *testing.T) {
 	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, nil, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, n := streamJournalHead(t, dir, conv.ID()); n != 0 {
-		t.Fatalf("journal pieces after success = %d, want cleared", n)
+	if _, pieces := openStream(t, dir, conv.ID()); len(pieces) != 0 {
+		t.Fatalf("open pieces after success = %d", len(pieces))
 	}
 }
 
-// While Prompt is active the shared emit journals every durable
+// While Prompt is active the shared emit records every durable
 // transcript event — proven here through the real brokers: an approval
 // resolved via the turn's Approver and an elicitation resolved via its
-// Elicitor both land their canonical parts in the journal before they
+// Elicitor both land their canonical parts in the history before they
 // publish, a steer fold through the same emit joins them in arrival
 // order, and the clean finish's canonical parts are exactly those parts.
 func TestAgentStreamInteractionPartsJournaled(t *testing.T) {
@@ -353,7 +343,7 @@ func TestAgentStreamInteractionPartsJournaled(t *testing.T) {
 		on(event.NewDeltaEvent("working "))
 
 		// Approval through the real broker the turn installed: the
-		// resolved event must journal its canonical part before publish.
+		// resolved event must write its canonical part before publish.
 		answered := make(chan string, 1)
 		go func() {
 			id, err := approve(ctx, approvalReq)
@@ -399,12 +389,9 @@ func TestAgentStreamInteractionPartsJournaled(t *testing.T) {
 		// A steer fold through the same shared emit.
 		on(event.NewSteerRecordEvent(record))
 
-		// Every part is already durable before publish — read the
-		// journal mid-prompt, before Prompt returns.
-		_, pieces, err := convs.ReadReplyStream(ctx, p.Conversation.ID())
-		if err != nil {
-			return err
-		}
+		// Every part was written before it was published: the history
+		// has them while Prompt still runs.
+		_, pieces := openStream(t, dir, p.Conversation.ID())
 		for _, pc := range pieces {
 			if pc.Part != nil {
 				midParts = append(midParts, *pc.Part)
@@ -422,11 +409,11 @@ func TestAgentStreamInteractionPartsJournaled(t *testing.T) {
 			}, record.ID()),
 		}
 		if len(midParts) != len(wantParts) {
-			t.Fatalf("journaled parts mid-prompt = %+v, want %+v", midParts, wantParts)
+			t.Fatalf("stored parts mid-prompt = %+v, want %+v", midParts, wantParts)
 		}
 		for i := range wantParts {
 			if !reflect.DeepEqual(midParts[i], wantParts[i]) {
-				t.Fatalf("journaled part %d = %+v, want %+v", i, midParts[i], wantParts[i])
+				t.Fatalf("stored part %d = %+v, want %+v", i, midParts[i], wantParts[i])
 			}
 		}
 		// The canonical finish assembles the same parts.
@@ -468,13 +455,13 @@ func TestAgentStreamInteractionPartsJournaled(t *testing.T) {
 			t.Fatalf("canonical part %d kind = %q, want %q", i, parts[i].Kind, k)
 		}
 	}
-	if _, n := streamJournalHead(t, dir, conv.ID()); n != 0 {
-		t.Fatalf("journal pieces after clean finish = %d, want cleared", n)
+	if _, pieces := openStream(t, dir, conv.ID()); len(pieces) != 0 {
+		t.Fatalf("open pieces after clean finish = %d", len(pieces))
 	}
 }
 
 // The same parts survive a hard death mid-prompt: with no canonical
-// append the journal alone reconstructs the interrupted reply — parts
+// append the stream alone reconstructs the interrupted reply — parts
 // and order intact, the wire's expired action already canonicalized.
 func TestAgentStreamInterruptedProjectsInteractionParts(t *testing.T) {
 	dir := t.TempDir()
@@ -507,10 +494,7 @@ func TestAgentStreamInterruptedProjectsInteractionParts(t *testing.T) {
 		on(event.NewApprovalResolvedEvent(approvalReq, "allow"))
 		on(event.NewElicitationResolvedEvent(elicitation, "expired", "expired", nil))
 		on(event.NewSteerRecordEvent(record))
-		head, _, err := convs.ReadReplyStream(ctx, p.Conversation.ID())
-		if err != nil {
-			return err
-		}
+		head, _ := openStream(t, dir, p.Conversation.ID())
 		headID = head.MessageID
 		return errors.New("agent process died")
 	}
@@ -519,7 +503,7 @@ func TestAgentStreamInterruptedProjectsInteractionParts(t *testing.T) {
 		t.Fatal("the runtime error must surface")
 	}
 	if headID == "" {
-		t.Fatal("journal head never observed mid-prompt")
+		t.Fatal("stream never observed mid-prompt")
 	}
 
 	loaded, err := convs.Load(t.Context(), conv.ID())
@@ -557,16 +541,16 @@ func TestAgentStreamInterruptedProjectsInteractionParts(t *testing.T) {
 			t.Fatalf("interrupted part %d = %+v, want %+v", i, parts[i], wantParts[i])
 		}
 	}
-	if _, n := streamJournalHead(t, dir, conv.ID()); n != 0 {
-		t.Fatalf("journal pieces after materialization = %d, want cleared", n)
+	if _, pieces := openStream(t, dir, conv.ID()); len(pieces) != 0 {
+		t.Fatalf("open pieces after materialization = %d", len(pieces))
 	}
 }
 
 // An approval resolution is a transcript part the owner watches before the
-// prompt returns. The turn's shared callback path journals that exact part
+// prompt returns. The turn's shared callback path writes that exact part
 // before the resolved event may publish, and the runtime-assembled canonical
 // reply then carries the same part once.
-func TestAgentApprovalResolutionJournalsBeforePublish(t *testing.T) {
+func TestAgentApprovalResolutionIsWrittenBeforePublish(t *testing.T) {
 	dir := t.TempDir()
 	convs := repoconversation.NewConversationRepository(dir)
 	approvals := NewApprovals()
@@ -581,17 +565,12 @@ func TestAgentApprovalResolutionJournalsBeforePublish(t *testing.T) {
 	}
 	published := false
 	durableAtPublish := false
-	var readErr error
 	onEvent := func(ev event.TurnEvent) {
 		if ev.Kind() != enum.TurnEventApprovalResolved {
 			return
 		}
 		published = true
-		_, pieces, err := repoconversation.NewConversationRepository(dir).ReadReplyStream(t.Context(), "room-approval")
-		if err != nil {
-			readErr = err
-			return
-		}
+		_, pieces := openStream(t, dir, "room-approval")
 		for _, piece := range pieces {
 			if piece.Part != nil && piece.Part.Kind == entity.MessagePartApproval {
 				durableAtPublish = true
@@ -638,9 +617,6 @@ func TestAgentApprovalResolutionJournalsBeforePublish(t *testing.T) {
 	if err := d.runAgentTurn(t.Context(), conv.ID(), conv, nil, input, onEvent, nil, valueobject.TurnOrigin{Kind: enum.TurnOriginWeb}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
 	if !published || !durableAtPublish {
 		t.Fatalf("resolution published=%v durableAtPublish=%v, want both true", published, durableAtPublish)
 	}
@@ -663,7 +639,7 @@ func TestAgentApprovalResolutionJournalsBeforePublish(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("canonical approval parts = %d, want 1", count)
 	}
-	if _, n := streamJournalHead(t, dir, conv.ID()); n != 0 {
-		t.Fatalf("journal pieces after success = %d, want cleared", n)
+	if _, pieces := openStream(t, dir, conv.ID()); len(pieces) != 0 {
+		t.Fatalf("open pieces after success = %d", len(pieces))
 	}
 }

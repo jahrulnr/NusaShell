@@ -131,6 +131,9 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err := ctx.Err(); err != nil {
 			return apperror.New(408, "edit canceled", err)
 		}
+		if err := d.recoverStreams(ctx, convID); err != nil {
+			return err
+		}
 		conv, err := d.Convs.Load(ctx, convID)
 		if err != nil {
 			return err // 404 — a room that isn't there has nothing to edit

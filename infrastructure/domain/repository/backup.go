@@ -70,7 +70,7 @@ type RoomSnapshotter interface {
 	RoomIDs(ctx context.Context) ([]string, error)
 	// SnapshotRoom copies one room's files into dstDir as a state the
 	// store itself would load: meta.json, sealed segments, active.jsonl,
-	// completions.json, pending-selection.json, tool-output/. It holds
+	// pending-selection.json, tool-output/. It holds
 	// the store lock only while it copies, never while the caller later
 	// zips. ErrRoomGone when the room is gone.
 	SnapshotRoom(ctx context.Context, id, dstDir string) error

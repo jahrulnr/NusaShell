@@ -2,7 +2,6 @@ package appconversation
 
 import (
 	"context"
-	"fmt"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
@@ -260,9 +259,11 @@ func (app *ConversationApp) continueSweep() {
 // ContinueSweep is the boot trigger: once the app is started and restored,
 // every room whose stored interruption could still be continued is
 // evaluated — the same predicate the idle path runs, so a restart finds
-// exactly what a live idle event would have found. A recovery or list
-// failure is returned to the caller: serving requests over unreconciled
-// journals or unevaluated rooms would silently drop watched output.
+// exactly what a live idle event would have found. A list failure is
+// returned to the caller. A room whose history cannot be recovered is logged
+// and left alone: what a crash left of its reply is in that same history, the
+// room's next turn tries again, and one damaged thread must not keep the
+// others from starting.
 func (app *ConversationApp) ContinueSweep(ctx context.Context) error {
 	app.refreshConfig()
 	globalOn := app.globalAutoContinue()
@@ -271,19 +272,29 @@ func (app *ConversationApp) ContinueSweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Stream-journal recovery precedes death-settle and eligibility
-	// (#302): a room the previous process died under may hold a pending
-	// reply the canonical history never saw, and materializing it is what
-	// lets the interruption tail below read the truth. Live rooms are
-	// skipped — their turns own their journals. A failure aborts the
-	// whole sweep before any continuation launches, leaving the journal
-	// evidence for the next boot.
+	// Stream recovery precedes death-settle and eligibility (ADR-0031): a room
+	// the previous process died under may hold a reply without its end, and
+	// materializing it is what lets the interruption tail below read the
+	// truth. A stream is only ever written by a turn, which stores running
+	// first, so no other room's history is read. Live rooms are skipped —
+	// their turns own their streams.
+	unread := map[string]bool{}
 	for _, info := range infos {
-		if app.running(info.ID) {
+		if info.Terminal != TerminalRunning || app.running(info.ID) {
 			continue
 		}
-		if _, err := appjob.RecoverReplyStream(ctx, deps.Convs, info.ID, enum.InterruptCauseDied); err != nil {
-			return fmt.Errorf("conversation %s: reply stream recovery: %w", info.ID, err)
+		err := deps.Convs.RecountMessages(ctx, info.ID)
+		if err == nil {
+			_, err = appjob.RecoverReplyStream(ctx, deps.Convs, info.ID, enum.InterruptCauseDied)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			unread[info.ID] = true
+			if deps.Log != nil {
+				deps.Log.Error("streamed reply not recovered", "conversation", info.ID, "error", err)
+			}
 		}
 	}
 	// Death reconciliation comes before eligibility: a room the previous
@@ -296,12 +307,12 @@ func (app *ConversationApp) ContinueSweep(ctx context.Context) error {
 	// invokes it later, a live turn's unstored calls must never be
 	// stamped dead underneath it.
 	for _, info := range infos {
-		if info.Terminal == TerminalRunning && !app.running(info.ID) {
+		if info.Terminal == TerminalRunning && !app.running(info.ID) && !unread[info.ID] {
 			app.settleDeadTurn(ctx, deps, info.ID)
 		}
 	}
 	for _, info := range infos {
-		if app.running(info.ID) {
+		if app.running(info.ID) || unread[info.ID] {
 			continue
 		}
 		if continueInfoEligible(info, globalOn) {

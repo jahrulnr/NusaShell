@@ -7,7 +7,8 @@
 `/api/plugin-tools`.
 
 Left for later: a sign-in through the browser (OAuth) for a plugin's remote
-server, and OpenClaw's ClawHub, which is an HTTP service and not a folder.
+server. OpenClaw's ClawHub, an HTTP service and not a folder, is
+[ADR-0030](0030-clawhub-is-asked-not-copied.md).
 
 ## Context
 

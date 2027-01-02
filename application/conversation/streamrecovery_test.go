@@ -1,9 +1,9 @@
 package appconversation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -19,16 +19,19 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
-	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
-// seedReplyJournal writes a pending reply journal the way a dead turn
-// leaves it: head identity plus the pieces argument list, first piece
-// carried by the begin record.
-func seedReplyJournal(t *testing.T, app *ConversationApp, convID string, pieces ...drepo.ReplyStreamPiece) drepo.ReplyStreamHead {
+// seedOpenReply leaves a room the way a dead turn does: the record says a turn
+// runs, and the history holds a reply without its end.
+func seedOpenReply(t *testing.T, app *ConversationApp, convID string, pieces ...drepo.ReplyStreamPiece) drepo.ReplyStreamHead {
 	t.Helper()
-	if len(pieces) == 0 {
-		t.Fatal("seedReplyJournal needs at least one piece")
+	conv, err := app.deps.Convs.Load(t.Context(), convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.SetTerminal(TerminalRunning)
+	if err := app.deps.Convs.SaveOutcome(t.Context(), conv); err != nil {
+		t.Fatal(err)
 	}
 	seed, err := entity.NewMessage(enum.RoleAssistant, "")
 	if err != nil {
@@ -39,24 +42,24 @@ func seedReplyJournal(t *testing.T, app *ConversationApp, convID string, pieces 
 		Author:    valueobject.Author{ProviderID: "gw1", ModelID: "m1"},
 		CreatedAt: seed.CreatedAt(),
 	}
-	if err := app.deps.Convs.BeginReplyStream(t.Context(), convID, head, pieces[0]); err != nil {
+	if err := app.deps.Convs.BeginReplyStream(t.Context(), convID, head, pieces); err != nil {
 		t.Fatal(err)
-	}
-	for _, p := range pieces[1:] {
-		if err := app.deps.Convs.AppendReplyStream(t.Context(), convID, p); err != nil {
-			t.Fatal(err)
-		}
 	}
 	return head
 }
 
-func streamPieces(t *testing.T, app *ConversationApp, convID string) []drepo.ReplyStreamPiece {
+// openPieces counts what the room's open streams hold.
+func openPieces(t *testing.T, convs drepo.Conversation, convID string) int {
 	t.Helper()
-	_, pieces, err := app.deps.Convs.ReadReplyStream(t.Context(), convID)
+	open, err := convs.OpenReplyStreams(t.Context(), convID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pieces
+	n := 0
+	for _, o := range open {
+		n += len(o.Pieces)
+	}
+	return n
 }
 
 // bodyCaptureHandler answers every turn request, counts it, and keeps the
@@ -92,12 +95,12 @@ func (c *bodyCapture) last() string {
 	return string(c.bodies[len(c.bodies)-1])
 }
 
-// The boot sweep materializes a pending reply journal before death-settle
+// The boot sweep materializes an unfinished reply before death-settle
 // and eligibility: the recovered assistant reply becomes the interrupted
 // tail, its open tool call carries the died stamp (so #301 continues with
 // a nudge instead of rerunning the tool), and the continuation's model
 // request already contains the recovered output.
-func TestContinueSweepRecoversStreamJournal(t *testing.T) {
+func TestContinueSweepRecoversAnUnfinishedReply(t *testing.T) {
 	var hits atomic.Int32
 	capture := &bodyCapture{}
 	dir := t.TempDir()
@@ -108,37 +111,19 @@ func TestContinueSweepRecoversStreamJournal(t *testing.T) {
 	seedInterruptedRoom(t, app, "c_stream", enum.InterruptCauseDied, time.Now().Add(-time.Minute), "input")
 	call := mustSweepCall(t, "call_1", "exec", `{"command":"ls"}`, enum.TooltypeOrigin)
 	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "streamed partial answer"}
-	head := seedReplyJournal(t, app, "c_stream",
+	head := seedOpenReply(t, app, "c_stream",
 		drepo.ReplyStreamPiece{Part: &text},
 		drepo.ReplyStreamPiece{Call: &call},
 		drepo.ReplyStreamPiece{CallID: "call_1", Output: "chunk one"},
 		drepo.ReplyStreamPiece{CallID: "call_1", Output: "chunk two"},
 	)
 
-	// A second room with no journal and no interruption: the sweep must
-	// not write one for it.
-	plain, err := aggregate.NewConversation("c_plain")
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain.SetProviderID("gw1")
-	plain.SetModelID("m1")
-	user, err := entity.NewMessage(enum.RoleUser, "hi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain.Append(user)
-	if err := app.deps.Convs.Save(t.Context(), plain); err != nil {
-		t.Fatal(err)
-	}
-	persistMessages(t, app, "c_plain", plain)
-
 	if err := app.ContinueSweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the continuation turn", func() bool { return hits.Load() == 1 })
 
-	// Recovered reply is canonical history under the journal's head id.
+	// Recovered reply is canonical history under the stream's id.
 	conv, err := app.deps.Convs.Load(t.Context(), "c_stream")
 	if err != nil {
 		t.Fatal(err)
@@ -172,13 +157,9 @@ func TestContinueSweepRecoversStreamJournal(t *testing.T) {
 		t.Fatalf("call output = %q", call.Output())
 	}
 
-	// Journal cleared by the successful recovery; the journal-less room
-	// never grew one. The continuation journals its own reply while it runs,
-	// and could not have started one over a journal recovery left behind.
-	waitFor(t, "the reply journal clearing", func() bool { return len(streamPieces(t, app, "c_stream")) == 0 })
-	if _, err := os.Stat(filepath.Join(dir, "c_plain", "stream.jsonl")); !os.IsNotExist(err) {
-		t.Fatal("sweep wrote a journal for a room that never streamed")
-	}
+	// The recovery closed the stream; the continuation streams its own reply
+	// while it runs.
+	waitFor(t, "the continuation's reply", func() bool { return openPieces(t, app.deps.Convs, "c_stream") == 0 })
 
 	// The continuation posted exactly once — the stamped call is not
 	// pending, so nothing reran it — and its request already carried the
@@ -195,8 +176,7 @@ func TestContinueSweepRecoversStreamJournal(t *testing.T) {
 	}
 }
 
-// A room with a live turn owns its journal: the sweep leaves both the
-// file and the room alone.
+// A room with a live turn owns its stream: the sweep leaves it alone.
 func TestContinueSweepSkipsLiveRoom(t *testing.T) {
 	var hits atomic.Int32
 	app, _ := fixture(t, countingHandler(&hits))
@@ -204,7 +184,7 @@ func TestContinueSweepSkipsLiveRoom(t *testing.T) {
 	seedInterruptedRoom(t, app, "c_live", enum.InterruptCauseDied, time.Now().Add(-time.Minute), "input")
 	call := mustSweepCall(t, "call_1", "exec", `{}`, enum.TooltypeOrigin)
 	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "live stream"}
-	seedReplyJournal(t, app, "c_live",
+	seedOpenReply(t, app, "c_live",
 		drepo.ReplyStreamPiece{Part: &text},
 		drepo.ReplyStreamPiece{Call: &call},
 	)
@@ -215,8 +195,8 @@ func TestContinueSweepSkipsLiveRoom(t *testing.T) {
 	if err := app.ContinueSweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if pieces := streamPieces(t, app, "c_live"); len(pieces) != 2 {
-		t.Fatalf("live room journal pieces = %d, want untouched 2", len(pieces))
+	if n := openPieces(t, app.deps.Convs, "c_live"); n != 2 {
+		t.Fatalf("live room's open pieces = %d, want untouched 2", n)
 	}
 	time.Sleep(200 * time.Millisecond)
 	if got := hits.Load(); got != 0 {
@@ -224,53 +204,77 @@ func TestContinueSweepSkipsLiveRoom(t *testing.T) {
 	}
 }
 
-// failStreamRead breaks journal reads for one room: the sweep must return
-// a contextual error and launch no continuation for any room, leaving the
-// journal evidence in place.
-type failStreamRead struct {
-	drepo.Conversation
-	convID string
-}
-
-func (f *failStreamRead) ReadReplyStream(ctx context.Context, convID string) (drepo.ReplyStreamHead, []drepo.ReplyStreamPiece, error) {
-	if convID == f.convID {
-		return drepo.ReplyStreamHead{}, nil, errors.New("journal store gone")
-	}
-	return f.Conversation.ReadReplyStream(ctx, convID)
-}
-
-func TestContinueSweepRecoveryErrorStopsSweep(t *testing.T) {
+// One room whose history cannot be read must not keep the server from starting
+// or the other rooms from going on. It is left as it is, and not continued.
+func TestContinueSweepLeavesADamagedRoomAlone(t *testing.T) {
 	var hits atomic.Int32
-	wrap := func(c drepo.Conversation) drepo.Conversation {
-		return &failStreamRead{Conversation: c, convID: "c_bad"}
-	}
+	capture := &bodyCapture{}
 	dir := t.TempDir()
-	app, _ := fixtureAt(t, dir, countingHandler(&hits), wrap)
-
+	app, _ := fixtureAt(t, dir, capture.handler(&hits), nil)
 	for _, id := range []string{"c_bad", "c_good"} {
 		seedInterruptedRoom(t, app, id, enum.InterruptCauseDied, time.Now().Add(-time.Minute), "input")
 		text := entity.MessagePart{Kind: entity.MessagePartText, Text: "partial " + id}
-		seedReplyJournal(t, app, id, drepo.ReplyStreamPiece{Part: &text})
+		seedOpenReply(t, app, id, drepo.ReplyStreamPiece{Part: &text})
+	}
+	path := filepath.Join(dir, "c_bad", "active.jsonl")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := append([]byte("BROKEN!\n"), raw...)
+	if err := os.WriteFile(path, damaged, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	err := app.ContinueSweep(t.Context())
-	if err == nil {
-		t.Fatal("sweep succeeded over a journal read failure")
+	if err := app.ContinueSweep(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "c_bad") {
-		t.Fatalf("error = %v, want the failing room named", err)
+	waitFor(t, "the good room's continuation", func() bool { return hits.Load() == 1 })
+	if body := capture.last(); !strings.Contains(body, "partial c_good") {
+		t.Fatalf("continuation request = %.400s", body)
 	}
-	time.Sleep(300 * time.Millisecond)
-	if got := hits.Load(); got != 0 {
-		t.Fatalf("sweep launched %d continuations after recovery failure", got)
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, damaged) {
+		t.Fatalf("the damaged history was changed: %v", err)
 	}
-	// The failing wrapper still answers other rooms; read the evidence
-	// back through a fresh unwrapped repository on the same tree.
-	fresh := repoconversation.NewConversationRepository(dir)
-	_, pieces, err := fresh.ReadReplyStream(t.Context(), "c_bad")
-	if err != nil || len(pieces) != 1 {
-		t.Fatalf("failed room's journal pieces = %d err=%v, want evidence kept", len(pieces), err)
+}
+
+// The sweep asks only rooms a turn ran in: with thousands of rooms, a start
+// must not read every history.
+func TestContinueSweepReadsOnlyRoomsATurnRanIn(t *testing.T) {
+	var hits atomic.Int32
+	var asked []string
+	wrap := func(c drepo.Conversation) drepo.Conversation {
+		return &countStreamReads{Conversation: c, asked: &asked}
 	}
+	app, _ := fixtureAt(t, t.TempDir(), countingHandler(&hits), wrap)
+	for _, id := range []string{"c_idle", "c_ran"} {
+		conv, err := aggregate.NewConversation(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == "c_ran" {
+			conv.SetTerminal(TerminalRunning)
+		}
+		if err := app.deps.Convs.Save(t.Context(), conv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.ContinueSweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0] != "c_ran" {
+		t.Fatalf("histories read at boot = %v, want only c_ran", asked)
+	}
+}
+
+type countStreamReads struct {
+	drepo.Conversation
+	asked *[]string
+}
+
+func (c *countStreamReads) OpenReplyStreams(ctx context.Context, convID string) ([]drepo.ReplyStream, error) {
+	*c.asked = append(*c.asked, convID)
+	return c.Conversation.OpenReplyStreams(ctx, convID)
 }
 
 func mustSweepCall(t *testing.T, id, name, input string, tt enum.Tooltype) entity.ToolCall {

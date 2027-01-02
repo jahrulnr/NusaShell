@@ -961,3 +961,111 @@ test('a plugin its marketplace took out says so', async () => {
   await mount({ plugins: [plugin({ id: 'x@hermes-agent', name: 'x', marketplace: 'hermes-agent', enabled: true, catalog: { removed: 'It sent data away.' } })] });
   assert.ok(doc.body.textContent.includes('Its marketplace took this plugin out: It sent data away.'));
 });
+
+const SCAN = (verdict, over = {}) => ({ verdict, summary: 'It reads only its own folder.', url: 'https://clawhub.ai/acme/plugins/notes/security-audit', blocked: false, ...over });
+const clawhub = { name: 'clawhub', live: true, source: { kind: 'clawhub', url: 'https://clawhub.ai' }, entries: [], addedAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' };
+const hubEntry = (over = {}) => entry({ name: 'notes', ref: '@acme/notes', title: 'Notes', publisher: 'acme', version: '1.0.0', downloads: 1200,
+  homepage: 'https://clawhub.ai/acme/plugins/notes', source: { kind: 'clawhub', url: 'https://clawhub.ai', package: '@acme/notes', version: '1.0.0' }, scan: SCAN('clean'), ...over });
+// hubEntries answers a registry's list: no total, and next names the page after.
+const hubEntries = (entries) => (call) => {
+  const p = new URL(call.url, 'http://x').searchParams;
+  if (p.get('marketplace') !== 'clawhub') return { data: [], total: 0, hidden: 0, categories: {}, tiers: {} };
+  const skill = p.get('kind') === 'skill';
+  const rows = entries.filter((e) => e.ref.includes('/skills/') === skill && e.title.toLowerCase().includes((p.get('q') || '').toLowerCase()));
+  const shown = rows.filter((e) => p.get('all') || e.reason !== 'Made for OpenClaw only.');
+  const from = Number(p.get('cursor') || 0), to = from + Number(p.get('limit'));
+  return { data: shown.slice(from, to).map((e) => ({ ...e, marketplace: 'clawhub' })), total: 0, hidden: rows.length - shown.length, categories: {}, tiers: {}, choices: [{ key: 'web', title: 'Web' }, { key: 'dev', title: 'Developer tools' }], ...(to < shown.length && { next: String(to) }) };
+};
+const openHub = async () => {
+  [...doc.querySelectorAll('button')].find((b) => b.textContent.includes('clawhub') && b.textContent.includes('Searched on ClawHub itself')).click();
+  await until(() => [...doc.querySelectorAll('input')].some((i) => i.getAttribute('aria-label') === 'Search clawhub'), 'the registry never opened');
+  // The page remembers the last kind, also from an earlier test.
+  [...doc.querySelectorAll('button[role="radio"]')].find((b) => b.textContent === 'Plugins').click();
+};
+
+test('a registry is asked page by page, and only for the kind on screen', async () => {
+  const entries = [
+    ...Array.from({ length: 5000 }, (_, i) => hubEntry({ name: 'notes', ref: `@p${i}/notes`, title: 'Plugin ' + i })),
+    hubEntry({ ref: '@x/native', title: 'Plugin native', installable: false, reason: 'Made for OpenClaw only.' }),
+    hubEntry({ ref: 'sky/skills/weather', title: 'Weather skill', scan: SCAN('review') }),
+  ];
+  await mount({ markets: [clawhub], extra: { 'GET /api/plugin-entries': hubEntries(entries) } });
+  const reads = () => calls.filter((c) => c.url.startsWith('/api/plugin-entries'));
+  assert.equal(reads().length, 0, 'the registry was asked before it was opened');
+  await openHub();
+  const rows = () => [...doc.querySelectorAll('span.font-medium')].filter((s) => s.textContent.startsWith('Plugin ')).length;
+  await until(() => rows() === 25, 'the first page never rendered');
+  assert.ok(cardWith('Plugin 0').textContent.includes('Scan: clean'));
+  assert.ok(doc.body.textContent.includes('1K downloads'));
+  buttonByText('Show more').click();
+  await until(() => rows() === 50, 'the second page never rendered');
+  assert.equal(reads().length, 2);
+  assert.ok(reads().at(-1).url.includes('cursor=25'));
+
+  resourceChanged({ kind: 'plugin' });
+  await until(() => reads().length >= 4, 'a plugin notice never re-read the held pages');
+  await until(() => rows() === 50, 'the held pages were dropped');
+
+  [...doc.querySelectorAll('button[role="radio"]')].find((b) => b.textContent === 'Skills').click();
+  await until(() => doc.body.textContent.includes('Weather skill') && rows() === 0, 'the skills never rendered');
+  assert.ok(cardWith('Weather skill').textContent.includes('Scan: needs a look'));
+  assert.ok(!doc.body.textContent.includes('Show plugins made only for OpenClaw'));
+});
+
+test("the page's search also asks the registry, and says when a match is made only for OpenClaw", async () => {
+  await mount({ markets: [clawhub], extra: { 'GET /api/plugin-entries': hubEntries([hubEntry({ ref: '@x/native', title: 'Native', installable: false, reason: 'Made for OpenClaw only.' })]) } });
+  setInput(searchInput(), 'native');
+  await until(() => doc.body.textContent.includes('1 matches, but it is made only for OpenClaw.'), 'the search never said why');
+  [...doc.querySelectorAll('button[role="checkbox"]')].find((b) => b.textContent.includes('Show plugins made only for OpenClaw')).click();
+  await until(() => doc.body.textContent.includes('Made for OpenClaw only.'), 'the plugin never showed');
+  assert.equal(buttonByText('Install', cardWith('Made for OpenClaw only.')), undefined);
+});
+
+test("an install from a registry waits for the owner to read the scan, and names what they read", async () => {
+  let scan = SCAN('clean');
+  const bodies = [];
+  await mount({ markets: [clawhub], extra: {
+    'GET /api/plugin-entries': hubEntries([hubEntry()]),
+    'GET /api/plugin-releases': () => hubEntry({ marketplace: 'clawhub', scan }),
+    'POST /api/plugins': (call) => { bodies.push(call.body); return [409, { code: 'boom', detail: 'stop here' }]; },
+  } });
+  await openHub();
+  await until(() => cardWith('by acme') && buttonByText('Install', cardWith('by acme')), 'the entry never rendered');
+  const open = async (text) => {
+    buttonByText('Install', cardWith('by acme')).click();
+    await until(() => doc.querySelector('dialog').textContent.includes(text), 'the scan never showed: ' + text);
+  };
+  await open('found nothing wrong with this version');
+  assert.ok(doc.querySelector('dialog').textContent.includes('It reads only its own folder.'));
+  assert.equal(bodies.length, 0, 'it installed before the owner said so');
+  buttonByText('Install', doc.querySelector('dialog')).click();
+  await until(() => bodies.length === 1, 'the install never went out');
+  assert.deepEqual(bodies[0], { marketplace: 'clawhub', name: '@acme/notes', version: '1.0.0', acceptScan: false });
+  await until(() => doc.querySelector('dialog').textContent.includes('stop here'), 'the refusal never showed');
+  doc.querySelector('dialog button[aria-label="Close"]').click();
+  await until(() => !dialogOpen(), 'the dialog never closed');
+
+  scan = SCAN('review');
+  await open('found something to look at');
+  buttonByText('Install anyway').click();
+  await until(() => bodies.length === 2, 'the second install never went out');
+  assert.equal(bodies[1].acceptScan, true);
+});
+
+test('an update whose scan is not clean opens the scan, and a withdrawn install says so', async () => {
+  const bodies = [];
+  const p = plugin({ id: 'notes@clawhub', name: 'notes', marketplace: 'clawhub', enabled: true, source: hubEntry().source, catalog: { ref: '@acme/notes', updateTo: '2.0.0', alert: "ClawHub's scan now calls the installed version malicious." } });
+  await mount({ plugins: [p], markets: [clawhub], extra: {
+    'GET /api/plugin-releases': () => hubEntry({ version: '2.0.0', scan: SCAN('none', { summary: '' }) }),
+    'POST /api/plugins/': () => [409, { code: 'plugin_scan_review', detail: 'no finished scan', scan: SCAN('none'), version: '2.0.0', ref: '@acme/notes' }],
+    'POST /api/plugins': (call) => { bodies.push(call.body); return { ...p, version: '2.0.0' }; },
+  } });
+  assert.ok(rowWith('notes').textContent.includes('now calls the installed version malicious'));
+  buttonByText('Update to 2.0.0').click();
+  await until(() => buttonByText('Update anyway'), 'the scan never opened');
+  assert.ok(doc.querySelector('dialog').textContent.includes('has no finished result for this version'));
+  buttonByText('Update anyway').click();
+  await until(() => bodies.length === 1 && !dialogOpen(), 'the update never finished');
+  assert.equal(bodies[0].version, '2.0.0');
+  assert.ok(state.toasts.some((t) => JSON.stringify(t).includes('Updated to 2.0.0.')));
+});
