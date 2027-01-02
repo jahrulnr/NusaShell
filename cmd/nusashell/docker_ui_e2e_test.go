@@ -29,22 +29,9 @@ type uiPage struct {
 	pictures string
 }
 
-func newUIPage(t *testing.T, url string) *uiPage {
+func newUIPage(t *testing.T, browser, url string) *uiPage {
 	t.Helper()
 	p := &uiPage{t: t, pictures: os.Getenv("NUSASHELL_PICTURES")}
-	browser := ""
-	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser"} {
-		if path, err := exec.LookPath(name); err == nil {
-			browser = path
-			break
-		}
-	}
-	if browser == "" {
-		if p.pictures != "" {
-			t.Fatal("no Chrome or Chromium on this host")
-		}
-		t.Skip("no Chrome or Chromium on this host")
-	}
 	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(browser), chromedp.NoSandbox,
 		chromedp.UserDataDir(t.TempDir()), chromedp.Flag("hide-scrollbars", false))
 	alloc, stop := chromedp.NewExecAllocator(t.Context(), opts...)
@@ -118,11 +105,10 @@ func (p *uiPage) see(words string) {
 	}
 }
 
-// click presses the last visible control with that name, where a person
-// would: the last one is the topmost dialog's.
-func (p *uiPage) click(name string) {
-	p.t.Helper()
-	find := fmt.Sprintf(`(() => {
+// place answers where the last visible control with that name is, nil for
+// none: the last one is the topmost dialog's.
+func (p *uiPage) place(name string) []float64 {
+	at, _ := chromedp.Run(p.ctx, chromedp.Evaluate[[]float64](fmt.Sprintf(`(() => {
 		const want = %q;
 		const all = [...document.querySelectorAll('button, a, [role="tab"], .ss-main, .ss-option')].filter((el) => {
 			const label = el.getAttribute('aria-label') || el.textContent || '';
@@ -133,14 +119,19 @@ func (p *uiPage) click(name string) {
 		el.scrollIntoView({ block: 'nearest' });
 		const r = el.getBoundingClientRect();
 		return [r.x + r.width / 2, r.y + r.height / 2];
-	})()`, name)
+	})()`, name)))
+	return at
+}
+
+// click presses a control where a person would.
+func (p *uiPage) click(name string) {
+	p.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		at, err := chromedp.Run(p.ctx, chromedp.Evaluate[[]float64](find))
-		if err == nil && len(at) == 2 {
+		if at := p.place(name); len(at) == 2 {
 			// A list that just opened is still moving into place.
 			time.Sleep(150 * time.Millisecond)
-			if again, err := chromedp.Run(p.ctx, chromedp.Evaluate[[]float64](find)); err == nil && len(again) == 2 {
+			if again := p.place(name); len(again) == 2 {
 				at = again
 			}
 			p.do(chromedp.MouseClickXY(at[0], at[1]))
@@ -166,8 +157,23 @@ func (p *uiPage) open(hash string) {
 	p.js(fmt.Sprintf(`location.hash = %q`, hash))
 }
 
+func uiBrowser(t *testing.T) string {
+	t.Helper()
+	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser"} {
+		if path, err := exec.LookPath(name); err == nil {
+			return path
+		}
+	}
+	if os.Getenv("NUSASHELL_PICTURES") != "" {
+		t.Fatal("no Chrome or Chromium on this host")
+	}
+	t.Skip("no Chrome or Chromium on this host")
+	return ""
+}
+
 // The setup card, on a computer that has no Docker to find.
 func TestDockerSetupInTheUI(t *testing.T) {
+	browser, path := uiBrowser(t), os.Getenv("PATH")
 	tools := t.TempDir()
 	for _, name := range []string{"sh", "uname", "id", "getent", "git"} {
 		if path, err := exec.LookPath(name); err == nil {
@@ -179,12 +185,13 @@ func TestDockerSetupInTheUI(t *testing.T) {
 	t.Setenv("PATH", tools)
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(tools, "none.sock"))
 	f.start()
+	t.Setenv("PATH", path)
 	code, raw := f.apiGet("/api/docker")
 	var st appdocker.Status
 	if err := json.Unmarshal(raw, &st); err != nil || code != http.StatusOK || st.State == dservice.DockerReady || st.Setup == nil {
 		t.Fatalf("GET /api/docker = %d %s", code, raw)
 	}
-	p := newUIPage(t, f.url+"/#/settings/docker")
+	p := newUIPage(t, browser, f.url+"/#/settings/docker")
 	p.see(st.Setup.Title)
 	p.picture("setup")
 	p.click("Installation guide")
@@ -196,6 +203,7 @@ func TestDockerSetupInTheUI(t *testing.T) {
 // its files, its Git, and its terminal: all in the container, nothing of it
 // on this computer.
 func TestDockerMachinesInTheUI(t *testing.T) {
+	browser := uiBrowser(t)
 	if st := servicedocker.New().Status(t.Context(), ""); st.State != dservice.DockerReady {
 		if os.Getenv("NUSASHELL_DOCKER_TEST") != "" {
 			t.Fatalf("Docker is %s: %s", st.State, st.Message)
@@ -214,7 +222,7 @@ func TestDockerMachinesInTheUI(t *testing.T) {
 		}
 		return scriptAnswer{content: "The page is in **index.html**, in this container's own folder."}
 	})
-	p := newUIPage(t, f.url+"/#/settings/docker")
+	p := newUIPage(t, browser, f.url+"/#/settings/docker")
 	p.see("No templates yet")
 	p.picture("empty")
 	p.click("New template")
@@ -238,6 +246,11 @@ func TestDockerMachinesInTheUI(t *testing.T) {
 
 	p.open("#/")
 	p.click("Thread settings: …")
+	p.click("m1")
+	time.Sleep(300 * time.Millisecond)
+	if p.place("Workspace") == nil {
+		p.click("Thread settings: …")
+	}
 	p.click("Workspace")
 	p.click("Runs on")
 	p.picture("runs-on")
