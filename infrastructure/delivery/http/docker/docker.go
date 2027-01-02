@@ -24,6 +24,12 @@ type Service interface {
 	Cancel(id string) error
 	Usage(ctx context.Context) (appdocker.Usage, error)
 
+	Hosts(ctx context.Context) ([]appdocker.HostView, error)
+	CreateHost(ctx context.Context, in appdocker.HostInput) (appdocker.HostView, error)
+	UpdateHost(ctx context.Context, id string, in appdocker.HostInput) (appdocker.HostView, error)
+	DeleteHost(ctx context.Context, id string, forget bool) error
+	HostStatus(ctx context.Context, id string) (appdocker.HostStatus, error)
+
 	Registries(ctx context.Context) ([]dservice.DockerRegistry, error)
 	SignIn(ctx context.Context, in appdocker.SignInInput) ([]dservice.DockerRegistry, error)
 	SignOut(ctx context.Context, host string) error
@@ -93,9 +99,38 @@ func Register(api *gin.RouterGroup, svc Service) {
 		v, err := svc.Usage(c.Request.Context())
 		answer(c, http.StatusOK, v, err)
 	})
+	hosts(api, svc)
 	registries(api, svc)
 	templates(api, svc)
 	containers(api, svc)
+}
+
+func hosts(api *gin.RouterGroup, svc Service) {
+	api.GET("/docker/hosts", func(c *gin.Context) {
+		v, err := svc.Hosts(c.Request.Context())
+		answer(c, http.StatusOK, gin.H{"items": v}, err)
+	})
+	api.POST("/docker/hosts", func(c *gin.Context) {
+		var in appdocker.HostInput
+		if transport.DecodeJSON(c, &in) {
+			v, err := svc.CreateHost(c.Request.Context(), in)
+			answer(c, http.StatusCreated, v, err)
+		}
+	})
+	api.PUT("/docker/hosts/:id", func(c *gin.Context) {
+		var in appdocker.HostInput
+		if transport.DecodeJSON(c, &in) {
+			v, err := svc.UpdateHost(c.Request.Context(), c.Param("id"), in)
+			answer(c, http.StatusOK, v, err)
+		}
+	})
+	api.DELETE("/docker/hosts/:id", func(c *gin.Context) {
+		answer(c, http.StatusNoContent, nil, svc.DeleteHost(c.Request.Context(), c.Param("id"), c.Query("forget") == "true"))
+	})
+	api.GET("/docker/hosts/:id/status", func(c *gin.Context) {
+		v, err := svc.HostStatus(c.Request.Context(), c.Param("id"))
+		answer(c, http.StatusOK, v, err)
+	})
 }
 
 func registries(api *gin.RouterGroup, svc Service) {

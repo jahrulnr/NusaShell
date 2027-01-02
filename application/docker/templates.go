@@ -54,6 +54,7 @@ type TemplateView struct {
 	Name       string   `json:"name"`
 	Dockerfile string   `json:"dockerfile"`
 	Image      string   `json:"image"`
+	HostID     string   `json:"hostId"` // "" is this computer's Docker
 	Settings   Settings `json:"settings"`
 	State      string   `json:"state"`
 	// Git: the image has it. Arch is the processor it is for.
@@ -69,7 +70,7 @@ type TemplateView struct {
 
 func (a *App) templateView(t aggregate.DockerTemplate, endpoint string) TemplateView {
 	s, b := t.Spec(), t.Build()
-	v := TemplateView{ID: t.ID(), Name: s.Name, Dockerfile: s.Dockerfile, Image: s.Image, Settings: settingsView(s.Settings),
+	v := TemplateView{ID: t.ID(), Name: s.Name, Dockerfile: s.Dockerfile, Image: s.Image, HostID: s.HostID, Settings: settingsView(s.Settings),
 		State: TemplateUnbuilt, Error: b.Error, Code: b.ErrorCode, Job: a.job(t.ID()), CreatedAt: t.CreatedAt(), UpdatedAt: t.UpdatedAt()}
 	if b.Image != "" && (endpoint == "" || b.Endpoint == endpoint) {
 		v.State, v.Git, v.Arch, v.BuiltAt = TemplateOutdated, b.Git, b.Arch, &b.At
@@ -102,11 +103,12 @@ func (a *App) Templates(ctx context.Context) ([]TemplateView, error) {
 	if len(list) == 0 {
 		return out, nil
 	}
-	endpoint, err := a.current(ctx)
-	if err != nil {
-		return nil, err
-	}
+	target := a.targets(ctx)
 	for _, t := range list {
+		endpoint, err := target(t)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, a.templateView(t, endpoint))
 	}
 	return out, nil
@@ -117,6 +119,7 @@ type TemplateInput struct {
 	Name       string   `json:"name"`
 	Dockerfile string   `json:"dockerfile"`
 	Image      string   `json:"image"`
+	HostID     string   `json:"hostId"`
 	Settings   Settings `json:"settings"`
 	// SecretValues is write-only; a secret left out keeps its value.
 	SecretValues map[string]string `json:"secretValues"`
@@ -125,7 +128,7 @@ type TemplateInput struct {
 }
 
 func (in TemplateInput) spec() aggregate.DockerTemplateSpec {
-	return aggregate.DockerTemplateSpec{Name: in.Name, Dockerfile: in.Dockerfile, Image: in.Image, Settings: aggregate.DockerSettings(in.Settings)}
+	return aggregate.DockerTemplateSpec{Name: in.Name, Dockerfile: in.Dockerfile, Image: in.Image, HostID: in.HostID, Settings: aggregate.DockerSettings(in.Settings)}
 }
 
 // CreateTemplate keeps a template and starts building it.
@@ -156,6 +159,11 @@ func (a *App) UpdateTemplate(ctx context.Context, id string, in TemplateInput) (
 }
 
 func (a *App) saveTemplate(ctx context.Context, t aggregate.DockerTemplate, before []string, values map[string]string) (TemplateView, error) {
+	if id := t.Spec().HostID; id != "" {
+		if _, err := a.d.Store.Host(ctx, id); err != nil {
+			return TemplateView{}, err
+		}
+	}
 	now := t.Spec().Settings.Secrets
 	for _, name := range now {
 		if values[name] == "" && !slices.Contains(before, name) {
@@ -173,11 +181,13 @@ func (a *App) saveTemplate(ctx context.Context, t aggregate.DockerTemplate, befo
 		return TemplateView{}, err
 	}
 	a.dropSecrets(ctx, t.ID(), slices.DeleteFunc(slices.Clone(before), func(n string) bool { return slices.Contains(now, n) }))
-	endpoint, err := a.current(ctx)
+	endpoint, err := a.target(ctx, t)
 	if err != nil {
 		return TemplateView{}, err
 	}
-	if !t.Current(endpoint) && a.d.Engine.Status(ctx, endpoint).State == dservice.DockerReady {
+	// A host far away is not waited for here: a build says itself when it
+	// does not answer.
+	if !t.Current(endpoint) && (onHost(endpoint) || a.d.Engine.Status(ctx, endpoint).State == dservice.DockerReady) {
 		a.build(t.ID())
 	}
 	return a.templateView(t, endpoint), nil
@@ -236,7 +246,7 @@ func (a *App) build(id string) Job {
 		if err != nil {
 			return err
 		}
-		endpoint, err := a.current(ctx)
+		endpoint, err := a.target(ctx, t)
 		if err != nil {
 			return err
 		}
@@ -261,21 +271,39 @@ func (a *App) build(id string) Job {
 		if err := a.d.Store.PutBuild(save, t); err != nil {
 			return err
 		}
-		if before.Image != "" && before.Image != img.ID && before.Endpoint == endpoint {
-			a.dropImage(save, endpoint, before.Image)
+		if before.Image != "" && (before.Image != img.ID || before.Endpoint != endpoint) {
+			a.dropOld(save, id, before, endpoint)
 		}
 		return nil
+	})
+}
+
+// dropOld removes the image a build replaced. One on another Docker goes in
+// the background: that Docker may be the reason for the move.
+func (a *App) dropOld(ctx context.Context, template string, old aggregate.DockerBuild, endpoint string) {
+	if old.Endpoint == endpoint {
+		a.dropImage(ctx, endpoint, old.Image)
+		return
+	}
+	a.wg.Go(func() {
+		ctx, cancel := a.cleanup()
+		defer cancel()
+		if err := a.d.Engine.RemoveTemplateImage(ctx, old.Endpoint, template); err != nil {
+			slog.Warn("an image on another Docker could not be removed", "template", template, "err", err)
+		}
 	})
 }
 
 // dropImage removes an image no container of ours was made from.
 func (a *App) dropImage(ctx context.Context, endpoint, image string) {
 	containers, err := a.d.Store.Containers(ctx)
-	if err != nil || slices.ContainsFunc(containers, func(c aggregate.DockerContainer) bool { return c.Image() == image }) {
+	if err != nil || slices.ContainsFunc(containers, func(c aggregate.DockerContainer) bool { return c.Image() == image && c.Endpoint() == endpoint }) {
 		return
 	}
 	templates, err := a.d.Store.Templates(ctx)
-	if err != nil || slices.ContainsFunc(templates, func(t aggregate.DockerTemplate) bool { return t.Build().Image == image }) {
+	if err != nil || slices.ContainsFunc(templates, func(t aggregate.DockerTemplate) bool {
+		return t.Build().Image == image && t.Build().Endpoint == endpoint
+	}) {
 		return
 	}
 	if err := a.d.Engine.RemoveImage(ctx, endpoint, image); err != nil {
