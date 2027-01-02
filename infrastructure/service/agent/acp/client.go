@@ -135,6 +135,29 @@ func (c *Client) ResumeSession(ctx context.Context, req ResumeSessionRequest) (S
 	return res, err
 }
 
+// ListSessions asks for one page of the sessions the agent keeps, across every
+// folder. An empty cursor asks for the first page.
+func (c *Client) ListSessions(ctx context.Context, cursor string) (SessionList, error) {
+	req := map[string]any{}
+	if cursor != "" {
+		req["cursor"] = cursor
+	}
+	var res SessionList
+	err := c.proc.Call(ctx, "session/list", req, &res)
+	return res, err
+}
+
+// ReadSession replays a session's record through the _session/read extension.
+// Unlike LoadSession it opens nothing, and the replay is complete when it
+// returns.
+func (c *Client) ReadSession(ctx context.Context, sessionID, cwd string) error {
+	req := map[string]any{"sessionId": sessionID, "replayFrom": map[string]any{"type": "start"}}
+	if cwd != "" {
+		req["cwd"] = cwd
+	}
+	return c.proc.Call(ctx, "_session/read", req, nil)
+}
+
 func (c *Client) Prompt(ctx context.Context, sessionID string, prompt []ContentBlock) (PromptResult, error) {
 	var res PromptResult
 	req := PromptRequest{SessionID: sessionID, Prompt: prompt}

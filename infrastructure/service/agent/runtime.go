@@ -1790,50 +1790,24 @@ func (r *Runtime) Models(ctx context.Context, a *aggregate.Agent) ([]dservice.Ag
 // nothing: no record, no session kept, no process left behind.
 func (r *Runtime) Probe(ctx context.Context, a *aggregate.Agent) (dservice.AgentProbe, error) {
 	env := r.launchEnv(a)
-	// The probe launches under the same rules as a room's process through
-	// admitLaunch: it waits out an Exclusive hold on the executable's real
-	// path — or, when the command cannot be resolved, on any hold — and
-	// counts as launching until its process has closed, so Exclusive never
-	// swaps the binary under it.
-	command, key, err := r.admitLaunch(ctx, a)
-	if err != nil {
-		if admitPassErr(err) {
-			return dservice.AgentProbe{}, err
-		}
-		r.log.Warn("the agent probe could not resolve the command", "agent", a.ID(), "error", err)
-		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
-	}
 	// The proc is real — the same handler answers its requests — but it is
 	// never registered: nothing can find it, warm it, or reap it, its exit
-	// drops only its own empty session table, and Close below is the only
+	// drops only its own empty session table, and end below is the only
 	// thing that ends it.
-	p := &proc{agentID: a.ID(), executable: key, lastUse: time.Now(), probe: true,
+	p := &proc{agentID: a.ID(), lastUse: time.Now(), probe: true,
 		sessions: map[string]*session{}, early: map[string][]earlyUpdate{}}
-	client, err := acp.Start(ctx, acp.ClientConfig{
-		Command:      command,
-		Args:         a.Args(),
-		Env:          env,
-		Log:          r.log.With("agent", a.ID(), "probe", true),
-		Workloads:    r.opts.Workloads,
-		ClientInfo:   acp.Implementation{Name: r.opts.ClientName, Title: r.opts.ClientTitle, Version: r.opts.ClientVersion},
-		Capabilities: clientCapabilities(),
-	}, &handler{runtime: r, proc: p})
+	client, end, err := r.startApart(ctx, a, "probe", clientCapabilities(), &handler{runtime: r, proc: p})
 	if err != nil {
-		r.mu.Lock()
-		r.launching[key]--
-		r.mu.Unlock()
 		if acp.IsAuthRequired(err) {
 			return dservice.AgentProbe{AuthNeeded: true}, nil
+		}
+		if admitPassErr(err) {
+			return dservice.AgentProbe{}, err
 		}
 		r.log.Warn("the agent probe could not start the process", "agent", a.ID(), "error", err)
 		return dservice.AgentProbe{}, apperror.New(502, "agent failed to start", err)
 	}
-	defer func() {
-		_ = client.Close()
-		r.mu.Lock()
-		r.launching[key]--
-		r.mu.Unlock()
-	}()
+	defer end()
 	probe := dservice.AgentProbe{
 		AuthMethods: agentAuthMethods(client.AuthMethods(), append([]string{a.Command()}, a.Args()...), openAIKeyConfigured(env)),
 	}
