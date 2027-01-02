@@ -98,8 +98,8 @@ func (app *ConversationApp) OnAgentRun(convID string) {
 // and queued room checks, failure hold, quiet record and machine-turn cap
 // a live arrival meets decide what actually spends a turn. Quiet-only and
 // non-side records are left exactly where a live arrival left them — for
-// the room's next turn. Only a fusion's lead can hold one, so no other room's
-// history is read. A list failure is returned to the caller; a room that
+// the room's next turn. Only a room that runs a fusion, or that side rooms
+// report to, can hold one, so no other room's history is read. A list failure is returned to the caller; a room that
 // cannot be read is logged and keeps its finishes, because one damaged thread
 // must not keep the others from starting.
 func (app *ConversationApp) CompletionSweep(ctx context.Context) error {
@@ -108,8 +108,13 @@ func (app *ConversationApp) CompletionSweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	leads := map[string]bool{}
 	for _, info := range infos {
-		if info.FusionID == "" {
+		leads[info.Marks.SidekickOf] = true
+		leads[info.Marks.CriticOf] = true
+	}
+	for _, info := range infos {
+		if info.FusionID == "" && !leads[info.ID] {
 			continue
 		}
 		pending, err := deps.Convs.PendingCompletions(ctx, info.ID)

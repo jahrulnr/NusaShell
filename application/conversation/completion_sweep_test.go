@@ -79,12 +79,29 @@ func sweepSecrets(t *testing.T, dir string) *reposecret.Store {
 	return secrets
 }
 
-// parkCompletion writes the sidecar record directly — the deterministic
-// stand-in for "the finish was saved, then the process stopped before its
+// giveSide saves a side room that reports to convID: only such a lead is asked
+// for finishes at boot.
+func giveSide(t *testing.T, app *ConversationApp, convID string) {
+	t.Helper()
+	side, err := aggregate.NewConversation("c_side_of_" + convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := side.ClaimMarks(valueobject.RoomMarks{SidekickOf: convID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.deps.Convs.Save(t.Context(), side); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// parkCompletion makes the room a lead with a side room and writes the record
+// directly — the deterministic stand-in for "the finish was saved, then the process stopped before its
 // batch timer could fire". OnCompletion would arm the timer this test
 // needs absent.
 func parkCompletion(t *testing.T, app *ConversationApp, convID string, c dservice.Completion) {
 	t.Helper()
+	giveSide(t, app, convID)
 	recorded, err := app.deps.Convs.SaveCompletions(t.Context(), convID, []dservice.Completion{c})
 	if err != nil || !recorded {
 		t.Fatalf("park completion: recorded=%v err=%v", recorded, err)

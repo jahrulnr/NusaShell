@@ -119,6 +119,7 @@ func TestCompletionWakePreflightFailureStaysHeldAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitIdle(t, app, id)
+	giveSide(t, app, id)
 	conv, err := app.deps.Convs.Load(ctx, id)
 	if err != nil {
 		t.Fatal(err)

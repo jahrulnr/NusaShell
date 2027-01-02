@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/config"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -22,7 +22,7 @@ import (
 )
 
 // streamSvc emits its scripted events through the turn's capture path —
-// honoring a journal-failure cancel between them — then either fails or
+// honoring a storage-failure cancel between them — then either fails or
 // appends its assistant reply, the shape a provider adapter produces.
 type streamSvc struct {
 	events     []event.TurnEvent
@@ -31,6 +31,8 @@ type streamSvc struct {
 	call       *entity.ToolCall
 	finish     enum.FinishReason
 	calls      int32
+	// pause keeps the stream open this long after its events.
+	pause time.Duration
 }
 
 func (s *streamSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *aggregate.Provider, _ string, _ string, _ entity.Model, emit event.TurnEventHandler) (entity.TextReply, error) {
@@ -39,7 +41,13 @@ func (s *streamSvc) Send(ctx context.Context, conv *aggregate.Conversation, _ *a
 	for _, ev := range s.events {
 		emit(ev)
 	}
-	// A journal failure cancels the attempt's ctx mid-stream; honor it
+	if s.pause > 0 {
+		select {
+		case <-ctx.Done():
+		case <-time.After(s.pause):
+		}
+	}
+	// A failed write cancels the attempt's ctx mid-stream; honor it
 	// once the scripted events are spent, like a real adapter aborting.
 	if ctx.Err() != nil {
 		return tr, ctx.Err()
@@ -76,101 +84,83 @@ func streamDeps(t *testing.T) (Deps, string) {
 	}, dir
 }
 
-func streamJournalPieces(t *testing.T, dir, convID string) []drepo.ReplyStreamPiece {
+// seenSoon reads the history once the flush time has passed, while the turn is
+// still streaming, and answers what it holds then.
+func seenSoon(t *testing.T, dir, convID string) (seen func() (drepo.ReplyStreamHead, []drepo.ReplyStreamPiece)) {
 	t.Helper()
-	_, pieces, err := repoconversation.NewConversationRepository(dir).ReadReplyStream(t.Context(), convID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pieces
-}
-
-// Every durable event is journaled — synced — before the client may see
-// it: a fresh repository read inside onEvent, mid-stream, already shows
-// the delta the turn is still emitting.
-func TestStreamJournalVisibleBeforePublish(t *testing.T) {
-	d, dir := streamDeps(t)
-	conv := seedRoom(t, d.Convs, "room", "hi")
-	svc := &streamSvc{
-		events:     []event.TurnEvent{event.NewDeltaEvent("visible now")},
-		appendText: "visible now",
-		finish:     enum.FinishReasonStop,
-	}
-	var saw bool
-	onEvent := func(e event.TurnEvent) {
-		if e.Kind() != enum.TurnEventDelta || saw {
-			return
-		}
-		_, pieces, err := repoconversation.NewConversationRepository(dir).ReadReplyStream(t.Context(), "room")
-		saw = err == nil && len(pieces) == 1 &&
-			pieces[0].Part != nil && pieces[0].Part.Kind == entity.MessagePartText &&
-			pieces[0].Part.Text == "visible now"
-	}
-	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
-		t.Fatal(err)
-	}
-	if !saw {
-		t.Fatal("journal did not hold the delta at publish time")
+	var head drepo.ReplyStreamHead
+	var pieces []drepo.ReplyStreamPiece
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(streamFlushAfter + streamFlushAfter/2)
+		head, pieces = openStream(t, dir, convID)
+	}()
+	return func() (drepo.ReplyStreamHead, []drepo.ReplyStreamPiece) {
+		<-done
+		return head, pieces
 	}
 }
 
-// A successful step commits exactly one canonical assistant — it adopts
-// the journal's reserved id — and the journal clears before the turn
-// moves on.
-func TestStreamSuccessCanonicalAdoptsIDAndClears(t *testing.T) {
-	d, dir := streamDeps(t)
-	conv := seedRoom(t, d.Convs, "room", "hi")
-	svc := &streamSvc{
-		events: []event.TurnEvent{
-			event.NewDeltaEvent("Hello "),
-			event.NewReasoningEvent("thinking"),
-			event.NewDeltaEvent("world"),
-		},
-		appendText: "Hello world",
-		finish:     enum.FinishReasonStop,
-	}
-	var headID string
-	onEvent := func(e event.TurnEvent) {
-		if headID != "" {
-			return
+// What the client was shown is in the history streamFlushAfter later, mid-
+// stream: that is all a killed process can lose. The reply then adopts the
+// stream's id and closes it.
+func TestStreamedReplyReachesTheHistoryWhileItStreams(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, dir := streamDeps(t)
+		conv := seedRoom(t, d.Convs, "room", "hi")
+		svc := &streamSvc{
+			events: []event.TurnEvent{
+				event.NewDeltaEvent("Hello "),
+				event.NewReasoningEvent("thinking"),
+				event.NewDeltaEvent("world"),
+			},
+			pause:      2 * streamFlushAfter,
+			appendText: "Hello world",
+			finish:     enum.FinishReasonStop,
 		}
-		head, _, err := repoconversation.NewConversationRepository(dir).ReadReplyStream(t.Context(), "room")
-		if err == nil {
-			headID = head.MessageID
+		var shown time.Time
+		onEvent := func(e event.TurnEvent) {
+			if e.Kind() == enum.TurnEventDelta && shown.IsZero() {
+				shown = time.Now()
+			}
 		}
-	}
-	if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
-		t.Fatal(err)
-	}
-	if headID == "" {
-		t.Fatal("journal head never observed")
-	}
-	loaded, err := d.Convs.Load(t.Context(), "room")
-	if err != nil {
-		t.Fatal(err)
-	}
-	assistants := assistantLines(loaded.Messages())
-	if len(assistants) != 1 {
-		t.Fatalf("assistant messages = %d, want 1", len(assistants))
-	}
-	m := assistants[0]
-	if m.ID() != headID {
-		t.Fatalf("canonical id = %q, journal reserved %q", m.ID(), headID)
-	}
-	if m.Content() != "Hello world" || m.FinishReason() != enum.FinishReasonStop {
-		t.Fatalf("canonical = %q/%q", m.Content(), m.FinishReason())
-	}
-	if pieces := streamJournalPieces(t, dir, "room"); len(pieces) != 0 {
-		t.Fatalf("journal pieces after success = %d, want cleared", len(pieces))
-	}
-	if _, err := os.Stat(filepath.Join(dir, "room", "stream.jsonl")); !os.IsNotExist(err) {
-		t.Fatal("stream.jsonl still present after clear")
-	}
+		began := time.Now()
+		seen := seenSoon(t, dir, "room")
+		if err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{}); err != nil {
+			t.Fatal(err)
+		}
+		if !shown.Equal(began) {
+			t.Fatalf("the first text was shown %v late", shown.Sub(began))
+		}
+		head, pieces := seen()
+		if len(pieces) != 3 || pieces[0].Part.Text != "Hello " || pieces[1].Part.Kind != entity.MessagePartReasoning || pieces[2].Part.Text != "world" {
+			t.Fatalf("mid-stream history = %+v", pieces)
+		}
+		loaded, err := d.Convs.Load(t.Context(), "room")
+		if err != nil {
+			t.Fatal(err)
+		}
+		assistants := assistantLines(loaded.Messages())
+		if len(assistants) != 1 {
+			t.Fatalf("assistant messages = %d, want 1", len(assistants))
+		}
+		m := assistants[0]
+		if m.ID() != head.MessageID {
+			t.Fatalf("reply id = %q, stream reserved %q", m.ID(), head.MessageID)
+		}
+		if m.Content() != "Hello world" || m.FinishReason() != enum.FinishReasonStop {
+			t.Fatalf("reply = %q/%q", m.Content(), m.FinishReason())
+		}
+		if _, pieces := openStream(t, dir, "room"); len(pieces) != 0 {
+			t.Fatalf("the reply left its stream open: %+v", pieces)
+		}
+	})
 }
 
 // Reasoning-only output is durable too: a provider failure and a graceful
 // cancel both keep the partial — never discarded for lacking answer text —
-// and the cleared journal cannot duplicate it on recovery.
+// and recovery has nothing to duplicate.
 func TestStreamReasoningOnlySurvivesOutcomes(t *testing.T) {
 	t.Run("provider error", func(t *testing.T) {
 		d, _ := streamDeps(t)
@@ -184,7 +174,7 @@ func TestStreamReasoningOnlySurvivesOutcomes(t *testing.T) {
 			t.Fatal("provider error must surface")
 		}
 		if svc.calls != 1 {
-			t.Fatalf("calls = %d — reasoning-only journaled output blocks retry", svc.calls)
+			t.Fatalf("calls = %d — reasoning-only output blocks retry", svc.calls)
 		}
 		loaded, lerr := d.Convs.Load(t.Context(), "room")
 		if lerr != nil {
@@ -206,7 +196,7 @@ func TestStreamReasoningOnlySurvivesOutcomes(t *testing.T) {
 			t.Fatalf("finish = %q", m.FinishReason())
 		}
 		if recovered, rerr := RecoverReplyStream(t.Context(), d.Convs, "room", enum.InterruptCauseDied); rerr != nil || recovered {
-			t.Fatalf("recovery after clear = %v,%v — journal must not duplicate", recovered, rerr)
+			t.Fatalf("recovery after the reply = %v,%v", recovered, rerr)
 		}
 	})
 
@@ -248,12 +238,11 @@ func TestStreamReasoningOnlySurvivesOutcomes(t *testing.T) {
 	})
 }
 
-// A journal write failure suppresses the failed event and everything
-// after it — nothing unpublished reaches the client — and the storage
-// error ends the turn before persistence, tool execution, or the next
-// step. Chunks already durable stay for startup recovery.
-func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
-	t.Run("begin failure suppresses all", func(t *testing.T) {
+// A failed stream write suppresses everything after it, and the storage error
+// ends the turn before persistence, tool execution, or the next step. What was
+// already written stays for recovery.
+func TestStreamWriteErrorEndsTheTurn(t *testing.T) {
+	t.Run("first write fails", func(t *testing.T) {
 		dir := t.TempDir()
 		inner := repoconversation.NewConversationRepository(dir)
 		repo := &brokenStreamRepo{Conversation: inner, beginErr: errors.New("disk full")}
@@ -262,7 +251,7 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 
 		var sawDelta bool
 		svc := &streamSvc{
-			events:     []event.TurnEvent{event.NewDeltaEvent("one"), event.NewDeltaEvent("two")},
+			events:     []event.TurnEvent{event.NewInputSteerEvent(valueobject.UserInput{Text: "steer", InputID: "in_1"}), event.NewDeltaEvent("two")},
 			appendText: "one two",
 			finish:     enum.FinishReasonStop,
 		}
@@ -273,7 +262,7 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 		}
 		err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
 		if err == nil {
-			t.Fatal("journal failure must surface")
+			t.Fatal("failed write must surface")
 		}
 		if apperror.As(err).StatusCode() != 500 {
 			t.Fatalf("error = %v, want the storage 500", err)
@@ -282,7 +271,7 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 			t.Fatal("unpublished delta reached the client")
 		}
 		if svc.calls != 1 {
-			t.Fatalf("calls = %d, journal failure must not retry", svc.calls)
+			t.Fatalf("calls = %d, failed write must not retry", svc.calls)
 		}
 		loaded, lerr := inner.Load(t.Context(), "room")
 		if lerr != nil {
@@ -293,7 +282,7 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 		}
 	})
 
-	t.Run("append failure keeps prior chunks", func(t *testing.T) {
+	t.Run("a later write fails", func(t *testing.T) {
 		dir := t.TempDir()
 		inner := repoconversation.NewConversationRepository(dir)
 		repo := &brokenStreamRepo{Conversation: inner, appendErr: errors.New("disk full")}
@@ -304,8 +293,9 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 		svc := &streamSvc{
 			events: []event.TurnEvent{
 				event.NewDeltaEvent("chunk one "),
+				event.NewInputSteerEvent(valueobject.UserInput{Text: "steer", InputID: "in_1"}), // written
+				event.NewInputSteerEvent(valueobject.UserInput{Text: "again", InputID: "in_2"}), // refused
 				event.NewDeltaEvent("chunk two"),
-				event.NewDeltaEvent("chunk three"),
 			},
 			appendText: "all chunks",
 			finish:     enum.FinishReasonStop,
@@ -317,12 +307,12 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 		}
 		err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, onEvent, nil, valueobject.TurnOrigin{})
 		if err == nil {
-			t.Fatal("journal failure must surface")
+			t.Fatal("failed write must surface")
 		}
 		if len(saw) != 1 || saw[0] != "chunk one " {
-			t.Fatalf("published deltas = %v — only the durable first chunk may publish", saw)
+			t.Fatalf("published deltas = %v", saw)
 		}
-		// The durable prefix survives: startup recovery materializes it.
+		// What was written survives: recovery makes a reply of it.
 		recovered, rerr := RecoverReplyStream(t.Context(), inner, "room", enum.InterruptCauseDied)
 		if rerr != nil || !recovered {
 			t.Fatalf("recovery = %v,%v", recovered, rerr)
@@ -337,7 +327,7 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 		}
 	})
 
-	t.Run("no tool execution after journal failure", func(t *testing.T) {
+	t.Run("no tool execution after a failed write", func(t *testing.T) {
 		dir := t.TempDir()
 		inner := repoconversation.NewConversationRepository(dir)
 		repo := &brokenStreamRepo{Conversation: inner, appendErr: errors.New("disk full")}
@@ -355,16 +345,18 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 			events: []event.TurnEvent{
 				event.NewDeltaEvent("let me run that "),
 				event.NewToolCallEvent(call),
+				event.NewInputSteerEvent(valueobject.UserInput{Text: "steer", InputID: "in_1"}),
+				event.NewInputSteerEvent(valueobject.UserInput{Text: "again", InputID: "in_2"}),
 			},
 			call:   &call,
 			finish: enum.FinishReasonToolCalls,
 		}
 		err := d.runTurn(t.Context(), "room", conv, EnvironmentBundle{}, nil, entity.Model{}, svc, nil, nil, valueobject.TurnOrigin{})
 		if err == nil {
-			t.Fatal("journal failure must surface")
+			t.Fatal("failed write must surface")
 		}
 		if got := tool.calls.Load(); got != 0 {
-			t.Fatalf("tool executed %d times after journal failure", got)
+			t.Fatalf("tool executed %d times after failed write", got)
 		}
 		loaded, lerr := inner.Load(t.Context(), "room")
 		if lerr != nil {
@@ -376,7 +368,7 @@ func TestStreamJournalErrorSuppressesAndPreserves(t *testing.T) {
 	})
 }
 
-// execCounter records executions — the assertion that a journal failure
+// execCounter records executions — the assertion that a failed write
 // ends the turn before finishPending can run anything.
 type execCounter struct {
 	schema valueobject.ToolSchema

@@ -1798,10 +1798,10 @@ func (d Deps) finishPending(ctx context.Context, convID string, conv *aggregate.
 					// Canonical patch first: the recorded result is
 					// history before the terminal event may claim it
 					// settled. It closes the recording, and leaves to it
-					// the output it already holds. A ctx that died between the in-memory record and
-					// this patch must not drop it: the write rides
-					// detached, and persistInterrupted skips calls
-					// that HasOutput.
+					// the output it already holds. A ctx that died between
+					// the in-memory record and this patch must not drop it:
+					// the write rides detached, and persistInterrupted
+					// skips calls that HasOutput.
 					if uerr := tr.finish(ctx, func() error {
 						return d.Convs.UpdateToolCallOutput(context.WithoutCancel(ctx), convID, tc)
 					}); uerr != nil {

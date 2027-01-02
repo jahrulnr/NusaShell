@@ -85,7 +85,7 @@ func agentRecoveryDeps(t *testing.T, dir string, rt dservice.AgentRuntime) (Deps
 }
 
 // reopenDeps is the same process image over the same room files: a fresh
-// repository — and with it a fresh sidecar adapter — on dir, everything
+// repository — and with it a fresh completions adapter — on dir, everything
 // else carried over. rt swaps the agent runtime for its second half.
 func reopenDeps(d Deps, dir string, rt dservice.AgentRuntime) (Deps, *repoconversation.ConversationRepository) {
 	repo := repoconversation.NewConversationRepository(dir)
@@ -139,9 +139,19 @@ func recoveryResume(t *testing.T, d Deps, convID string, kind enum.TurnOriginKin
 	return j.Execute(t.Context())
 }
 
+// storedPending is what a restarted process finds waiting in the room.
+func storedPending(t *testing.T, dir, convID string) []dservice.Completion {
+	t.Helper()
+	list, err := repoconversation.NewConversationRepository(dir).PendingCompletions(t.Context(), convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
+
 // requireCompletionDelivered asserts the owner recovery's contract: every
 // named occurrence reached history exactly once as a system reminder, the
-// sidecar drained, and the hold released.
+// nothing waiting, and the hold released.
 func requireCompletionDelivered(t *testing.T, d Deps, dir, convID string, occurrences ...string) {
 	t.Helper()
 	loaded, err := d.Convs.Load(t.Context(), convID)
@@ -153,8 +163,8 @@ func requireCompletionDelivered(t *testing.T, d Deps, dir, convID string, occurr
 			t.Errorf("reminder count for %s = %d, want exactly 1", occ, got)
 		}
 	}
-	if got := rawPending(t, dir, convID); len(got) != 0 {
-		t.Errorf("sidecar pending after recovery = %+v, want drained", got)
+	if got := storedPending(t, dir, convID); len(got) != 0 {
+		t.Errorf("pending after recovery = %+v, want drained", got)
 	}
 	info, err := d.Convs.Info(t.Context(), convID)
 	if err != nil {
@@ -177,8 +187,8 @@ func requireHoldKept(t *testing.T, d Deps, dir, convID string, pending int, need
 	if !info.CompletionWakeHeld() {
 		t.Error("a non-owner turn released the completion hold")
 	}
-	if got := rawPending(t, dir, convID); len(got) != pending {
-		t.Errorf("sidecar pending = %d, want %d — the non-owner turn spent a held record", len(got), pending)
+	if got := storedPending(t, dir, convID); len(got) != pending {
+		t.Errorf("pending = %d, want %d — the non-owner turn spent a held record", len(got), pending)
 	}
 	loaded, err := d.Convs.Load(t.Context(), convID)
 	if err != nil {
@@ -237,7 +247,7 @@ func TestOwnerSendRecoversHeldCompletionHarness(t *testing.T) {
 	}
 
 	// The owner's own Continue is a fresh send: it carries every held
-	// record once, drains the sidecar, and releases the hold.
+	// record once, leaves nothing waiting, and releases the hold.
 	if err := recoverySend(t, d2, convID, "Continue", enum.TurnOriginWeb, "gw1", "m1"); err != nil {
 		t.Fatal(err)
 	}
@@ -439,8 +449,8 @@ func TestCompletedAnsweredRoomResumeRefused(t *testing.T) {
 	if got := apperror.As(err).StatusCode(); got != 409 {
 		t.Fatalf("resume error status = %d, want 409", got)
 	}
-	if got := rawPending(t, dir, convID); len(got) != 1 {
-		t.Errorf("sidecar pending after the refused resume = %+v, want the parked record untouched", got)
+	if got := storedPending(t, dir, convID); len(got) != 1 {
+		t.Errorf("pending after the refused resume = %+v, want the parked record untouched", got)
 	}
 }
 
