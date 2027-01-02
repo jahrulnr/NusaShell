@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -1045,10 +1046,17 @@ func TestSessionResumesWithChangedMCPServers(t *testing.T) {
 }
 
 // A process restart restores the room's agent session through session/load.
-// The replay that load streams before its response is synchronization noise,
-// never an agent-started held run: the next prompt must not absorb old text
-// and tool calls into its own answer.
+// The replay that load streams, before its response or after it, is
+// synchronization noise, never an agent-started held run: the next prompt must
+// not absorb old text and tool calls into its own answer, also when the prompt
+// before it was cancelled while the replay ran.
 func TestSessionLoadReplayDoesNotOpenHeldRun(t *testing.T) {
+	t.Run("before the response", func(t *testing.T) { testSessionLoadReplay(t, "1", false) })
+	t.Run("after the response", func(t *testing.T) { testSessionLoadReplay(t, "late", false) })
+	t.Run("after the response, first prompt cancelled", func(t *testing.T) { testSessionLoadReplay(t, "late", true) })
+}
+
+func testSessionLoadReplay(t *testing.T, replay string, cancelFirst bool) {
 	var mu sync.Mutex
 	wakes := 0
 	opts := Options{ClientName: "nusashell-test", ClientVersion: "0", OnAgentRun: func(string) {
@@ -1057,7 +1065,7 @@ func TestSessionLoadReplayDoesNotOpenHeldRun(t *testing.T) {
 		mu.Unlock()
 	}}
 	rt, in := setupWith(t, "batch-answer-test", opts)
-	if err := in.Agent.SetEnv(map[string]string{"FAKE_ACP_LOAD_REPLAY": "1"}); err != nil {
+	if err := in.Agent.SetEnv(map[string]string{"FAKE_ACP_LOAD_REPLAY": replay}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1077,6 +1085,25 @@ func TestSessionLoadReplayDoesNotOpenHeldRun(t *testing.T) {
 	}
 	in.Conversation.Append(user)
 	in.Inputs = []entity.Message{user}
+	if cancelFirst {
+		cut, stop := context.WithCancel(ctx)
+		defer stop()
+		room := in.Conversation.ID()
+		go func() {
+			for cut.Err() == nil {
+				rt.mu.Lock()
+				s := rt.sessions[room]
+				rt.mu.Unlock()
+				if s != nil && !s.replayLimit.IsZero() {
+					stop()
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		if err := rt.Prompt(cut, in, nil, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the prompt cancelled during the replay returned %v", err)
+		}
+	}
 	if err := rt.Prompt(ctx, in, nil, nil); err != nil {
 		t.Fatal(err)
 	}
