@@ -23,7 +23,7 @@ does not.
    with its reasoning effort, or an ACP agent with its session options. A combo
    holds neither another combo nor a fusion. The same model is listed once.
 2. **Three modes pick who starts.** *In order* starts with the first member,
-   *taking turns* with the next one each turn, *random* with any. Whoever
+   *round robin* with the next one each turn, *random* with any. Whoever
    starts, the rest of the list stands behind it, in the listed order, wrapping
    round. Changing the model each turn gives up the provider's prompt cache, and
    the screen that offers the modes says so.
@@ -150,7 +150,7 @@ gone.
 - A turn can cost up to one failed call per member before it is answered.
 - Order is the owner's: a cheap member first is asked first, whatever it is good
   at. NusaShell does not judge members.
-- Counting turns for *taking turns* lives in memory. A restart starts the list
+- Counting turns for *round robin* lives in memory. A restart starts the list
   over, which nobody can notice.
 
 ## Rejected

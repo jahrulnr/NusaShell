@@ -8,16 +8,16 @@ A combo is not a [fusion](fusions.md). In a fusion, two or three models work on 
 
 1. Open **Settings → Combos** and select **New**.
 2. Give it a name, such as *Always answers*.
-3. Choose which model a message starts with:
+3. Under **Which model a turn starts at**, choose:
    - **In order** always starts with the first. The others only stand by. This is the default.
-   - **Taking turns** starts one further with each message, which spreads the use over your accounts.
+   - **Round robin** starts one further with each message, which spreads the use over your accounts.
    - **Random** starts with any of them.
 4. Select **Add a model** for each model or agent, up to 20. Drag a row by its handle to change the order, or focus the handle and press the arrow keys.
 5. Save.
 
 Whoever starts, the rest of the list stands behind it. A provider model keeps its own reasoning effort in the list, and an agent its own session options.
 
-*Taking turns* and *Random* change the model with each message. A provider's prompt cache only helps the model that filled it, so a long thread costs more that way.
+*Round robin* and *Random* change the model with each message. A provider's prompt cache only helps the model that filled it, so a long thread costs more that way.
 
 Put models from different providers in the list. Two models of one provider often run out together.
 

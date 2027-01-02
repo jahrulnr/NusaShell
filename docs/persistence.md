@@ -930,7 +930,7 @@ migration `0078`); the entries it no longer uses are deleted with the edit
 that stops using them, or with the machine.
 
 Model combos are rows of `combos` (migration `0094`): the name, the mode, and
-`members`, a JSON array in order. Which member a *taking turns* combo starts
+`members`, a JSON array in order. Which member a round-robin combo starts
 with next is counted in memory and starts over with the process.
 
 A Docker template's secrets are entries named `docker/<template id>/env/<name>`

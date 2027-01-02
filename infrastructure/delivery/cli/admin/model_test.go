@@ -39,6 +39,13 @@ func TestModelShowBinding(t *testing.T) {
 		t.Fatalf("agent show: %d %q", code, out)
 	}
 
+	// A thread on a combo names it, and the member that answered last.
+	f.reply = `{"id":"t2","runtime":"agent","agentId":"codex","modelId":"smart","comboId":"combo_1"}`
+	code, out, _ = runModel(t, srv, "t2")
+	if code != 0 || out != "combo:    combo_1\nagent:    codex\nmodel:    smart\n" {
+		t.Fatalf("combo show: %d %q", code, out)
+	}
+
 	code, out, _ = runModel(t, srv, "t2", "--json")
 	if code != 0 || !strings.Contains(out, `"agentId":"codex"`) {
 		t.Fatalf("json show: %d %q", code, out)
