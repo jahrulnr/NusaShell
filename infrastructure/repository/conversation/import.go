@@ -124,6 +124,7 @@ func (r *ConversationRepository) Import(ctx context.Context, room ImportedRoom) 
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.forgetTail(room.ID)
 	dir := r.convDir(room.ID)
 	staging := dir + ".import-staging"
 	// A crashed earlier import leaves only staging debris; drop it before

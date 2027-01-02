@@ -474,12 +474,12 @@ type Conversation interface {
 	// newer value at the next turn. Fields the pick does not cover stay parked.
 	SupersedePendingSelection(ctx context.Context, convID string, cover Covered) error
 
-	// SaveCompletions parks the asynchronous finishes a room has not read yet
-	// beside its record, merging with what already waits. A known occurrence
-	// never parks again. The write is atomic and survives the process that reported it —
-	// a restart between the exit and the turn that reads it must not lose it
-	// silently. The bool reports whether the finish was recorded now (false for
-	// a repeat), so the caller wakes only for news.
+	// SaveCompletions adds the asynchronous finishes a room has not read yet
+	// to its history, where they are no message and no reader sees them. A known
+	// occurrence is never added again. The write survives the process that
+	// reported it — a restart between the exit and the turn that reads it must
+	// not lose it silently. The bool reports whether a finish was recorded now
+	// (false for a repeat), so the caller wakes only for news.
 	SaveCompletions(ctx context.Context, convID string, list []valueobject.Completion) (bool, error)
 
 	// PendingCompletions reads the finishes the room has not read, oldest first.
@@ -488,10 +488,6 @@ type Conversation interface {
 	// AcknowledgeCompletions records which occurrences a turn received. They
 	// stop waiting and stay known even when acknowledgement beats publication.
 	AcknowledgeCompletions(ctx context.Context, convID string, list []valueobject.Completion) error
-
-	// DropCompletions removes a deleted room's pending list with the room: no
-	// record outlives the room it belonged to.
-	DropCompletions(ctx context.Context, convID string) error
 
 	// Info returns the lightweight projection for one conversation.
 	Info(ctx context.Context, convID string) (ConversationInfo, error)
@@ -563,9 +559,7 @@ type Conversation interface {
 	// read, never modified.
 	Fork(ctx context.Context, srcID string, dst *aggregate.Conversation) error
 
-	// ReplyStreams is the per-room reply journal (#302): the durable shadow
-	// of an in-flight assistant reply, committed to canonical history by
-	// PersistStreamMessage and cleared once it lands.
+	// ReplyStreams writes a reply into the history while it streams.
 	ReplyStreams
 }
 

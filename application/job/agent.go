@@ -263,13 +263,12 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 	var lastUpdate int64
 	var rateAttempts int
 	var reports turnReports
-	// stream is the running Prompt/Follow attempt's durable shadow (#302),
-	// nil between attempts. While it is set, emit journals every durable
-	// transcript event before it may publish — the runtime's stream and
-	// the broker callbacks (approvals, elicitations, steer folds) share
-	// this one path, so a resolution the owner watches land mid-prompt is
-	// durable first. streamCancel cuts only the attempt's context, never
-	// the turn's.
+	// stream is the running Prompt/Follow attempt's recorder (ADR-0030), nil
+	// between attempts. While it is set, emit records every transcript event —
+	// the runtime's stream and the broker callbacks (approvals, elicitations,
+	// steer folds) share this one path, so a resolution the owner watches land
+	// mid-prompt is stored first. streamCancel cuts only the attempt's
+	// context, never the turn's.
 	var stream *replyStream
 	var streamCtx context.Context
 	var streamCancel context.CancelFunc
@@ -834,15 +833,16 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			})
 		}
 		attempted := conv.ModelID()
-		// One durable shadow per Prompt/Follow attempt (#302): the agent's
-		// streamed transcript events are journaled — synced — before they
-		// may publish, so a hard death mid-prompt never loses what the
-		// owner watched. Arming stream under the shared mutex makes emit
-		// itself the journaling path for every callback source; a journal
-		// refusal suppresses the event and cuts the attempt's own context
-		// — the turn's ctx is never canceled for storage.
+		// One recorder per Prompt/Follow attempt (ADR-0030) writes the
+		// agent's streamed transcript events into the history, so a hard
+		// death mid-prompt keeps what the owner watched. Arming stream under
+		// the shared mutex makes emit itself the recording path for every
+		// callback source; a storage failure suppresses what follows and cuts
+		// the attempt's own context — the turn's ctx is never canceled for
+		// storage.
 		rs := newReplyStream(d.Convs, convID, valueobject.Author{AgentID: agent.ID(), ModelID: attempted})
 		promptCtx, promptCancel := context.WithCancel(ctx)
+		rs.cutWith(promptCancel)
 		mu.Lock()
 		stream, streamCtx, streamCancel = rs, promptCtx, promptCancel
 		mu.Unlock()
@@ -872,7 +872,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		promptCancel()
 		// The attempt is over: disarm the shadow before the turn's own
 		// events resume, so the bottom-of-turn steering announcements —
-		// which carry transcript parts — can never journal into a reply
+		// which carry transcript parts — can never be recorded into a reply
 		// that no longer exists.
 		mu.Lock()
 		stream, streamCtx, streamCancel = nil, nil, nil
@@ -924,7 +924,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 		mu.Lock()
 		pending := reports.drain()
-		streamErr := rs.err
+		streamErr := rs.failure()
 		mu.Unlock()
 		if follow && err == nil && len(conv.Messages()) == before && !rs.started {
 			// The runtime found no held run: it appended nothing, so the
@@ -1035,16 +1035,15 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 				"contextUsed", applied.Used(), "contextSize", applied.Size(), "sessionInvalidated", invalidated)
 		}
 		if streamErr != nil {
-			// The journal refused mid-prompt: the storage error ends the
-			// attempt before any suffix it streamed can persist, before a
-			// retry branch can fire, and before the journal clears. The
-			// durable prefix stays for startup recovery. The reports above
+			// Storage failed mid-prompt: the error ends the attempt before
+			// any suffix it streamed can persist and before a retry branch
+			// can fire. What was written stays an open stream for recovery. The reports above
 			// already replayed under the runtime's real error — ADR-0008
 			// ordering is unchanged.
 			return streamErr
 		}
 		// The runtime published transcript events but appended no assistant
-		// — the invalid no-message shape. The journal still holds what the
+		// — the invalid no-message shape. The recorder still holds what the
 		// owner watched: materialize it as the interrupted reply before the
 		// terminal word is read, so the partial is history either way. A
 		// nil error becomes the same adapter-contract failure the provider
@@ -1058,7 +1057,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			if ctx.Err() != nil {
 				jctx = context.WithoutCancel(ctx)
 			}
-			partial, ok, perr := readInterruptedReply(jctx, d.Convs, convID, cause)
+			partial, ok, perr := rs.interrupted(jctx, cause)
 			if perr != nil {
 				return perr
 			}
@@ -1093,7 +1092,7 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 			wait, retry := rateLimitWait(delay, rateAttempts, lastUpdate != 0)
 			pauseAgent(agent.ID(), attempted, conv.Upstream(), wait)
-			// A journaled reply already holds what the owner watched —
+			// A recorded reply already holds what the owner watched —
 			// replaying the prompt would double it, so the failure
 			// surfaces with the partial instead of retrying.
 			if retry && !rs.started {
@@ -1130,10 +1129,9 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 		}
 		// The runtime appends the reply even when the turn broke off —
 		// partial output is history the owner already watched stream. The
-		// step's last assistant append adopts the journal's reserved id
-		// through the recorder; every other appended message keeps the
-		// ordinary path, so the id is never stamped twice. The journal
-		// clears only after the canonical commit and outcome save landed.
+		// step's last assistant append takes the stream's id through the
+		// recorder, which closes the stream; every other appended message
+		// keeps the ordinary path, so the id is never stamped twice.
 		persistCtx := ctx
 		if ctx.Err() != nil {
 			persistCtx = context.WithoutCancel(ctx)
@@ -1163,9 +1161,6 @@ func (d Deps) runAgentTurnMode(ctx context.Context, convID string, conv *aggrega
 			}
 		}
 		if perr := d.Convs.Save(persistCtx, conv); perr != nil {
-			return perr
-		}
-		if perr := rs.clear(persistCtx); perr != nil {
 			return perr
 		}
 		if err != nil {

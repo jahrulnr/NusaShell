@@ -608,9 +608,8 @@ func serve(args []string, svc system.Service) (serveErr error) {
 	}
 	// Rooms an interruption left behind find their continuation here —
 	// the sweep evaluates each stored interruption once, under the same
-	// predicate the idle path runs (ADR-0005 decision 6). It also
-	// materializes pending reply journals before anything reads history;
-	// a failure must stop boot rather than serve over unreconciled rooms.
+	// predicate the idle path runs (ADR-0005 decision 6). It first turns
+	// what a crash left of a streaming reply into history.
 	if err := eng.conversations.ContinueSweep(ctx); err != nil {
 		return fmt.Errorf("continue sweep: %w", err)
 	}

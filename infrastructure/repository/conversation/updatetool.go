@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -34,8 +36,16 @@ func (r *ConversationRepository) UpdateToolCallOutput(ctx context.Context, convI
 		return err
 	}
 	// Append-only patch — no read-modify-write, so parallel tool results
-	// racing to persist stay safe.
+	// racing to persist stay safe. What the call's preview lines already hold
+	// is not written again.
+	preview, err := r.openPreview(convID, call.ID())
+	if err != nil {
+		return err
+	}
 	line := lineRecord{Type: lineToolOutput, CallID: call.ID(), Output: call.Output(), OutputLatency: call.OutputLatency(), SpillRef: call.SpillRef(), Failed: call.Failed()}
+	if n := commonText(preview, line.Output); n >= minStreamed {
+		line.PreviewBytes, line.Output = n, line.Output[n:]
+	}
 	for _, a := range call.OutputAttachments() {
 		line.Attachments = append(line.Attachments, attachmentRecord{
 			URI:       a.URI(),
@@ -45,6 +55,56 @@ func (r *ConversationRepository) UpdateToolCallOutput(ctx context.Context, convI
 		})
 	}
 	return appendLine(filepath.Join(r.convDir(convID), activeFile), line)
+}
+
+// openPreview returns the live output recorded for a call that has no result
+// yet, "" when there is none.
+func (r *ConversationRepository) openPreview(convID, callID string) (string, error) {
+	t, err := r.tail(convID)
+	if err != nil {
+		return "", err
+	}
+	owner, open := "", false
+	for key := range t.openTools {
+		if messageID, id, _ := cutPreviewKey(key); id == callID {
+			owner, open = messageID, true
+		}
+	}
+	if !open {
+		return "", nil
+	}
+	lines, err := readLines(filepath.Join(r.convDir(convID), activeFile))
+	if err != nil {
+		return "", err
+	}
+	bound, _, err := bindLines(lines)
+	if err != nil {
+		return "", err
+	}
+	// The patch binds to the latest message with this call, so only that
+	// message's preview may stand for the output.
+	latest := ""
+	var b strings.Builder
+	for _, l := range bound {
+		switch l.rec.Type {
+		case lineMessage:
+			if l.rec.Data != nil && slices.ContainsFunc(l.rec.Data.ToolCalls, func(c toolCallRecord) bool { return c.ID == callID }) {
+				latest = l.rec.Data.ID
+			}
+		case lineToolStream:
+			if l.rec.MessageID == owner && l.rec.CallID == callID {
+				b.WriteString(l.rec.Output)
+			}
+		case lineToolOutput:
+			if l.rec.CallID == callID {
+				b.Reset()
+			}
+		}
+	}
+	if latest != owner {
+		return "", nil
+	}
+	return b.String(), nil
 }
 
 // RecordDelivery appends a delivery patch for msgID: files that went to a
@@ -113,13 +173,16 @@ func (r *ConversationRepository) RecordDeliveryFailure(ctx context.Context, conv
 		if err != nil {
 			return err
 		}
+		// Only the failures change: the rest of the line may leave its text to
+		// the reply_stream lines before it.
 		m.RecordDeliveryFailure(failure)
-		lr.Data = messageEnvelope(m)
+		lr.Data.DeliveryFailures = messageEnvelope(m).DeliveryFailures
 		patched, err := json.Marshal(lr)
 		if err != nil {
 			return err
 		}
 		lines[i] = patched
+		r.forgetTail(convID)
 		return writeFileAtomic(active, joinLines(lines), 0o600)
 	}
 	return apperror.NewNotFoundError("message "+msgID, fmt.Errorf("no message %s in %s", msgID, convID))

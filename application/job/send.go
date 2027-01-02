@@ -413,6 +413,9 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			return apperror.New(408, "send canceled", err)
 		}
 
+		if err := d.recoverStreams(ctx, convID); err != nil {
+			return err
+		}
 		conv, err := d.Convs.Load(ctx, convID)
 		fresh := false
 		if err != nil {

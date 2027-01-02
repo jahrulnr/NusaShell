@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,14 @@ const (
 	lineToolOutput    = "tool_output"
 	lineDelivery      = "delivery"
 	lineMessagePart   = "message_part"
+	// A reply while it is written, and the live output of a running call
+	// (ADR-0030).
+	lineReplyStream = "reply_stream"
+	lineToolStream  = "tool_stream"
+	// A background finish the room was told about, and the finishes it read
+	// without a message that carries their receipt.
+	lineCompletion     = "completion"
+	lineCompletionRead = "completion_read"
 	// toolOutputDir holds the files a room's tool calls spilled — the only
 	// files the store keeps inside a conversation directory besides its own
 	// records.
@@ -58,13 +67,9 @@ type ConversationRepository struct {
 	mu        sync.Mutex
 	historyMu sync.Mutex // limits concurrent history hydration without blocking metadata reads or writes
 
-	// streamJournalValidated is the advisory journal-validation cache:
-	// convID -> the file stat proven valid by the last Begin/Append,
-	// consulted only under r.mu while the store lock is held. A hit means
-	// the journal is byte-identical to the state that append left, so the
-	// hot path can skip the full revalidation; any detectable change —
-	// inode, size, or mtime — misses and revalidates.
-	streamJournalValidated map[string]os.FileInfo
+	// tails holds what each room's history says about open streams and
+	// background finishes, kept up by reading only what was appended since.
+	tails map[string]*roomTail
 
 	lockFile *os.File // opened lazily under r.mu; nil until the first op
 }
@@ -331,10 +336,17 @@ func readLines(path string) ([][]byte, error) {
 	return lines, nil
 }
 
-func appendLine(path string, v any) error {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return err
+func appendLine(path string, v any) error { return appendLines(path, []any{v}) }
+
+// appendLines writes the records as one synced append.
+func appendLines(path string, vs []any) error {
+	var raw []byte
+	for _, v := range vs {
+		line, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		raw = append(append(raw, line...), '\n')
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -348,10 +360,36 @@ func appendLine(path string, v any) error {
 	if err := dropTornTail(f); err != nil {
 		return err
 	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
+	fi, err := f.Stat()
+	if err != nil {
 		return err
 	}
-	return f.Sync()
+	if _, err := f.Write(raw); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if fi.Size() == 0 {
+		// A room's first line: the file's own name must survive a power cut too.
+		return syncRoomDir(filepath.Dir(path))
+	}
+	return nil
+}
+
+// syncRoomDir fsyncs a room's directory so a rename or a new file in it is
+// durable. Windows cannot fsync a directory; there the rename's atomicity is
+// the guarantee.
+func syncRoomDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // dropTornTail cuts a damaged final record before an append, mirroring the
@@ -476,16 +514,28 @@ func messagesFromLines(lines [][]byte) ([]entity.Message, error) {
 	var msgs []entity.Message
 	callMessage := make(map[string]int)
 	byID := make(map[string]int)
+	replies := make(map[string][]lineRecord)
+	previews := make(map[string]string)
 	for _, l := range lines {
 		var lr lineRecord
 		if err := json.Unmarshal(l, &lr); err != nil {
 			return nil, fmt.Errorf("corrupt line: %w", err)
 		}
 		switch lr.Type {
+		case lineReplyStream:
+			replies[lr.MessageID] = append(replies[lr.MessageID], lr)
+		case lineToolStream:
+			previews[previewKey(lr.MessageID, lr.CallID)] += lr.Output
 		case lineMessage:
 			if lr.Data == nil {
 				return nil, fmt.Errorf("message line without an envelope")
 			}
+			if lr.Data.Streamed != nil {
+				if err := resolveStreamed(lr.Data, replies[lr.Data.ID]); err != nil {
+					return nil, err
+				}
+			}
+			delete(replies, lr.Data.ID)
 			m, err := decodeMessage(*lr.Data)
 			if err != nil {
 				return nil, err
@@ -527,7 +577,13 @@ func messagesFromLines(lines [][]byte) ([]entity.Message, error) {
 			if !exists { // patches for calls discarded by an edit stay inert
 				continue
 			}
-			if err := msgs[i].SetStoredToolOutput(lr.CallID, lr.Output, lr.OutputLatency); err != nil {
+			key := previewKey(msgs[i].ID(), lr.CallID)
+			preview := previews[key]
+			delete(previews, key)
+			if lr.PreviewBytes > len(preview) {
+				return nil, fmt.Errorf("output of call %s: its preview lines are missing", lr.CallID)
+			}
+			if err := msgs[i].SetStoredToolOutput(lr.CallID, preview[:lr.PreviewBytes]+lr.Output, lr.OutputLatency); err != nil {
 				return nil, err // index was built from these messages
 			}
 			if lr.SpillRef != "" {

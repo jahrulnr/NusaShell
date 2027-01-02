@@ -89,7 +89,9 @@ func (r *ConversationRepository) Fork(ctx context.Context, srcID string, dst *ag
 	return renamePath(stage, dstDir)
 }
 
-// copyStream rebuilds one stored stream for the copy. A line that references a
+// copyStream rebuilds one stored stream for the copy. What is still under way
+// in the source stays there: a reply or a tool output without its end, and the
+// background finishes, which report to the room that started the work. A line that references a
 // file inside the source room — tool output a message or a call carries — is
 // repointed at the copy's own directory; every other line is written exactly
 // as it was stored, patches included.
@@ -107,8 +109,31 @@ func copyStream(src, dst, srcDir, dstDir string) error {
 		return err
 	}
 	stored := quoted[1 : len(quoted)-1]
+	bound, _, err := bindLines(lines)
+	if err != nil {
+		return fmt.Errorf("fork %s: %w", filepath.Base(src), err)
+	}
+	settled := map[string]bool{}
+	for _, b := range bound {
+		if b.rec.Type == lineToolOutput {
+			settled[fmt.Sprint(b.owner, b.rec.CallID)] = true
+		}
+	}
 	out := make([][]byte, 0, len(lines))
-	for _, line := range lines {
+	for _, b := range bound {
+		switch b.rec.Type {
+		case lineCompletion, lineCompletionRead:
+			continue
+		case lineReplyStream:
+			if b.owner < 0 {
+				continue
+			}
+		case lineToolStream:
+			if b.owner < 0 || !settled[fmt.Sprint(b.owner, b.rec.CallID)] {
+				continue
+			}
+		}
+		line := b.raw
 		if !bytes.Contains(line, stored) {
 			out = append(out, line)
 			continue

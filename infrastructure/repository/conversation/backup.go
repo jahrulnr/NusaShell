@@ -29,8 +29,8 @@ func (r *ConversationRepository) RoomIDs(ctx context.Context) ([]string, error) 
 }
 
 // SnapshotRoom copies one room's files into dstDir — meta.json, sealed
-// segments, active.jsonl, a pending stream.jsonl, completions.json,
-// pending-selection.json, and the tool-output subtree — while holding the
+// segments, active.jsonl, pending-selection.json, and the tool-output subtree
+// — while holding the
 // store lock, so the copy is a state the store itself would load: meta and
 // active history can never disagree the way a raw folder copy can
 // (load.go refuses a room whose counts its message stream does not back).
