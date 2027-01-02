@@ -106,10 +106,8 @@ func TestCompletionReceiptsRoundtrip(t *testing.T) {
 }
 
 // The crash window: a reminder line committed carrying occurrence t1's
-// receipt, but the acknowledgement never landed — the sidecar still lists
-// t1 as pending. The next pending read reconciles the receipt evidence:
-// t1 leaves pending into seen, while occurrences with no committed
-// reminder stay deliverable.
+// receipt, but the acknowledgement never landed. The receipt alone says t1 was
+// read, while occurrences with no committed reminder stay deliverable.
 func TestPendingCompletionsRecoversCommittedReceipts(t *testing.T) {
 	r, root := completionRoom(t)
 	ctx := t.Context()
@@ -132,16 +130,15 @@ func TestPendingCompletionsRecoversCommittedReceipts(t *testing.T) {
 	if len(got) != 2 || got[0].Occurrence != "turn:t2" || got[1].ID != "7" {
 		t.Fatalf("pending after reconcile = %+v, want t2 and session 7 still deliverable", got)
 	}
-	// t1's key joined seen: a producer replay must not park it again.
+	// A producer replay of t1 must not park it again.
 	again, err := r.SaveCompletions(ctx, "c_finish", []valueobject.Completion{pending[0]})
 	if err != nil || again {
 		t.Fatalf("committed occurrence re-parked: recorded=%v err=%v", again, err)
 	}
 }
 
-// The reminder line is durable before the sidecar write is attempted —
-// even when the metadata half of AppendMessage fails, the committed line's
-// receipt still recovers the occurrence on the next read.
+// Even when the metadata half of AppendMessage fails, the committed line's
+// receipt says the occurrence was read.
 func TestCompletionReceiptSurvivesMetaWriteFailure(t *testing.T) {
 	r, _ := completionRoom(t)
 	ctx := t.Context()
@@ -168,12 +165,11 @@ func TestCompletionReceiptSurvivesMetaWriteFailure(t *testing.T) {
 	}
 }
 
-// Compaction commits receipts before it moves their lines into the sealed
-// segment. Here the meta write fails after active.jsonl was already
-// rewritten — the crash window between the two — and the receipt line is
-// gone from the active tail. The occurrence must stay delivered: pending
-// keeps only what no reminder ever carried.
-func TestCompactCommitsReceiptsBeforeArchiveRewrite(t *testing.T) {
+// A compaction seals a finish together with the receipt that read it. Here the
+// meta write fails after active.jsonl was already rewritten — the crash window
+// between the two — and neither is in the active tail. Pending keeps only what
+// no reminder ever carried.
+func TestCompactSealsReadCompletionsWithTheirReceipts(t *testing.T) {
 	r, root := completionRoom(t)
 	ctx := t.Context()
 	c1 := valueobject.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t1", Status: "completed"}
@@ -195,7 +191,7 @@ func TestCompactCommitsReceiptsBeforeArchiveRewrite(t *testing.T) {
 	}
 
 	// The receipt line sealed into 0.jsonl; the active tail no longer
-	// carries it — recovery could never find it by scanning again.
+	// carries it.
 	dir := filepath.Join(root, "c_finish")
 	sealed, err := os.ReadFile(filepath.Join(dir, "0.jsonl"))
 	if err != nil {
@@ -221,10 +217,9 @@ func TestCompactCommitsReceiptsBeforeArchiveRewrite(t *testing.T) {
 	}
 }
 
-// A rewrite that drops the reminder line still keeps the occurrence
-// delivered: reconciliation runs before the cut, so removing the evidence
-// afterwards cannot make the finish pending again.
-func TestRewriteFromCommitsReceiptsBeforeCut(t *testing.T) {
+// A rewrite that drops the reminder line still keeps the occurrence read: the
+// receipt it drops stays as a line of its own.
+func TestRewriteFromKeepsDroppedReceiptsRead(t *testing.T) {
 	r, _ := completionRoom(t)
 	ctx := t.Context()
 	c1 := valueobject.Completion{Source: "sidekick", ID: "c_side", Occurrence: "turn:t1", Status: "completed"}
@@ -246,75 +241,5 @@ func TestRewriteFromCommitsReceiptsBeforeCut(t *testing.T) {
 	}
 	if len(pending) != 1 || pending[0].Occurrence != "turn:t2" {
 		t.Fatalf("pending after rewrite = %+v, want only the unreceipted t2", pending)
-	}
-}
-
-// When the book itself cannot be read, neither Compact nor RewriteFrom may
-// move history: the reconcile fails first and the active stream stays
-// byte-identical.
-func TestCompletionReconcileFailureBlocksSurgery(t *testing.T) {
-	r, root := completionRoom(t)
-	ctx := t.Context()
-	appendMsgs(t, r, "c_finish", "first", "second")
-	ids := msgIDs(t, r, "c_finish")
-	dir := filepath.Join(root, "c_finish")
-	if err := os.WriteFile(filepath.Join(dir, completionsFile), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(dir, activeFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	sum, err := entity.NewMessage(enum.RoleUser, "S")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := compactAt(t, r, "c_finish", sum, 1); err == nil {
-		t.Fatal("compact must fail while the book is unreadable")
-	}
-	if err := r.RewriteFrom(ctx, "c_finish", ids[0], valueobject.UserInput{Text: "first*"}); err == nil {
-		t.Fatal("rewrite must fail while the book is unreadable")
-	}
-	after, err := os.ReadFile(filepath.Join(dir, activeFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatal("history changed despite the failed reconcile")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "0.jsonl")); !os.IsNotExist(err) {
-		t.Fatalf("a sealed segment appeared despite the failed compact: %v", err)
-	}
-}
-
-// With nothing pending there is nothing a receipt could deliver, so the
-// read never scans history — a room whose active file cannot be read still
-// answers its empty pending list.
-func TestPendingCompletionsWithoutPendingSkipsReceiptScan(t *testing.T) {
-	r, root := completionRoom(t)
-	ctx := t.Context()
-	c1 := valueobject.Completion{Source: "session", ID: "7", Status: "exited"}
-	if _, err := r.SaveCompletions(ctx, "c_finish", []valueobject.Completion{c1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.AcknowledgeCompletions(ctx, "c_finish", []valueobject.Completion{c1}); err != nil {
-		t.Fatal(err)
-	}
-	appendMsgs(t, r, "c_finish", "hello")
-	// active.jsonl becomes unreadable as a file: any scan would fail.
-	active := filepath.Join(root, "c_finish", activeFile)
-	if err := os.Remove(active); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(active, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	pending, err := r.PendingCompletions(ctx, "c_finish")
-	if err != nil {
-		t.Fatalf("pending read scanned history with nothing pending: %v", err)
-	}
-	if len(pending) != 0 {
-		t.Fatalf("pending = %+v, want empty", pending)
 	}
 }

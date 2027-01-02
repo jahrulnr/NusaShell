@@ -1,10 +1,14 @@
 package repoconversation
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,236 +18,584 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
+func streamRepo(t *testing.T) (*ConversationRepository, string) {
+	t.Helper()
+	r := NewConversationRepository(t.TempDir())
+	if err := r.Save(t.Context(), newConv(t, "c1")); err != nil {
+		t.Fatal(err)
+	}
+	return r, "c1"
+}
+
 func streamTestHead() drepo.ReplyStreamHead {
 	return drepo.ReplyStreamHead{
 		MessageID: "m_stream1",
-		Author: valueobject.Author{
-			AgentID:    "agent-1",
-			ProviderID: "prov-1",
-			ModelID:    "model-1",
-		},
+		Author:    valueobject.Author{AgentID: "agent-1", ProviderID: "prov-1", ModelID: "model-1"},
 		CreatedAt: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
 }
 
-func TestReplyStreamRoundtrip(t *testing.T) {
-	r, id := journalRepo(t)
-	ctx := t.Context()
-	head := streamTestHead()
+func partPiece(kind, text string) drepo.ReplyStreamPiece {
+	return drepo.ReplyStreamPiece{Part: &entity.MessagePart{Kind: kind, Text: text}}
+}
 
-	if err := r.BeginReplyStream(ctx, id, head, drepo.ReplyStreamPiece{
-		Part: &entity.MessagePart{Kind: entity.MessagePartText, Text: "hello"},
-	}); err != nil {
-		t.Fatal(err)
+func textPieces(texts ...string) []drepo.ReplyStreamPiece {
+	var out []drepo.ReplyStreamPiece
+	for _, text := range texts {
+		out = append(out, partPiece(entity.MessagePartText, text))
 	}
-	if err := r.AppendReplyStream(ctx, id, drepo.ReplyStreamPiece{
-		Part: &entity.MessagePart{Kind: entity.MessagePartReasoning, Text: "thinking"},
-	}); err != nil {
-		t.Fatal(err)
+	return out
+}
+
+func mustJSON(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
 	}
-	call, err := entity.NewToolCall("call-1", "search", `{"q":"x"}`, enum.TooltypeOrigin)
+	return string(raw)
+}
+
+func streamCall(t *testing.T, id, input string) *entity.ToolCall {
+	t.Helper()
+	call, err := entity.NewToolCall(id, "exec", input, enum.TooltypeOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	call.SetTitle("Search files")
-	call.SetKind("read")
-	call.SetOptionalContent("gemini.thought_signature", "sig123")
-	if err := r.AppendReplyStream(ctx, id, drepo.ReplyStreamPiece{Call: &call}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.AppendReplyStream(ctx, id, drepo.ReplyStreamPiece{CallID: "call-1", Output: "found 3"}); err != nil {
-		t.Fatal(err)
-	}
-	failed := false
-	if err := r.AppendReplyStream(ctx, id, drepo.ReplyStreamPiece{CallID: "call-1", Result: &failed}); err != nil {
-		t.Fatal(err)
-	}
+	return &call
+}
 
-	// A fresh repository reads the typed journal back from disk.
-	gotHead, pieces, err := NewConversationRepository(r.path).ReadReplyStream(ctx, id)
-	if err != nil {
+// stream records a reply the way a turn does: the head with the first pieces,
+// the rest in a later write.
+func stream(t *testing.T, r *ConversationRepository, id string, head drepo.ReplyStreamHead, pieces ...drepo.ReplyStreamPiece) {
+	t.Helper()
+	if err := r.BeginReplyStream(t.Context(), id, head, pieces[:1]); err != nil {
 		t.Fatal(err)
 	}
-	if gotHead.MessageID != head.MessageID || !gotHead.CreatedAt.Equal(head.CreatedAt) ||
-		gotHead.Author != head.Author {
-		t.Fatalf("head = %+v, want %+v", gotHead, head)
-	}
-	if len(pieces) != 5 {
-		t.Fatalf("pieces = %d, want 5", len(pieces))
-	}
-	if p := pieces[0].Part; p == nil || p.Kind != entity.MessagePartText || p.Text != "hello" {
-		t.Fatalf("piece 0 = %+v", pieces[0])
-	}
-	if p := pieces[1].Part; p == nil || p.Kind != entity.MessagePartReasoning || p.Text != "thinking" {
-		t.Fatalf("piece 1 = %+v", pieces[1])
-	}
-	c := pieces[2].Call
-	if c == nil {
-		t.Fatal("piece 2 lost the tool call")
-	}
-	if c.ID() != "call-1" || c.Name() != "search" || c.Type() != enum.TooltypeOrigin ||
-		c.Title() != "Search files" || c.Kind() != "read" || c.Input() != `{"q":"x"}` ||
-		c.OptionalContent()["gemini.thought_signature"] != "sig123" {
-		t.Fatalf("call piece = %+v", *c)
-	}
-	if pieces[2].Part != nil || pieces[2].CallID != "" || pieces[2].Output != "" || pieces[2].Result != nil {
-		t.Fatalf("call piece carries stray fields: %+v", pieces[2])
-	}
-	if pieces[3].CallID != "call-1" || pieces[3].Output != "found 3" || pieces[3].Result != nil || pieces[3].Part != nil {
-		t.Fatalf("output piece = %+v", pieces[3])
-	}
-	if pieces[4].CallID != "call-1" || pieces[4].Result == nil || *pieces[4].Result != false ||
-		pieces[4].Output != "" || pieces[4].Part != nil {
-		t.Fatalf("result piece = %+v", pieces[4])
-	}
-
-	// The wire shape: one head+piece record, then one record per piece.
-	raw, err := r.ReadStreamJournal(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(raw) != 5 {
-		t.Fatalf("journal records = %d, want 5", len(raw))
-	}
-	var first map[string]any
-	if err := json.Unmarshal(raw[0], &first); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := first["head"]; !ok {
-		t.Fatalf("first record lacks head: %s", raw[0])
-	}
-	if _, ok := first["part"]; !ok {
-		t.Fatalf("first record lacks its piece: %s", raw[0])
+	if len(pieces) > 1 {
+		if err := r.AppendReplyStream(t.Context(), id, head, pieces[1:]); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-func TestReplyStreamAbsentReadsEmpty(t *testing.T) {
-	r, id := journalRepo(t)
-	ctx := t.Context()
-	head, pieces, err := r.ReadReplyStream(ctx, id)
-	if err != nil || head.MessageID != "" || pieces != nil {
-		t.Fatalf("ReadReplyStream on absent journal = %+v, %v, %v", head, pieces, err)
+func openStreams(t *testing.T, r *ConversationRepository, id string) []drepo.ReplyStream {
+	t.Helper()
+	out, err := r.OpenReplyStreams(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func activeText(t *testing.T, r *ConversationRepository, id string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(r.convDir(id), activeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func history(t *testing.T, r *ConversationRepository, id string) []entity.Message {
+	t.Helper()
+	msgs, err := r.LoadAt(t.Context(), id, 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msgs
+}
+
+func commit(t *testing.T, r *ConversationRepository, id string, msg entity.Message) {
+	t.Helper()
+	if inserted, err := r.PersistStreamMessage(t.Context(), id, msg); err != nil || !inserted {
+		t.Fatalf("PersistStreamMessage = %v, %v", inserted, err)
+	}
+}
+
+func wantSameRecord(t *testing.T, got, want entity.Message) {
+	t.Helper()
+	g, err := json.Marshal(encodeMessage(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := json.Marshal(encodeMessage(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(g, w) {
+		t.Fatalf("stored message differs:\n got %s\nwant %s", g, w)
+	}
+}
+
+// What is written comes back piece by piece, from a process that never wrote
+// it, and the message line closes the stream.
+func TestReplyStreamIsOpenUntilItsMessage(t *testing.T) {
+	r, id := streamRepo(t)
+	head := streamTestHead()
+	call := streamCall(t, "call-1", `{"q":"x"}`)
+	call.SetTitle("Search files")
+	call.SetKind("read")
+	call.SetOptionalContent("gemini.thought_signature", "sig123")
+	failed := false
+	pieces := []drepo.ReplyStreamPiece{
+		partPiece(entity.MessagePartText, "hello"),
+		partPiece(entity.MessagePartReasoning, "thinking"),
+		{Call: call},
+		{CallID: "call-1", Output: "found 3"},
+		{CallID: "call-1", Result: &failed},
+	}
+	stream(t, r, id, head, pieces...)
+
+	for _, repo := range []*ConversationRepository{r, NewConversationRepository(r.path)} {
+		got := openStreams(t, repo, id)
+		if len(got) != 1 {
+			t.Fatalf("open streams = %+v", got)
+		}
+		if h := got[0].Head; h.MessageID != head.MessageID || !h.CreatedAt.Equal(head.CreatedAt) || h.Author != head.Author || h.ToolCallID != "" {
+			t.Fatalf("head = %+v, want %+v", h, head)
+		}
+		if len(got[0].Pieces) != len(pieces) {
+			t.Fatalf("pieces = %+v", got[0].Pieces)
+		}
+		for i, p := range got[0].Pieces {
+			want := pieces[i]
+			if p.Call != nil && want.Call != nil {
+				if mustJSON(encodeToolCall(*p.Call)) != mustJSON(encodeToolCall(*want.Call)) {
+					t.Fatalf("call = %+v, want %+v", *p.Call, *want.Call)
+				}
+				p.Call, want.Call = nil, nil
+			}
+			if !reflect.DeepEqual(p, want) {
+				t.Fatalf("piece %d = %+v, want %+v", i, p, want)
+			}
+		}
+	}
+	if msgs := history(t, r, id); len(msgs) != 0 {
+		t.Fatalf("an open stream reads as %d messages", len(msgs))
+	}
+	info, err := r.Info(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.MessageCount != 0 {
+		t.Fatalf("an open stream counts as %d messages", info.MessageCount)
+	}
+
+	msg := streamAssistantMsg(t, "hello")
+	msg.SetID(head.MessageID)
+	commit(t, r, id, msg)
+	for _, repo := range []*ConversationRepository{r, NewConversationRepository(r.path)} {
+		if got := openStreams(t, repo, id); len(got) != 0 {
+			t.Fatalf("a committed stream is still open: %+v", got)
+		}
+	}
+}
+
+// The message line leaves the text to the lines before it, and reads back as
+// exactly the message that was committed, wherever the reader stands.
+func TestStreamedReplyIsWrittenOnce(t *testing.T) {
+	r, id := streamRepo(t)
+	appendMsgs(t, r, id, "question")
+	text := strings.Repeat("kalimat panjang dengan — tanda dan \u2028 isi. ", 40)
+	thought := strings.Repeat("berpikir dulu sebelum menjawab. ", 40)
+	input := `{"command":"` + strings.Repeat("echo sangat-panjang; ", 20) + `"}`
+	output := strings.Repeat("baris keluaran\n", 60)
+	head := streamTestHead()
+	done := false
+	var pieces []drepo.ReplyStreamPiece
+	runes := []rune(text)
+	for i := 0; i < len(runes); i += 97 {
+		pieces = append(pieces, partPiece(entity.MessagePartText, string(runes[i:min(i+97, len(runes))])))
+	}
+	pieces = append(pieces,
+		partPiece(entity.MessagePartReasoning, thought),
+		drepo.ReplyStreamPiece{Call: streamCall(t, "call-1", input)},
+		drepo.ReplyStreamPiece{CallID: "call-1", Output: output[:300]},
+		drepo.ReplyStreamPiece{CallID: "call-1", Output: output[300:]},
+		drepo.ReplyStreamPiece{CallID: "call-1", Result: &done},
+	)
+	stream(t, r, id, head, pieces...)
+
+	msg := streamAssistantMsg(t, text+" Selesai.")
+	msg.SetID(head.MessageID)
+	msg.SetAuthor(head.Author)
+	call := streamCall(t, "call-1", input)
+	call.SetOutput(output + "exit 0")
+	msg.AddToolCall(*call)
+	msg.SetParts([]entity.MessagePart{
+		{Kind: entity.MessagePartText, Text: text},
+		{Kind: entity.MessagePartReasoning, Text: thought},
+		{Kind: entity.MessagePartToolCall, ToolCallID: "call-1"},
+		{Kind: entity.MessagePartText, Text: " Selesai."},
+	})
+	before := len(activeText(t, r, id))
+	commit(t, r, id, msg)
+	if grew := len(activeText(t, r, id)) - before; grew > 700 {
+		t.Fatalf("closing the reply wrote %d bytes for a reply of %d", grew, len(text)+len(thought)+len(output))
+	}
+	for _, repo := range []*ConversationRepository{r, NewConversationRepository(r.path)} {
+		msgs := history(t, repo, id)
+		if len(msgs) != 2 {
+			t.Fatalf("history = %d messages", len(msgs))
+		}
+		wantSameRecord(t, msgs[1], msg)
+		conv, err := repo.Load(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSameRecord(t, conv.Messages()[1], msg)
+	}
+}
+
+// The stream is a saving, never the truth: whatever a reply turned into is
+// what the history answers.
+func TestStreamedReplyNeverChangesTheMessage(t *testing.T) {
+	long := strings.Repeat("isi jawaban yang cukup panjang ", 10)
+	part := func(kind, text string) entity.MessagePart { return entity.MessagePart{Kind: kind, Text: text} }
+	cases := map[string]struct {
+		pieces  []drepo.ReplyStreamPiece
+		content string
+		parts   []entity.MessagePart
+		calls   []*entity.ToolCall
+	}{
+		"rewritten at the end": {pieces: textPieces(long), content: "lain sama sekali " + long},
+		"trimmed":              {pieces: textPieces("  " + long + "\n\n"), content: strings.TrimSpace(long)},
+		"shorter":              {pieces: textPieces(long), content: long[:len(long)/2]},
+		"empty":                {pieces: textPieces(long), content: ""},
+		"half a character apart": {
+			pieces: textPieces(long + "é"), content: long + "è",
+		},
+		"parts in another order": {
+			pieces:  []drepo.ReplyStreamPiece{partPiece(entity.MessagePartReasoning, long), partPiece(entity.MessagePartText, long)},
+			content: long,
+			parts:   []entity.MessagePart{part(entity.MessagePartText, long), part(entity.MessagePartReasoning, long)},
+		},
+		"last part went on": {
+			pieces: textPieces(long), content: long + "lanjut",
+			parts: []entity.MessagePart{part(entity.MessagePartText, long+"lanjut"), part(entity.MessagePartReasoning, "akhir")},
+		},
+		"plan replaced": {
+			pieces:  []drepo.ReplyStreamPiece{partPiece(entity.MessagePartPlan, long), partPiece(entity.MessagePartText, long), partPiece(entity.MessagePartPlan, "baru "+long)},
+			content: long,
+			parts:   []entity.MessagePart{part(entity.MessagePartPlan, "baru "+long), part(entity.MessagePartText, long)},
+		},
+		"call with another input": {
+			pieces: []drepo.ReplyStreamPiece{
+				{Call: streamCall(t, "a", `{"x":"`+long+`"}`)}, {CallID: "a", Output: long},
+			},
+			calls: []*entity.ToolCall{streamCall(t, "a", `{"y":"`+long+`"}`), streamCall(t, "b", `{}`)},
+			parts: []entity.MessagePart{{Kind: entity.MessagePartToolCall, ToolCallID: "a"}, {Kind: entity.MessagePartToolCall, ToolCallID: "b"}},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r, id := streamRepo(t)
+			stream(t, r, id, streamTestHead(), tc.pieces...)
+			msg := streamAssistantMsg(t, "x")
+			msg.SetContent(tc.content)
+			msg.SetID(streamTestHead().MessageID)
+			for i, c := range tc.calls {
+				if i == 0 {
+					c.SetOutput("keluaran lain")
+					c.SetFailed(true)
+				}
+				msg.AddToolCall(*c)
+			}
+			if tc.parts != nil {
+				msg.SetParts(tc.parts)
+			}
+			commit(t, r, id, msg)
+			wantSameRecord(t, history(t, NewConversationRepository(r.path), id)[0], msg)
+		})
+	}
+}
+
+// A message line whose stream lines were damaged by hand is an error, not a
+// shorter reply.
+func TestStreamedReplyWithoutItsLinesIsCorrupt(t *testing.T) {
+	r, id := streamRepo(t)
+	long := strings.Repeat("isi jawaban ", 20)
+	stream(t, r, id, streamTestHead(), textPieces(long, long)...)
+	msg := streamAssistantMsg(t, long+long)
+	msg.SetID(streamTestHead().MessageID)
+	commit(t, r, id, msg)
+	lines := strings.SplitAfter(activeText(t, r, id), "\n")
+	if err := os.WriteFile(filepath.Join(r.convDir(id), activeFile), []byte(lines[0]+strings.Join(lines[2:], "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.LoadAt(t.Context(), id, 0, -1); err == nil {
+		t.Fatal("a reply with a missing line read as a shorter reply")
 	}
 }
 
 func TestReplyStreamRejectsInvalidWrites(t *testing.T) {
-	r, id := journalRepo(t)
+	r, id := streamRepo(t)
 	ctx := t.Context()
 	head := streamTestHead()
-	goodPart := &entity.MessagePart{Kind: entity.MessagePartText, Text: "x"}
-	goodCall, err := entity.NewToolCall("call-1", "search", `{}`, enum.TooltypeOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tru := true
-
+	good := textPieces("x")
+	part, call, yes := good[0].Part, streamCall(t, "call-1", `{}`), true
 	badHeads := []drepo.ReplyStreamHead{
-		{MessageID: "", Author: head.Author, CreatedAt: head.CreatedAt},
-		{MessageID: "a/b", Author: head.Author, CreatedAt: head.CreatedAt},
-		{MessageID: "m_ok", Author: head.Author}, // zero CreatedAt
+		{MessageID: "", CreatedAt: head.CreatedAt},
+		{MessageID: "a/b", CreatedAt: head.CreatedAt},
+		{MessageID: "m_ok"}, // zero CreatedAt
 	}
 	for i, h := range badHeads {
-		if err := r.BeginReplyStream(ctx, id, h, drepo.ReplyStreamPiece{Part: goodPart}); err == nil {
+		if err := r.BeginReplyStream(ctx, id, h, good); err == nil {
 			t.Fatalf("Begin accepted bad head %d", i)
 		}
 	}
-	if _, err := os.Stat(journalPath(r, id)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected Begin left a journal: %v", err)
-	}
-
 	badPieces := map[string]drepo.ReplyStreamPiece{
 		"empty":         {},
-		"part+callID":   {Part: goodPart, CallID: "x"},
-		"call+output":   {Call: &goodCall, Output: "o"},
-		"part+result":   {Part: goodPart, Result: &tru},
+		"part+callID":   {Part: part, CallID: "x"},
+		"call+output":   {Call: call, Output: "o"},
+		"part+result":   {Part: part, Result: &yes},
 		"bare callID":   {CallID: "x"},
-		"output+result": {CallID: "x", Output: "o", Result: &tru},
+		"output+result": {CallID: "x", Output: "o", Result: &yes},
 		"output alone":  {Output: "o"},
-		"result alone":  {Result: &tru},
+		"result alone":  {Result: &yes},
 	}
-	if err := r.BeginReplyStream(ctx, id, head, drepo.ReplyStreamPiece{Part: goodPart}); err != nil {
-		t.Fatal(err)
+	tool := head
+	tool.ToolCallID = "call-1"
+	badToolPieces := map[string]drepo.ReplyStreamPiece{
+		"wrong call": {CallID: "call-2", Output: "x"},
+		"verdict":    {CallID: "call-1", Result: &yes},
+		"part":       good[0],
+		"call":       {Call: call},
 	}
 	for name, p := range badPieces {
-		if err := r.AppendReplyStream(ctx, id, p); err == nil {
+		// One bad piece refuses the whole batch.
+		if err := r.BeginReplyStream(ctx, id, head, []drepo.ReplyStreamPiece{good[0], p}); err == nil {
+			t.Fatalf("Begin accepted %s", name)
+		}
+		if err := r.AppendReplyStream(ctx, id, head, []drepo.ReplyStreamPiece{p}); err == nil {
 			t.Fatalf("Append accepted %s", name)
 		}
 	}
-	// A bad first piece refuses the Begin the same way.
-	if err := r.ClearStreamJournal(ctx, id); err != nil {
-		t.Fatal(err)
+	for name, p := range badToolPieces {
+		if err := r.BeginReplyStream(ctx, id, tool, []drepo.ReplyStreamPiece{p}); err == nil {
+			t.Fatalf("tool stream accepted %s", name)
+		}
 	}
-	if err := r.BeginReplyStream(ctx, id, head, drepo.ReplyStreamPiece{}); err == nil {
-		t.Fatal("Begin accepted an empty first piece")
+	if err := r.BeginReplyStream(ctx, id, head, nil); err == nil {
+		t.Fatal("Begin accepted no pieces")
 	}
-	if _, err := os.Stat(journalPath(r, id)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected Begin left a journal: %v", err)
+	if got := openStreams(t, r, id); len(got) != 0 {
+		t.Fatalf("refused writes left %+v", got)
 	}
-
-	// And the untouched journal still reads as the single good record.
-	if err := r.BeginReplyStream(ctx, id, head, drepo.ReplyStreamPiece{Part: goodPart}); err != nil {
-		t.Fatal(err)
+	if err := r.BeginReplyStream(ctx, "ghost", head, good); err == nil {
+		t.Fatal("Begin accepted a missing room")
 	}
-	_, pieces, err := r.ReadReplyStream(ctx, id)
-	if err != nil || len(pieces) != 1 {
-		t.Fatalf("journal after rejected appends: %v pieces, %v", len(pieces), err)
+	if _, err := os.Stat(r.convDir("ghost")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused Begin made a room: %v", err)
 	}
 }
 
-func TestReplyStreamReadMalformed(t *testing.T) {
-	r, id := journalRepo(t)
-	ctx := t.Context()
-	path := journalPath(r, id)
-
-	goodHead := `"head":{"messageId":"m1","author":{"agentId":"a"},"createdAt":"2025-01-02T03:04:05Z"}`
-	goodPart := `"part":{"kind":"text","text":"x"}`
-	write := func(content string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Absent and empty journals read as an empty stream, not an error.
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+// previewRoom holds one reply whose two calls wait for their output.
+func previewRoom(t *testing.T) (*ConversationRepository, string, drepo.ReplyStreamHead) {
+	t.Helper()
+	r, id := streamRepo(t)
+	appendMsgs(t, r, id, "question")
+	msg := streamAssistantMsg(t, "")
+	msg.SetID("m_calls")
+	msg.AddToolCall(*streamCall(t, "call-1", `{}`))
+	msg.AddToolCall(*streamCall(t, "call-2", `{}`))
+	if _, err := r.AppendMessage(t.Context(), id, msg); err != nil {
 		t.Fatal(err)
 	}
-	head, pieces, err := r.ReadReplyStream(ctx, id)
-	if err != nil || head.MessageID != "" || pieces != nil {
-		t.Fatalf("absent journal = %+v, %v, %v", head, pieces, err)
+	return r, id, drepo.ReplyStreamHead{MessageID: "m_calls", ToolCallID: "call-1", CreatedAt: time.Now()}
+}
+
+func outputPieces(call string, texts ...string) []drepo.ReplyStreamPiece {
+	var out []drepo.ReplyStreamPiece
+	for _, text := range texts {
+		out = append(out, drepo.ReplyStreamPiece{CallID: call, Output: text})
 	}
-	write("")
-	if _, _, err := r.ReadReplyStream(ctx, id); err != nil {
-		t.Fatalf("empty journal: %v", err)
+	return out
+}
+
+// A tool's live output is a stream of its own until the call's output lands,
+// and that output does not repeat it.
+func TestToolPreviewIsWrittenOnce(t *testing.T) {
+	r, id, head := previewRoom(t)
+	long := strings.Repeat("baris keluaran\n", 100)
+	second := head
+	second.ToolCallID = "call-2"
+	stream(t, r, id, head, outputPieces("call-1", long[:500], long[500:])...)
+	stream(t, r, id, second, outputPieces("call-2", "dua")...)
+	got := openStreams(t, NewConversationRepository(r.path), id)
+	if len(got) != 2 || got[0].Head.ToolCallID != "call-1" || got[0].Head.MessageID != "m_calls" || len(got[0].Pieces) != 2 || got[1].Head.ToolCallID != "call-2" {
+		t.Fatalf("open previews = %+v", got)
 	}
 
-	first := `{` + goodHead + `,` + goodPart + `}`
-	cases := map[string]string{
-		"piece before head":      `{"part":{"kind":"text","text":"x"}}`,
-		"head without piece":     `{` + goodHead + `}`,
-		"empty object":           `{}`,
-		"second head":            first + "\n" + `{` + goodHead + `,` + goodPart + `}`,
-		"empty record mid":       first + "\n{}\n" + `{"part":{"kind":"text","text":"y"}}`,
-		"empty record last":      first + "\n{}",
-		"bad messageId":          `{"head":{"messageId":"a/b","author":{},"createdAt":"2025-01-02T03:04:05Z"},"part":{"kind":"text","text":"x"}}`,
-		"zero createdAt":         `{"head":{"messageId":"m1","author":{},"createdAt":"0001-01-01T00:00:00Z"},"part":{"kind":"text","text":"x"}}`,
-		"bare callId":            first + "\n" + `{"callId":"c1"}`,
-		"output and result":      first + "\n" + `{"callId":"c1","output":"o","result":true}`,
-		"output without callId":  first + "\n" + `{"output":"o"}`,
-		"result without callId":  first + "\n" + `{"result":false}`,
-		"part mixed with callId": first + "\n" + `{"part":{"kind":"text","text":"y"},"callId":"c1"}`,
-		"part mixed with output": first + "\n" + `{"part":{"kind":"text","text":"y"},"output":"o"}`,
-		"call mixed with result": first + "\n" + `{"call":{"id":"c1","name":"n","input":"{}","type":"origin"},"result":true}`,
-		"empty output chunk":     first + "\n" + `{"callId":"c1","output":""}`,
+	before := len(activeText(t, r, id))
+	if err := r.UpdateToolCallOutput(t.Context(), id, patchCall(t, "call-1", long+"exit 0")); err != nil {
+		t.Fatal(err)
 	}
-	for name, content := range cases {
-		write(content)
-		if _, _, err := r.ReadReplyStream(ctx, id); err == nil {
-			t.Fatalf("%s: ReadReplyStream accepted the journal", name)
+	if grew := len(activeText(t, r, id)) - before; grew > 200 {
+		t.Fatalf("the output was written again: %d bytes", grew)
+	}
+	for _, repo := range []*ConversationRepository{r, NewConversationRepository(r.path)} {
+		if got := openStreams(t, repo, id); len(got) != 1 || got[0].Head.ToolCallID != "call-2" {
+			t.Fatalf("open previews = %+v", got)
 		}
+		if out := history(t, repo, id)[1].ToolCalls()[0].Output(); out != long+"exit 0" {
+			t.Fatalf("output = %d bytes, want %d", len(out), len(long)+6)
+		}
+	}
+	// An output that is not what was shown is stored as it is.
+	if err := r.UpdateToolCallOutput(t.Context(), id, patchCall(t, "call-2", "hasil lain")); err != nil {
+		t.Fatal(err)
+	}
+	if out := history(t, r, id)[1].ToolCalls()[1].Output(); out != "hasil lain" {
+		t.Fatalf("output = %q", out)
+	}
+	if got := openStreams(t, r, id); len(got) != 0 {
+		t.Fatalf("open previews = %+v", got)
+	}
+}
+
+// Call ids repeat across turns: a preview left by an earlier message must not
+// stand in for the output of a later one.
+func TestToolPreviewOfAnEarlierMessageIsNotReused(t *testing.T) {
+	r, id, head := previewRoom(t)
+	long := strings.Repeat("keluaran lama ", 20)
+	stream(t, r, id, head, outputPieces("call-1", long)...)
+	later := streamAssistantMsg(t, "")
+	later.SetID("m_later")
+	later.AddToolCall(*streamCall(t, "call-1", `{}`))
+	if _, err := r.AppendMessage(t.Context(), id, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpdateToolCallOutput(t.Context(), id, patchCall(t, "call-1", long+"baru")); err != nil {
+		t.Fatal(err)
+	}
+	if out := history(t, r, id)[2].ToolCalls()[0].Output(); out != long+"baru" {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+// Compaction moves a reply with the lines that hold its text, on either side
+// of the cut.
+func TestCompactMovesStreamsWithTheirReply(t *testing.T) {
+	r, id := streamRepo(t)
+	var want []string
+	for i := range 4 {
+		text := strings.Repeat(fmt.Sprintf("jawaban %d ", i), 20)
+		head := streamTestHead()
+		head.MessageID = fmt.Sprintf("m_%d", i)
+		stream(t, r, id, head, textPieces(text[:50], text[50:])...)
+		msg := streamAssistantMsg(t, text)
+		msg.SetID(head.MessageID)
+		commit(t, r, id, msg)
+		want = append(want, text)
+	}
+	sum := streamAssistantMsg(t, "S")
+	if err := compactAt(t, r, id, sum, 2); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := r.Load(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := conv.Messages(); len(got) != 3 || got[1].Content() != want[2] || got[2].Content() != want[3] {
+		t.Fatalf("active after compact = %+v", messageContents(got))
+	}
+	all := messageContents(history(t, NewConversationRepository(r.path), id))
+	for _, text := range want {
+		if strings.Count(strings.Join(all, "\x00"), text) != 1 {
+			t.Fatalf("%q is not in the history once: %q", text[:12], all)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(r.convDir(id), "0.jsonl")); err != nil || strings.Count(string(raw), lineReplyStream) != 4 {
+		t.Fatalf("sealed stream lines: %v\n%s", err, raw)
+	}
+}
+
+// An edit drops a later reply whole: nothing of it may come back as a reply a
+// crash cut, in the live tail or out of a sealed segment.
+func TestRewriteDropsStreamsWithTheirReply(t *testing.T) {
+	for _, sealed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sealed=%v", sealed), func(t *testing.T) {
+			r, id := streamRepo(t)
+			appendMsgs(t, r, id, "one")
+			long := strings.Repeat("jawaban pertama ", 20)
+			kept := streamTestHead()
+			stream(t, r, id, kept, textPieces(long)...)
+			msg := streamAssistantMsg(t, long)
+			msg.SetID(kept.MessageID)
+			commit(t, r, id, msg)
+			appendMsgs(t, r, id, "two")
+			target := msgIDs(t, r, id)[2]
+			dropped := streamTestHead()
+			dropped.MessageID = "m_dropped"
+			stream(t, r, id, dropped, textPieces(long)...)
+			msg = streamAssistantMsg(t, long)
+			msg.SetID(dropped.MessageID)
+			commit(t, r, id, msg)
+			appendMsgs(t, r, id, "three")
+			if sealed {
+				if err := compactAt(t, r, id, streamAssistantMsg(t, "S"), 4); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open := streamTestHead()
+			open.MessageID = "m_open"
+			stream(t, r, id, open, textPieces("belum selesai")...)
+
+			if err := r.RewriteFrom(t.Context(), id, target, valueobject.UserInput{Text: "two*"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, repo := range []*ConversationRepository{r, NewConversationRepository(r.path)} {
+				if got := messageContents(history(t, repo, id)); !reflect.DeepEqual(got, []string{"one", long, "two*"}) {
+					t.Fatalf("history after edit = %q", got)
+				}
+				if got := openStreams(t, repo, id); len(got) != 0 {
+					t.Fatalf("dropped streams are open: %+v", got)
+				}
+			}
+			if text := activeText(t, r, id); strings.Contains(text, "m_dropped") || strings.Contains(text, "m_open") {
+				t.Fatalf("lines of dropped replies stayed:\n%s", text)
+			}
+		})
+	}
+}
+
+// A snapshot taken mid-stream holds the stream as it stood.
+func TestSnapshotHoldsAnOpenStream(t *testing.T) {
+	r, id := streamRepo(t)
+	head := streamTestHead()
+	stream(t, r, id, head, textPieces("first")...)
+	dst := filepath.Join(t.TempDir(), id)
+	if err := r.SnapshotRoom(t.Context(), id, dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AppendReplyStream(t.Context(), id, head, textPieces("second")); err != nil {
+		t.Fatal(err)
+	}
+	if got := openStreams(t, NewConversationRepository(filepath.Dir(dst)), id); len(got) != 1 || len(got[0].Pieces) != 1 {
+		t.Fatalf("snapshot streams = %+v", got)
+	}
+	if got := openStreams(t, r, id); len(got) != 1 || len(got[0].Pieces) != 2 {
+		t.Fatalf("live streams = %+v", got)
+	}
+}
+
+// A process can die between a message line and the counters.
+func TestRecountMessages(t *testing.T) {
+	r, id := streamRepo(t)
+	appendMsgs(t, r, id, "question")
+	if err := appendLine(filepath.Join(r.convDir(id), activeFile), lineRecord{Type: lineMessage, Data: messageEnvelope(streamAssistantMsg(t, "reply"))}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RecountMessages(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	info, err := r.Info(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.MessageCount != 2 || info.ActiveCount != 2 {
+		t.Fatalf("counts = %d/%d, want 2/2", info.MessageCount, info.ActiveCount)
 	}
 }
 
@@ -257,7 +609,7 @@ func streamAssistantMsg(t *testing.T, text string) entity.Message {
 }
 
 func TestPersistStreamMessageIdempotent(t *testing.T) {
-	r, id := journalRepo(t)
+	r, id := streamRepo(t)
 	ctx := t.Context()
 
 	// One user line first so the counters have somewhere to sit.
@@ -310,7 +662,7 @@ func TestPersistStreamMessageIdempotent(t *testing.T) {
 }
 
 func TestPersistStreamMessageRepairsCounts(t *testing.T) {
-	r, id := journalRepo(t)
+	r, id := streamRepo(t)
 	ctx := t.Context()
 
 	user, err := entity.NewMessage(enum.RoleUser, "question")
@@ -352,7 +704,7 @@ func TestPersistStreamMessageRepairsCounts(t *testing.T) {
 }
 
 func TestPersistStreamMessageRejectsBadInput(t *testing.T) {
-	r, id := journalRepo(t)
+	r, id := streamRepo(t)
 	ctx := t.Context()
 
 	if _, err := r.PersistStreamMessage(ctx, id, streamAssistantMsg(t, "ok")); err != nil {
@@ -379,7 +731,7 @@ func TestPersistStreamMessageRejectsBadInput(t *testing.T) {
 }
 
 func TestPersistStreamMessageRejectsInconsistentMeta(t *testing.T) {
-	r, id := journalRepo(t)
+	r, id := streamRepo(t)
 	ctx := t.Context()
 
 	// One real line so active.jsonl exists — readMeta insists on it once
@@ -438,152 +790,5 @@ func TestPersistStreamMessageRejectsInconsistentMeta(t *testing.T) {
 	}
 	if _, err := r.PersistStreamMessage(ctx, id, streamAssistantMsg(t, "x")); err == nil {
 		t.Fatal("persist accepted a negative sealed derivation")
-	}
-}
-
-func TestReplyStreamInvisibleToHistoryReaders(t *testing.T) {
-	r, id := journalRepo(t)
-	ctx := t.Context()
-
-	user, err := entity.NewMessage(enum.RoleUser, "question")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.AppendMessage(ctx, id, user); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.BeginReplyStream(ctx, id, streamTestHead(), drepo.ReplyStreamPiece{
-		Part: &entity.MessagePart{Kind: entity.MessagePartText, Text: "partial"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.AppendReplyStream(ctx, id, drepo.ReplyStreamPiece{
-		Part: &entity.MessagePart{Kind: entity.MessagePartText, Text: " more"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Ordinary readers see only canonical history — the journal is the
-	// in-flight shadow, never folded into Load/LoadAt/Info counts.
-	msgs, err := r.LoadAt(ctx, id, 0, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(msgs) != 1 || msgs[0].Role() != enum.RoleUser {
-		t.Fatalf("LoadAt folded the journal: %+v", msgs)
-	}
-	info, err := r.Info(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.MessageCount != 1 {
-		t.Fatalf("Info counted journal pieces: %d", info.MessageCount)
-	}
-}
-
-func TestReplyStreamSnapshotRetainsPendingJournal(t *testing.T) {
-	r, id := journalRepo(t)
-	ctx := t.Context()
-
-	if err := r.BeginReplyStream(ctx, id, streamTestHead(), drepo.ReplyStreamPiece{
-		Part: &entity.MessagePart{Kind: entity.MessagePartText, Text: "first"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Snapshot under the store lock, then keep streaming: the backup must
-	// hold the journal exactly as it stood at snapshot time.
-	dst := filepath.Join(t.TempDir(), id)
-	if err := r.SnapshotRoom(ctx, id, dst); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.AppendReplyStream(ctx, id, drepo.ReplyStreamPiece{
-		Part: &entity.MessagePart{Kind: entity.MessagePartText, Text: "second"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	backupRoot := filepath.Dir(dst)
-	backup := NewConversationRepository(backupRoot)
-	bHead, bPieces, err := backup.ReadReplyStream(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bHead.MessageID != streamTestHead().MessageID || len(bPieces) != 1 ||
-		bPieces[0].Part == nil || bPieces[0].Part.Text != "first" {
-		t.Fatalf("backup journal = %+v / %d pieces, want head + first piece only", bHead, len(bPieces))
-	}
-
-	// The live room kept both pieces.
-	_, pieces, err := r.ReadReplyStream(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pieces) != 2 {
-		t.Fatalf("live journal pieces = %d, want 2", len(pieces))
-	}
-}
-
-// A tool-preview journal (#302) binds every piece to the head's call:
-// output chunks for that call only — no parts, no introductions, no
-// verdicts. Begin validates the first piece; Read re-validates the whole
-// stream, so a piece that slipped past Append still reads as corruption.
-func TestReplyStreamToolPreviewValidation(t *testing.T) {
-	r, id := journalRepo(t)
-	ctx := t.Context()
-	head := streamTestHead()
-	head.ToolCallID = "call-1"
-
-	badFirst := []drepo.ReplyStreamPiece{
-		{CallID: "call-1"},                                 // no output
-		{CallID: "call-2", Output: "x"},                    // wrong call
-		{CallID: "call-1", Output: "x", Result: new(true)}, // verdict is canonical-only
-		{Part: &entity.MessagePart{Kind: entity.MessagePartText, Text: "x"}},
-	}
-	for i, p := range badFirst {
-		if err := r.BeginReplyStream(ctx, id, head, p); err == nil {
-			t.Fatalf("tool Begin accepted bad first piece %d", i)
-		}
-	}
-	if _, err := os.Stat(journalPath(r, id)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected tool Begin left a journal: %v", err)
-	}
-
-	if err := r.BeginReplyStream(ctx, id, head, drepo.ReplyStreamPiece{CallID: "call-1", Output: "chunk "}); err != nil {
-		t.Fatal(err)
-	}
-	gotHead, pieces, err := r.ReadReplyStream(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotHead.ToolCallID != "call-1" || gotHead.MessageID != head.MessageID {
-		t.Fatalf("tool head = %+v", gotHead)
-	}
-	if len(pieces) != 1 || pieces[0].CallID != "call-1" || pieces[0].Output != "chunk " {
-		t.Fatalf("tool pieces = %+v", pieces)
-	}
-
-	// Pieces that pass generic validation but break the tool contract
-	// append fine — Read is the gate that refuses them.
-	call, err := entity.NewToolCall("call-9", "exec", `{}`, enum.TooltypeOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []drepo.ReplyStreamPiece{
-		{CallID: "call-2", Output: "wrong call"},
-		{Call: &call},
-	} {
-		if err := r.AppendReplyStream(ctx, id, p); err != nil {
-			t.Fatalf("generic Append refused a storable piece: %v", err)
-		}
-		if _, _, err := r.ReadReplyStream(ctx, id); err == nil {
-			t.Fatal("Read accepted a tool-invalid piece")
-		}
-		if err := r.ClearStreamJournal(ctx, id); err != nil {
-			t.Fatal(err)
-		}
-		if err := r.BeginReplyStream(ctx, id, head, drepo.ReplyStreamPiece{CallID: "call-1", Output: "chunk "}); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
