@@ -91,10 +91,10 @@ func (r *ConversationRepository) Fork(ctx context.Context, srcID string, dst *ag
 
 // copyStream rebuilds one stored stream for the copy. What is still under way
 // in the source stays there: a reply or a tool output without its end, and the
-// background finishes, which report to the room that started the work. A line that references a
-// file inside the source room — tool output a message or a call carries — is
-// repointed at the copy's own directory; every other line is written exactly
-// as it was stored, patches included.
+// background finishes, which report to the room that started the work. A line
+// that references a file inside the source room — tool output a message or a
+// call carries — is repointed at the copy's own directory; every other line is
+// written exactly as it was stored, patches included.
 func copyStream(src, dst, srcDir, dstDir string) error {
 	lines, err := readLines(src)
 	if err != nil {

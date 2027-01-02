@@ -945,3 +945,54 @@ func TestAgentOptionsObjectFormIsCorrupt(t *testing.T) {
 		t.Fatalf("object-form error is not clear: %v", err)
 	}
 }
+
+// A copy takes the finished replies with their text, and leaves in the source
+// what is still under way there: a reply or an output without its end, and the
+// background finishes that report to the source.
+func TestForkLeavesWorkUnderWayInTheSource(t *testing.T) {
+	r, id, preview := previewRoom(t)
+	ctx := t.Context()
+	long := strings.Repeat("isi jawaban yang panjang ", 10)
+	stream(t, r, id, preview, outputPieces("call-1", long)...)
+	if err := r.UpdateToolCallOutput(ctx, id, patchCall(t, "call-1", long+"exit 0")); err != nil {
+		t.Fatal(err)
+	}
+	done := streamTestHead()
+	stream(t, r, id, done, textPieces(long)...)
+	msg := streamAssistantMsg(t, long)
+	msg.SetID(done.MessageID)
+	commit(t, r, id, msg)
+	source, err := r.Load(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.ToolCallID = "call-2"
+	stream(t, r, id, preview, outputPieces("call-2", "belum selesai")...)
+	open := streamTestHead()
+	open.MessageID = "m_open"
+	stream(t, r, id, open, textPieces("belum selesai")...)
+	if _, err := r.SaveCompletions(ctx, id, []valueobject.Completion{{Source: "session", ID: "1", Status: "exited"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	dst, err := source.Fork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Fork(ctx, id, dst); err != nil {
+		t.Fatal(err)
+	}
+	msgs := history(t, r, dst.ID())
+	if len(msgs) != 3 || msgs[1].ToolCalls()[0].Output() != long+"exit 0" || msgs[2].Content() != long {
+		t.Fatalf("copy = %q", messageContents(msgs))
+	}
+	if got := openStreams(t, r, dst.ID()); len(got) != 0 {
+		t.Fatalf("the copy holds %+v", got)
+	}
+	if pending, err := r.PendingCompletions(ctx, dst.ID()); err != nil || len(pending) != 0 {
+		t.Fatalf("the copy waits for %+v, %v", pending, err)
+	}
+	if got := openStreams(t, r, id); len(got) != 2 {
+		t.Fatalf("the source lost its streams: %+v", got)
+	}
+}

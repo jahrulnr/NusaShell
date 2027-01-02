@@ -983,3 +983,35 @@ func TestReplyStreamRecordsResolvedAndSteerParts(t *testing.T) {
 	}
 	t.Fatal("recovered message missing")
 }
+
+// A reply whose storage failed while the server went on is not lost: the next
+// message finds it in the history, before itself.
+func TestNextSendPicksUpAnUnfinishedReply(t *testing.T) {
+	dir := t.TempDir()
+	d, repo := harnessRecoveryDeps(t, dir, &headRecordingSvc{})
+	boundQuestionRoom(t, repo, "room-left", "first")
+	head := streamHead(t)
+	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "half an answer"}
+	if err := repo.BeginReplyStream(t.Context(), "room-left", head, []drepo.ReplyStreamPiece{{Part: &text}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverySend(t, d, "room-left", "second", enum.TurnOriginWeb, "gw1", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := repo.Load(t.Context(), "room-left")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, m := range conv.Messages() {
+		switch {
+		case m.ID() == head.MessageID && m.FinishReason() == enum.FinishReasonInterrupted && m.InterruptCause() == enum.InterruptCauseTransient:
+			order = append(order, m.Content())
+		case m.Content() == "first" || m.Content() == "second":
+			order = append(order, m.Content())
+		}
+	}
+	if want := []string{"first", "half an answer", "second"}; !reflect.DeepEqual(order, want) {
+		t.Fatalf("history = %q, want %q", order, want)
+	}
+}
