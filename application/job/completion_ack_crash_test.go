@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,11 +18,9 @@ import (
 	repoconversation "github.com/jahrulnr/nusashell/infrastructure/repository/conversation"
 )
 
-// fileCompletions adapts a room's real completions sidecar to the job port,
-// so the tests exercise the actual completions.json on disk. skipAck stands
+// fileCompletions adapts a room's real store to the job port. skipAck stands
 // in for the process dying — or the acknowledgement write failing — in the
-// window after the reminder line's durable append and before the sidecar
-// record drops: the call is simply never made, exactly as a stopped process
+// window after the reminder line's durable append: the call is simply never made, exactly as a stopped process
 // leaves it.
 type fileCompletions struct {
 	repo    *repoconversation.ConversationRepository
@@ -93,27 +90,20 @@ func reopenRoom(t *testing.T, d Deps, convID, text string) (*aggregate.Conversat
 	return conv, user
 }
 
-// rawPending reads the sidecar straight off disk. A repository
-// PendingCompletions call would reconcile the receipts the crashed turn
-// already committed and answer empty — the raw file is the only view of
-// what the missing acknowledgement actually left behind.
-func rawPending(t *testing.T, dir, convID string) []valueobject.Completion {
+// storedAcks counts the acknowledgements the history holds: none is what a
+// crash before the acknowledgement leaves. The reminder's own receipt is then
+// all that says the finish was read.
+func storedAcks(t *testing.T, dir, convID string) int {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dir, convID, "completions.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, convID, "active.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var book struct {
-		Pending []valueobject.Completion `json:"pending"`
-	}
-	if err := json.Unmarshal(raw, &book); err != nil {
-		t.Fatal(err)
-	}
-	return book.Pending
+	return strings.Count(string(raw), `"type":"completion_read"`)
 }
 
 // The crash window: a provider turn's step boundary persists the harness
-// reminder and only then acknowledges the sidecar. A process that dies —
+// reminder and only then acknowledges it. A process that dies —
 // or an acknowledgement that fails — between the two leaves the occurrence
 // pending even though the room's history already shows it. The next turn's
 // pending read must not append it to a second reminder; a distinct
@@ -151,8 +141,8 @@ func TestProviderReminderAckCrashDoesNotDuplicate(t *testing.T) {
 	if got := completionReminderCount(t, conv, "reportSeq 1"); got != 1 {
 		t.Fatalf("first turn reminder count for occurrence 1 = %d, want 1", got)
 	}
-	if got := rawPending(t, dir, conv.ID()); len(got) != 1 {
-		t.Fatalf("raw pending after the crashed ack = %+v, want the unacknowledged occurrence still parked on disk", got)
+	if got := storedAcks(t, dir, conv.ID()); got != 0 {
+		t.Fatalf("the crashed acknowledgement is stored %d times", got)
 	}
 	comp1.skipAck.Store(false)
 
@@ -213,8 +203,8 @@ func TestAgentPromptReminderAckCrashDoesNotDuplicate(t *testing.T) {
 	if !strings.Contains(answer1, "reportSeq 1") {
 		t.Fatalf("first prompt completions = %q, want the parked occurrence", answer1)
 	}
-	if got := rawPending(t, dir, conv.ID()); len(got) != 1 {
-		t.Fatalf("raw pending after the crashed ack = %+v, want the unacknowledged occurrence still parked on disk", got)
+	if got := storedAcks(t, dir, conv.ID()); got != 0 {
+		t.Fatalf("the crashed acknowledgement is stored %d times", got)
 	}
 	comp1.skipAck.Store(false)
 
@@ -304,8 +294,8 @@ func TestAgentSteerReminderAckCrashDoesNotDuplicate(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0].appContext, "reportSeq 1") {
 		t.Fatalf("steer calls = %+v, want the accepted steer carrying occurrence 1", calls)
 	}
-	if got := rawPending(t, dir, conv.ID()); len(got) != 1 {
-		t.Fatalf("raw pending after the crashed ack = %+v, want the unacknowledged occurrence still parked on disk", got)
+	if got := storedAcks(t, dir, conv.ID()); got != 0 {
+		t.Fatalf("the crashed acknowledgement is stored %d times", got)
 	}
 	comp1.skipAck.Store(false)
 

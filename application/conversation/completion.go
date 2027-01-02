@@ -2,7 +2,6 @@ package appconversation
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	appjob "github.com/jahrulnr/nusashell/application/job"
@@ -24,7 +23,7 @@ const completionBatch = 100 * time.Millisecond
 // OnCompletion parks one asynchronous finish for a room and, when the room is idle
 // and under the cap, spends a turn on it.
 //
-// The record is durable first: it goes to the room's sidecar before anything else
+// The record is durable first: it goes to the room's history before anything else
 // happens, so neither a busy room, a spent cap, nor a restart between the exit and
 // the turn that reads it can lose it. The wake is the bounded convenience; only the
 // turn is ever refused. The wake itself waits out the batch window, so finishes
@@ -46,7 +45,7 @@ func (app *ConversationApp) OnCompletion(convID string, c dservice.Completion) {
 
 // armCompletionWake holds the room's wake for the batch window. The first
 // finish of a window arms the one timer; later finishes inside it ride the
-// same wake, which reads every record the sidecar kept. An already-armed
+// same wake, which reads every record the room kept. An already-armed
 // timer is never re-armed — the window is fixed from the first arrival.
 func (app *ConversationApp) armCompletionWake(convID string) {
 	app.mu.Lock()
@@ -91,7 +90,7 @@ func (app *ConversationApp) OnAgentRun(convID string) {
 }
 
 // CompletionSweep is the boot recovery for parked finishes: a completion
-// the sidecar kept when the process stopped never got its batch timer —
+// a room kept when the process stopped never got its batch timer —
 // in-memory state does not survive — so without this pass the room would
 // wait for a natural turn that may never come. Every room holding an
 // unread non-quiet side finish (a sidekick's or critic's report to its
@@ -99,19 +98,33 @@ func (app *ConversationApp) OnAgentRun(convID string) {
 // and queued room checks, failure hold, quiet record and machine-turn cap
 // a live arrival meets decide what actually spends a turn. Quiet-only and
 // non-side records are left exactly where a live arrival left them — for
-// the room's next turn. A list or read failure is returned to the caller:
-// serving over rooms whose parked finishes were never evaluated would
-// silently drop them.
+// the room's next turn. Only a room that runs a fusion, or that side rooms
+// report to, can hold one, so no other room's history is read. A list failure is returned to the caller; a room that
+// cannot be read is logged and keeps its finishes, because one damaged thread
+// must not keep the others from starting.
 func (app *ConversationApp) CompletionSweep(ctx context.Context) error {
 	deps := app.depsSnapshot()
 	infos, err := deps.Convs.List(ctx)
 	if err != nil {
 		return err
 	}
+	leads := map[string]bool{}
 	for _, info := range infos {
+		leads[info.Marks.Parent()] = true
+	}
+	for _, info := range infos {
+		if info.FusionID == "" && !leads[info.ID] {
+			continue
+		}
 		pending, err := deps.Convs.PendingCompletions(ctx, info.ID)
 		if err != nil {
-			return fmt.Errorf("conversation %s: pending completions: %w", info.ID, err)
+			if ctx.Err() != nil {
+				return err
+			}
+			if deps.Log != nil {
+				deps.Log.Error("background finishes unreadable", "conversation", info.ID, "error", err)
+			}
+			continue
 		}
 		qualifies := false
 		for _, c := range pending {
@@ -162,7 +175,7 @@ func (app *ConversationApp) wake(convID string, idle *worker.Worker) {
 	armed := app.completionTimers[convID] != nil
 	app.mu.Unlock()
 	// An armed batch timer owns this room's wake: it fires once the window
-	// closes and reads every record the sidecar kept, so an idle release
+	// closes and reads every record the room kept, so an idle release
 	// inside the window must not split the batch into two turns.
 	if armed {
 		return
@@ -301,17 +314,9 @@ func (app *ConversationApp) WakeDone(convID string, failed []dservice.Completion
 	app.wakeFailed[convID] = keys
 }
 
-// forgetCompletions drops a deleted room's records with it — the sidecar goes,
-// and so do the in-memory marks that only that room used.
-func (app *ConversationApp) forgetCompletions(convID string) {
-	_ = app.depsSnapshot().Convs.DropCompletions(context.Background(), convID)
-	app.forgetCompletionState(convID)
-}
-
-// forgetCompletionState drops only the in-memory completion marks a room
-// used — machine-turn budget, queued wake, pending continuation. The
-// durable sidecar is the caller's separate concern: an import replacement
-// clears these after its commit without touching the new record's sidecar.
+// forgetCompletionState drops the in-memory completion marks a room used —
+// machine-turn budget, queued wake, pending continuation. The records
+// themselves live in the room's history and go with it.
 func (app *ConversationApp) forgetCompletionState(convID string) {
 	app.mu.Lock()
 	delete(app.machineTurns, convID)

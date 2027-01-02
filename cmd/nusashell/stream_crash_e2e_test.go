@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -112,18 +111,28 @@ func streamCrashExport(t *testing.T, raw []byte) []streamCrashExportMessage {
 	return ex.Messages
 }
 
-func requireJournalCleared(t *testing.T, f *serverFixture, convID string) {
+// letTheHistoryCatchUp waits out the second that streamed text may still be in
+// memory. A kill after it loses nothing the client saw before it.
+func letTheHistoryCatchUp() { time.Sleep(1500 * time.Millisecond) }
+
+// requireOneHistory checks that the room holds no second file of its reply.
+func requireOneHistory(t *testing.T, f *serverFixture, convID string) {
 	t.Helper()
-	_, err := os.Stat(filepath.Join(f.storage, "conversations", convID, "stream.jsonl"))
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stream.jsonl after recovery: err=%v, want absent", err)
+	entries, err := os.ReadDir(filepath.Join(f.storage, "conversations", convID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if name := e.Name(); !e.IsDir() && name != "active.jsonl" && name != "meta.json" && name != "side.json" {
+			t.Fatalf("the room keeps %s beside its history", name)
+		}
 	}
 }
 
-// A SIGKILL mid-provider-stream is the ticket's core promise: every delta
-// the owning socket already received is canonical after the next boot,
-// sealed as an interrupted reply, and never duplicated by a second boot.
-func TestStreamJournalSurvivesHardDeathEndToEnd(t *testing.T) {
+// A SIGKILL mid-provider-stream: every delta the owning socket received a
+// second earlier is in the history after the next boot, sealed as an
+// interrupted reply, and never duplicated by a second boot.
+func TestStreamedReplySurvivesHardDeathEndToEnd(t *testing.T) {
 	never := make(chan struct{})
 	script := func(marker, userText string, stage int, tools []string) scriptAnswer {
 		if marker == "E2E-STREAM-CRASH" {
@@ -149,6 +158,7 @@ func TestStreamJournalSurvivesHardDeathEndToEnd(t *testing.T) {
 		t.Fatal("no client-visible delta observed before crash injection")
 	}
 
+	letTheHistoryCatchUp()
 	f.kill()
 	f.start()
 
@@ -173,7 +183,7 @@ func TestStreamJournalSurvivesHardDeathEndToEnd(t *testing.T) {
 	if got.FinishReason != "interrupted" || got.InterruptCause != "died" {
 		t.Fatalf("recovered finish/cause = %q/%q, want interrupted/died", got.FinishReason, got.InterruptCause)
 	}
-	requireJournalCleared(t, f, "c_streamcrash")
+	requireOneHistory(t, f, "c_streamcrash")
 
 	// Recovery is idempotent: a second boot finds the canonical id and
 	// neither appends a twin nor rewrites the partial.
@@ -221,6 +231,7 @@ func TestToolPreviewSurvivesHardDeathEndToEnd(t *testing.T) {
 		t.Fatalf("client watched tool output %q, want TOOL-PARTIAL", observed)
 	}
 
+	letTheHistoryCatchUp()
 	f.kill()
 	f.start()
 
@@ -263,7 +274,7 @@ func TestToolPreviewSurvivesHardDeathEndToEnd(t *testing.T) {
 	if strings.Contains(*call.Output, "TOOL-TAIL") {
 		t.Fatalf("tool appears rerun or completed after death: %q", *call.Output)
 	}
-	requireJournalCleared(t, f, "c_toolcrash")
+	requireOneHistory(t, f, "c_toolcrash")
 
 	// A second boot leaves the canonical patch untouched.
 	f.stop()

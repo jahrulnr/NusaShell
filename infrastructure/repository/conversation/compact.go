@@ -12,10 +12,9 @@ import (
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 )
 
-// Compact seals the first dropBefore message lines verbatim into the next
-// numbered segment, then rewrites active.jsonl as [summary] + retained
-// messages + patch lines — patches stay global so late outputs still
-// reach sealed calls. retained carries the caller-sanitized optionalContent
+// Compact seals the first dropBefore messages, with every line that belongs to
+// them, verbatim into the next numbered segment, then rewrites active.jsonl as
+// [summary] + what is left. retained carries the caller-sanitized optionalContent
 // for the surviving tail; every other field stays exactly as stored, so
 // tool outputs and patches are never re-derived from the domain copy.
 // Patches without a surviving call are ignored on read.
@@ -36,65 +35,26 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 		return err
 	}
 	dir := r.convDir(convID)
-	// Receipts commit before the surgery moves their lines: a crash after
-	// active.jsonl is replaced but before meta counts the segment must not
-	// forget that those occurrences were already delivered.
-	book, _, err := readCompletions(dir)
-	if err != nil {
-		return err
-	}
-	if err := r.reconcileReceipts(dir, &book); err != nil {
-		return err
-	}
 	active := filepath.Join(dir, activeFile)
 	lines, err := readLines(active)
 	if err != nil {
 		return err
 	}
 
-	// Patches bind to the most recent preceding message they name — a
-	// tool_output by call id, a message_part by message id. Splitting them
-	// off and appending every patch after the retained tail moves a
-	// sealed call's output behind a later message that reused the id, so
-	// the loader attaches it to the wrong call. Keep each patch with the
-	// message it bound to in this stream.
+	// Every line moves with the message it belongs to: a patch left behind
+	// would bind to a later message that reused the call id, and a reply
+	// without its stream lines has lost its text.
+	bound, count, err := bindLines(lines)
+	if err != nil {
+		return err
+	}
 	var msgLines [][]byte
-	type streamItem struct {
-		raw      []byte
-		msgIndex int
-		message  bool
+	for _, b := range bound {
+		if b.rec.Type == lineMessage {
+			msgLines = append(msgLines, b.raw)
+		}
 	}
-	var items []streamItem
-	callOwner := map[string]int{}
-	msgOwner := map[string]int{}
-	for _, l := range lines {
-		var lr lineRecord
-		if err := json.Unmarshal(l, &lr); err != nil {
-			return fmt.Errorf("corrupt line: %w", err)
-		}
-		if lr.Type == lineMessage {
-			idx := len(msgLines)
-			if lr.Data != nil {
-				msgOwner[lr.Data.ID] = idx
-				for _, call := range lr.Data.ToolCalls {
-					callOwner[call.ID] = idx
-				}
-			}
-			msgLines = append(msgLines, l)
-			items = append(items, streamItem{raw: l, msgIndex: idx, message: true})
-			continue
-		}
-		bound := -1
-		if lr.Type == lineMessagePart {
-			if idx, ok := msgOwner[lr.MessageID]; ok {
-				bound = idx
-			}
-		} else if idx, ok := callOwner[lr.CallID]; ok {
-			bound = idx
-		}
-		items = append(items, streamItem{raw: l, msgIndex: bound})
-	}
-	if dropBefore <= 0 || dropBefore > len(msgLines) {
+	if dropBefore <= 0 || dropBefore > count {
 		// Nothing to fold, or a boundary beyond the stream — an empty or
 		// oversized segment would corrupt the archive layout.
 		return fmt.Errorf("compact %s: invalid dropBefore %d over %d message lines", convID, dropBefore, len(msgLines))
@@ -108,30 +68,31 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 		return fmt.Errorf("compact %s: %w", convID, err)
 	}
 
-	// Seal the dropped prefix verbatim — messages and the patches that
-	// already bound to them — into the next numbered segment.
+	// Seal the dropped prefix verbatim — messages, the patches bound to them,
+	// their stream lines, and the background finishes already read — into the
+	// next numbered segment. An unread finish stays in the live history: that
+	// is the only file asked what still waits.
 	sealed := filepath.Join(dir, fmt.Sprintf("%d.jsonl", meta.SealedSegments))
+	unread := unreadFinishes(bound)
 	var buf bytes.Buffer
-	patchesFor := map[int][][]byte{}
-	var unbound [][]byte
-	for _, it := range items {
-		if it.message {
-			if it.msgIndex < dropBefore {
-				buf.Write(it.raw)
-				buf.WriteByte('\n')
-			}
-			continue
+	var kept [][]byte
+	for _, b := range bound {
+		seal := b.owner >= 0 && b.owner < dropBefore
+		switch b.rec.Type {
+		case lineCompletion:
+			seal = b.rec.Completion == nil || !unread[b.rec.Completion.Key()]
+		case lineCompletionRead:
+			seal = true
 		}
-		if it.msgIndex >= 0 && it.msgIndex < dropBefore {
-			buf.Write(it.raw)
+		switch {
+		case seal:
+			buf.Write(b.raw)
 			buf.WriteByte('\n')
-			continue
+		case b.rec.Type == lineMessage:
+			kept = append(kept, tailLines[b.owner-dropBefore])
+		default:
+			kept = append(kept, b.raw)
 		}
-		if it.msgIndex >= dropBefore {
-			patchesFor[it.msgIndex] = append(patchesFor[it.msgIndex], it.raw)
-			continue
-		}
-		unbound = append(unbound, it.raw)
 	}
 	if err := writeFileAtomic(sealed, buf.Bytes(), 0o600); err != nil {
 		return err
@@ -139,8 +100,10 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 	// The sealed file is committed only once meta counts it. A crash before
 	// that leaves an orphan that normal reads reject until offline repair.
 
-	// Rewrite active: summary + surviving messages + all patch lines.
-	// The reader matches patches to retained calls across every segment.
+	// Rewrite active: the summary, then every line that was not sealed in the
+	// order it had. Patches of a call in another segment stay live; the reader
+	// matches them across every segment.
+	r.forgetTail(convID)
 	buf.Reset()
 	sum, err := json.Marshal(lineRecord{Type: lineMessage, Data: messageEnvelope(summary)})
 	if err != nil {
@@ -148,18 +111,7 @@ func (r *ConversationRepository) Compact(ctx context.Context, convID string, sum
 	}
 	buf.Write(sum)
 	buf.WriteByte('\n')
-	for i, l := range tailLines {
-		buf.Write(l)
-		buf.WriteByte('\n')
-		for _, p := range patchesFor[dropBefore+i] {
-			buf.Write(p)
-			buf.WriteByte('\n')
-		}
-	}
-	for _, p := range unbound {
-		buf.Write(p)
-		buf.WriteByte('\n')
-	}
+	buf.Write(joinLines(kept))
 	if err := writeFileAtomic(active, buf.Bytes(), 0o600); err != nil {
 		// Active never changed — it still holds the prefix, so the
 		// sealed copy is a pure duplicate: safe to remove.

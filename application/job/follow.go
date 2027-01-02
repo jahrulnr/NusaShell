@@ -35,6 +35,9 @@ func (j *AgentFollow) Execute(execCtx context.Context) (err error) {
 		d.Turns.BeginTurn(convID)
 		defer d.Turns.EndTurn(convID)
 	}
+	if err := d.recoverStreams(ctx, convID); err != nil {
+		return err
+	}
 	conv, err := d.Convs.Load(ctx, convID)
 	if err != nil {
 		// A deleted room has nothing to follow; the runtime's answer for

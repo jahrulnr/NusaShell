@@ -31,7 +31,9 @@ import (
 // the text this edit replaces and the messages it drops.
 //
 // Late tool-output patches can never resurrect a dropped suffix: they are
-// appended records, and the calls they targeted are simply gone.
+// appended records, and the calls they targeted are simply gone. The stream
+// lines of a dropped reply go with it — without its message they would read as
+// a reply a crash cut — and a background finish whose receipt goes stays read.
 func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID string, in valueobject.UserInput) error {
 	if err := validID(convID); err != nil {
 		return err
@@ -51,16 +53,6 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 		return err
 	}
 	dir := r.convDir(convID)
-	// Receipts commit before the surgery moves or drops their lines: the
-	// occurrence was delivered the moment its reminder reached history, so
-	// a rewrite that removes the line must not make it pending again.
-	book, _, err := readCompletions(dir)
-	if err != nil {
-		return err
-	}
-	if err := r.reconcileReceipts(dir, &book); err != nil {
-		return err
-	}
 	active := filepath.Join(dir, activeFile)
 	activeLines, err := readLines(active)
 	if err != nil {
@@ -71,7 +63,11 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 	if cut, found, err := rewriteCut(activeLines, msgID, in); err != nil {
 		return err
 	} else if found {
+		if cut, err = stillRead(cut, activeLines); err != nil {
+			return err
+		}
 		dropHistory(dir)
+		r.forgetTail(convID)
 		if err := writeFileAtomic(active, joinLines(cut), 0o600); err != nil {
 			return err
 		}
@@ -108,6 +104,15 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 			continue
 		}
 		var merged [][]byte
+		dropped := append([][]byte(nil), segLines...)
+		for _, later := range segs[i+1:] {
+			lines, err := readLines(later)
+			if err != nil {
+				return err
+			}
+			dropped = append(dropped, lines...)
+		}
+		dropped = append(dropped, activeLines...)
 		for _, prev := range segs[:i] { // earlier eras come back verbatim
 			lines, err := readLines(prev)
 			if err != nil {
@@ -116,14 +121,13 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 			merged = append(merged, lines...)
 		}
 		merged = append(merged, cut...)
-		var tailPatches [][]byte
-		for _, l := range activeLines {
-			var lr lineRecord
-			if json.Unmarshal(l, &lr) == nil && lr.Type != lineMessage {
-				tailPatches = append(tailPatches, l)
-			}
+		tail, err := keepLines(activeLines, 0)
+		if err != nil {
+			return err
 		}
-		merged = append(merged, tailPatches...)
+		if merged, err = stillRead(append(merged, tail...), dropped); err != nil {
+			return err
+		}
 
 		// The merged stream and the retired eras live in different files,
 		// so no single rename can commit this edit. The protocol: stage
@@ -151,6 +155,7 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 		//     Compact orphan, manual damage, a gapped parked set) is not
 		//     this window and is never republished either.
 		dropHistory(dir)
+		r.forgetTail(convID)
 		stream := joinLines(merged)
 		payload := filepath.Join(dir, rewritePayload)
 		if err := writeFileAtomic(payload, stream, 0o600); err != nil {
@@ -182,7 +187,7 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 			// The parked names must be durable before the publish: after
 			// it they are the only copies of their eras until the payload
 			// wins.
-			parkErr = syncJournalDir(dir)
+			parkErr = syncRoomDir(dir)
 		}
 		if parkErr != nil {
 			rollback()
@@ -212,11 +217,9 @@ func (r *ConversationRepository) RewriteFrom(ctx context.Context, convID, msgID 
 
 // rewriteCut finds msgID among message lines and returns the stream cut
 // right after it, with the target's text, references, and attachments
-// patched in place — annotations and provenance stay as stored. Non-message
-// lines keep their position — a tool_output patch
-// preceding the cut still applies. found=false means the id isn't in this
-// stream at all. A patch without a retained call is ignored when the
-// stream is read.
+// patched in place — annotations and provenance stay as stored. keepLines
+// decides what stays of the rest. found=false means the id isn't in this
+// stream at all.
 func rewriteCut(lines [][]byte, msgID string, in valueobject.UserInput) (cut [][]byte, found bool, err error) {
 	for i, l := range lines {
 		var lr lineRecord
@@ -237,17 +240,74 @@ func rewriteCut(lines [][]byte, msgID string, in valueobject.UserInput) (cut [][
 		if err != nil {
 			return nil, false, err
 		}
-		cut = append(cut, lines[:i]...)
-		cut = append(cut, patched)
-		for _, l := range lines[i+1:] {
-			var tail lineRecord
-			if json.Unmarshal(l, &tail) == nil && tail.Type != lineMessage {
-				cut = append(cut, l)
+		kept := append(append([][]byte(nil), lines[:i]...), patched)
+		messages := 0
+		for _, l := range kept {
+			var probe struct{ Type string }
+			if json.Unmarshal(l, &probe) == nil && probe.Type == lineMessage {
+				messages++
 			}
+		}
+		cut, err = keepLines(append(kept, lines[i+1:]...), messages)
+		if err != nil {
+			return nil, false, err
 		}
 		return cut, true, nil
 	}
 	return nil, false, nil
+}
+
+// keepLines drops every message from index messages on with the lines that
+// belong to it; left behind, an output could bind to an earlier message that
+// used the same call id. A stream without its message goes too. What belongs to
+// no message here stays: a late output of an archived call, and a background
+// finish, which is the room's.
+func keepLines(lines [][]byte, messages int) ([][]byte, error) {
+	bound, _, err := bindLines(lines)
+	if err != nil {
+		return nil, err
+	}
+	var out [][]byte
+	for _, b := range bound {
+		stream := b.rec.Type == lineReplyStream || b.rec.Type == lineToolStream
+		if b.owner >= messages || b.owner < 0 && stream {
+			continue
+		}
+		out = append(out, b.raw)
+	}
+	return out, nil
+}
+
+// stillRead keeps the finishes read that before says the room has heard of and
+// kept no longer does: their receipts went with the messages that carried them.
+func stillRead(kept, before [][]byte) ([][]byte, error) {
+	was, _, err := bindLines(before)
+	if err != nil {
+		return nil, err
+	}
+	is, _, err := bindLines(kept)
+	if err != nil {
+		return nil, err
+	}
+	wasUnread, isUnread := unreadFinishes(was), unreadFinishes(is)
+	read := map[string]bool{}
+	for _, rc := range knownFinishes(kept) {
+		read[rc.Key()] = !isUnread[rc.Key()]
+	}
+	var lost []valueobject.CompletionReceipt
+	for _, rc := range knownFinishes(before) {
+		if !wasUnread[rc.Key()] && !read[rc.Key()] {
+			lost = append(lost, rc)
+		}
+	}
+	if len(lost) == 0 {
+		return kept, nil
+	}
+	line, err := json.Marshal(lineRecord{Type: lineCompletionRead, Receipts: lost})
+	if err != nil {
+		return nil, err
+	}
+	return append(kept, line), nil
 }
 
 func joinLines(lines [][]byte) []byte {

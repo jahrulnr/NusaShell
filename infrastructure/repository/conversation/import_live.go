@@ -87,6 +87,7 @@ func (r *ConversationRepository) ImportLive(ctx context.Context, room drepo.Impo
 	if err := r.recoverRoom(room.ID); err != nil {
 		return err
 	}
+	r.forgetTail(room.ID)
 	overwrite := expected != nil
 	// prevLabel is the stored room's own handle on an overwrite; an
 	// incoming label identical to it is not a new claim, matching the

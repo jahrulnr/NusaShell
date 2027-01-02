@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
@@ -54,31 +57,49 @@ func mustTypedCall(t *testing.T, id, name, input string, tt enum.Tooltype) entit
 	return call
 }
 
-func journalPath(dir, convID string) string {
-	return filepath.Join(dir, convID, "stream.jsonl")
+// openStream reads a room's first open stream with a repository of its own,
+// so only what reached the disk shows.
+func openStream(t *testing.T, dir, convID string) (drepo.ReplyStreamHead, []drepo.ReplyStreamPiece) {
+	t.Helper()
+	open, err := repoconversation.NewConversationRepository(dir).OpenReplyStreams(context.Background(), convID)
+	if err != nil {
+		t.Errorf("open streams of %s: %v", convID, err)
+	}
+	if len(open) == 0 {
+		return drepo.ReplyStreamHead{}, nil
+	}
+	return open[0].Head, open[0].Pieces
 }
 
-// brokenStreamRepo injects failures into the journal writes a recorder or
+// brokenStreamRepo injects failures into the stream writes a recorder or
 // recovery depends on; every other port method passes through.
 type brokenStreamRepo struct {
 	drepo.Conversation
 	beginErr   error
 	appendErr  error
 	persistErr error
+	outputErr  error
 }
 
-func (r *brokenStreamRepo) BeginReplyStream(ctx context.Context, convID string, head drepo.ReplyStreamHead, first drepo.ReplyStreamPiece) error {
+func (r *brokenStreamRepo) UpdateToolCallOutput(ctx context.Context, convID string, call entity.ToolCall) error {
+	if r.outputErr != nil {
+		return r.outputErr
+	}
+	return r.Conversation.UpdateToolCallOutput(ctx, convID, call)
+}
+
+func (r *brokenStreamRepo) BeginReplyStream(ctx context.Context, convID string, head drepo.ReplyStreamHead, pieces []drepo.ReplyStreamPiece) error {
 	if r.beginErr != nil {
 		return r.beginErr
 	}
-	return r.Conversation.BeginReplyStream(ctx, convID, head, first)
+	return r.Conversation.BeginReplyStream(ctx, convID, head, pieces)
 }
 
-func (r *brokenStreamRepo) AppendReplyStream(ctx context.Context, convID string, piece drepo.ReplyStreamPiece) error {
+func (r *brokenStreamRepo) AppendReplyStream(ctx context.Context, convID string, head drepo.ReplyStreamHead, pieces []drepo.ReplyStreamPiece) error {
 	if r.appendErr != nil {
 		return r.appendErr
 	}
-	return r.Conversation.AppendReplyStream(ctx, convID, piece)
+	return r.Conversation.AppendReplyStream(ctx, convID, head, pieces)
 }
 
 func (r *brokenStreamRepo) PersistStreamMessage(ctx context.Context, convID string, msg entity.Message) (bool, error) {
@@ -88,10 +109,10 @@ func (r *brokenStreamRepo) PersistStreamMessage(ctx context.Context, convID stri
 	return r.Conversation.PersistStreamMessage(ctx, convID, msg)
 }
 
-// Every durable event is journaled — synced — before record allows it to
-// publish, so a reopened repository reads exactly the pieces the recorder
-// released. Control and empty events never touch the journal.
-func TestReplyStreamRecordJournalsBeforePublish(t *testing.T) {
+// Every event that carries transcript reaches the history in order, neighbours
+// of one kind as one piece, and a steer, a decision or media is there before
+// record lets it publish. Control and empty events leave nothing.
+func TestReplyStreamRecordsInOrder(t *testing.T) {
 	dir := t.TempDir()
 	repo := repoconversation.NewConversationRepository(dir)
 	seedStreamRoom(t, repo, "c_stream")
@@ -104,104 +125,195 @@ func TestReplyStreamRecordJournalsBeforePublish(t *testing.T) {
 	delegated := mustTypedCall(t, "call_2", "memory_search", `{"q":"x"}`, enum.TooltypeDelegated)
 
 	rs := newReplyStream(repo, "c_stream", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
-	events := []struct {
-		ev      event.TurnEvent
-		durable bool
-	}{
-		{event.NewStatusEvent(enum.TurnStatusRetryWait, 0), false},
-		{event.NewDeltaEvent(""), false},
-		{event.NewDeltaEvent("Hello "), true},
-		{event.NewReasoningEvent("thinking"), true},
-		{event.NewReasoningSummaryEvent("sum"), true},
-		{event.NewDeltaEvent("world"), true},
-		{event.NewMediaEvent(att), true},
-		{event.NewPlanEvent(`["a","b"]`), true},
-		{event.NewToolCallEvent(origin), true},
-		{event.NewToolOutputEvent(origin, "out1"), true},
-		{event.NewToolOutputEvent(origin, "out2"), true},
-		{event.NewToolResultEvent(origin, false), true},
-		{event.NewToolCallEvent(delegated), true},
-		{event.NewToolResultEvent(delegated, true), true},
-	}
-	wantPieces := 0
-	for i, c := range events {
-		if got := rs.record(t.Context(), c.ev); !got {
-			t.Fatalf("event %d (%s) refused publication", i, c.ev.Kind())
-		}
-		if c.durable {
-			wantPieces++
+	record := func(evs ...event.TurnEvent) {
+		t.Helper()
+		for _, ev := range evs {
+			if !rs.record(t.Context(), ev) {
+				t.Fatalf("%s refused publication", ev.Kind())
+			}
 		}
 	}
+	record(event.NewStatusEvent(enum.TurnStatusRetryWait, 0), event.NewDeltaEvent(""))
+	if rs.started {
+		t.Fatal("an event that shows nothing started the reply")
+	}
+	record(event.NewDeltaEvent("Hello "), event.NewReasoningEvent("thinking"), event.NewReasoningSummaryEvent(" sum"), event.NewDeltaEvent("world"))
 	if !rs.started {
-		t.Fatal("recorder never began the stream")
+		t.Fatal("shown text did not start the reply")
+	}
+	if _, pieces := openStream(t, dir, "c_stream"); len(pieces) != 0 {
+		t.Fatalf("text was written token by token: %+v", pieces)
+	}
+	record(event.NewMediaEvent(att))
+	if _, pieces := openStream(t, dir, "c_stream"); len(pieces) != 4 || pieces[3].Part.Kind != entity.MessagePartMedia {
+		t.Fatalf("media published before it was written: %+v", pieces)
+	}
+	record(event.NewPlanEvent(`["a","b"]`), event.NewToolCallEvent(origin),
+		event.NewToolOutputEvent(origin, "out1"), event.NewToolOutputEvent(origin, "out2"), event.NewToolResultEvent(origin, false),
+		event.NewToolCallEvent(delegated), event.NewToolResultEvent(delegated, true))
+	if _, ok, err := rs.stored(t.Context()); err != nil || !ok {
+		t.Fatalf("stored = %v, %v", ok, err)
 	}
 
-	// A fresh repository instance reads what the live one wrote — the
-	// durability claim record() made at publish time.
-	reopened := repoconversation.NewConversationRepository(dir)
-	head, pieces, err := reopened.ReadReplyStream(t.Context(), "c_stream")
-	if err != nil {
-		t.Fatal(err)
+	head, pieces := openStream(t, dir, "c_stream")
+	if head.MessageID == "" || head.MessageID != rs.head.MessageID || head.Author != rs.head.Author || head.CreatedAt.IsZero() {
+		t.Fatalf("head = %+v, recorder holds %+v", head, rs.head)
 	}
-	if head.MessageID != rs.head.MessageID || head.MessageID == "" {
-		t.Fatalf("head id = %q, recorder reserved %q", head.MessageID, rs.head.MessageID)
-	}
-	if head.Author.ProviderID != "gw1" || head.Author.ModelID != "m1" {
-		t.Fatalf("head author = %+v", head.Author)
-	}
-	if head.CreatedAt.IsZero() {
-		t.Fatal("head has no createdAt")
-	}
-	if len(pieces) != wantPieces {
-		t.Fatalf("pieces = %d, want %d durable events", len(pieces), wantPieces)
-	}
-	text := func(i int) string {
-		if pieces[i].Part == nil {
-			t.Fatalf("piece %d is not a part: %+v", i, pieces[i])
+	var got []string
+	for _, p := range pieces {
+		switch {
+		case p.Part != nil && p.Part.Kind == entity.MessagePartMedia:
+			got = append(got, "media")
+		case p.Part != nil:
+			got = append(got, p.Part.Kind+":"+p.Part.Text)
+		case p.Call != nil:
+			got = append(got, "call:"+p.Call.ID()+":"+p.Call.Name())
+		case p.Result != nil:
+			got = append(got, fmt.Sprintf("result:%s:%v", p.CallID, *p.Result))
+		default:
+			got = append(got, "output:"+p.CallID+":"+p.Output)
 		}
-		return pieces[i].Part.Kind + ":" + pieces[i].Part.Text
 	}
-	if got := text(0); got != "text:Hello " {
-		t.Fatalf("piece 0 = %q", got)
-	}
-	if got := text(1); got != "reasoning:thinking" {
-		t.Fatalf("piece 1 = %q", got)
-	}
-	if got := text(2); got != "reasoning:sum" {
-		t.Fatalf("piece 2 = %q", got)
-	}
-	if got := text(3); got != "text:world" {
-		t.Fatalf("piece 3 = %q", got)
-	}
-	if pieces[4].Part == nil || pieces[4].Part.Kind != entity.MessagePartMedia {
-		t.Fatalf("piece 4 = %+v, want media part", pieces[4])
-	}
-	if got := text(5); got != `plan:["a","b"]` {
-		t.Fatalf("piece 5 = %q", got)
-	}
-	if pieces[6].Call == nil || pieces[6].Call.ID() != "call_1" || pieces[6].Call.Name() != "exec" {
-		t.Fatalf("piece 6 = %+v, want call_1 introduction", pieces[6])
-	}
-	if pieces[7].CallID != "call_1" || pieces[7].Output != "out1" || pieces[7].Result != nil {
-		t.Fatalf("piece 7 = %+v", pieces[7])
-	}
-	if pieces[8].CallID != "call_1" || pieces[8].Output != "out2" {
-		t.Fatalf("piece 8 = %+v", pieces[8])
-	}
-	if pieces[9].CallID != "call_1" || pieces[9].Result == nil || *pieces[9].Result {
-		t.Fatalf("piece 9 = %+v, want result:false", pieces[9])
-	}
-	if pieces[10].Call == nil || pieces[10].Call.ID() != "call_2" || pieces[10].Call.Type() != enum.TooltypeDelegated {
-		t.Fatalf("piece 10 = %+v, want delegated call_2", pieces[10])
-	}
-	if pieces[11].CallID != "call_2" || pieces[11].Result == nil || !*pieces[11].Result {
-		t.Fatalf("piece 11 = %+v, want result:true", pieces[11])
+	want := []string{"text:Hello ", "reasoning:thinking sum", "text:world", "media", `plan:["a","b"]`,
+		"call:call_1:exec", "output:call_1:out1out2", "result:call_1:false", "call:call_2:memory_search", "result:call_2:true"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pieces = %q\nwant %q", got, want)
 	}
 }
 
-// The first journal failure latches: every later event — durable or
-// control — is refused, and persist declines to write an unfiltered
-// canonical message the journal never saw.
+// countingRepo counts the stream writes that reach the store.
+type countingRepo struct {
+	drepo.Conversation
+	writes atomic.Int32
+}
+
+func (r *countingRepo) BeginReplyStream(ctx context.Context, convID string, head drepo.ReplyStreamHead, pieces []drepo.ReplyStreamPiece) error {
+	r.writes.Add(1)
+	return r.Conversation.BeginReplyStream(ctx, convID, head, pieces)
+}
+
+func (r *countingRepo) AppendReplyStream(ctx context.Context, convID string, head drepo.ReplyStreamHead, pieces []drepo.ReplyStreamPiece) error {
+	r.writes.Add(1)
+	return r.Conversation.AppendReplyStream(ctx, convID, head, pieces)
+}
+
+// Streamed text waits at most streamFlushAfter, and however many tokens came in
+// that time they are one write, no character cut in half.
+func TestReplyStreamWritesInBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		inner := repoconversation.NewConversationRepository(dir)
+		seedStreamRoom(t, inner, "c_batch")
+		repo := &countingRepo{Conversation: inner}
+		rs := newReplyStream(repo, "c_batch", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
+		shown := ""
+		for range 4 {
+			for range 100 {
+				if !rs.record(t.Context(), event.NewDeltaEvent("kata ")) {
+					t.Fatal("refused")
+				}
+				shown += "kata "
+				time.Sleep(time.Millisecond)
+			}
+			time.Sleep(streamFlushAfter)
+		}
+		if n := repo.writes.Load(); n != 4 {
+			t.Fatalf("400 tokens made %d writes, want 4", n)
+		}
+		_, pieces := openStream(t, dir, "c_batch")
+		got := ""
+		for _, p := range pieces {
+			got += p.Part.Text
+		}
+		if got != shown {
+			t.Fatalf("history holds %d bytes of %d shown", len(got), len(shown))
+		}
+
+		// A provider may cut a character between two tokens.
+		rs.record(t.Context(), event.NewDeltaEvent("caf\xc3"))
+		time.Sleep(2 * streamFlushAfter)
+		_, pieces = openStream(t, dir, "c_batch")
+		if last := pieces[len(pieces)-1].Part.Text; last != "caf" {
+			t.Fatalf("half a character was written: %q", last)
+		}
+		rs.record(t.Context(), event.NewDeltaEvent("\xa9"))
+		time.Sleep(2 * streamFlushAfter)
+		_, pieces = openStream(t, dir, "c_batch")
+		if last := pieces[len(pieces)-1].Part.Text; last != "é" {
+			t.Fatalf("the rest of the character = %q", last)
+		}
+	})
+}
+
+// A fast stream does not pile up in memory.
+func TestReplyStreamWritesAFullBatchAtOnce(t *testing.T) {
+	dir := t.TempDir()
+	repo := repoconversation.NewConversationRepository(dir)
+	seedStreamRoom(t, repo, "c_fast")
+	rs := newReplyStream(repo, "c_fast", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
+	rs.record(t.Context(), event.NewDeltaEvent(strings.Repeat("x", streamFlushBytes)))
+	if _, pieces := openStream(t, dir, "c_fast"); len(pieces) != 1 || len(pieces[0].Part.Text) != streamFlushBytes {
+		t.Fatalf("pieces = %d", len(pieces))
+	}
+}
+
+// One chatty command must not fill the history: its recording stops at the
+// limit and says so, while other calls go on.
+func TestReplyStreamLimitsACallsRecording(t *testing.T) {
+	dir := t.TempDir()
+	repo := repoconversation.NewConversationRepository(dir)
+	seedStreamRoom(t, repo, "c_loud")
+	rs := newReplyStream(repo, "c_loud", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
+	loud := mustTypedCall(t, "loud", "exec", `{}`, enum.TooltypeOrigin)
+	quiet := mustTypedCall(t, "quiet", "exec", `{}`, enum.TooltypeOrigin)
+	rs.record(t.Context(), event.NewToolCallEvent(loud))
+	rs.record(t.Context(), event.NewToolCallEvent(quiet))
+	for range 200 {
+		if !rs.record(t.Context(), event.NewToolOutputEvent(loud, strings.Repeat("y", 1000))) {
+			t.Fatal("output past the limit was not shown")
+		}
+	}
+	rs.record(t.Context(), event.NewToolOutputEvent(quiet, "pelan"))
+	o, _, err := rs.stored(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	folded, err := drepo.FoldReply(o.Pieces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, _ := folded.Call("loud")
+	q, _ := folded.Call("quiet")
+	if len(l.Output) != drepo.MaxCallPreview+len(previewCutNote) || !strings.HasSuffix(l.Output, previewCutNote) || q.Output != "pelan" {
+		t.Fatalf("loud = %d bytes, quiet = %q", len(l.Output), q.Output)
+	}
+}
+
+// A write that fails behind the stream's back cuts the attempt: nothing more
+// may be shown that no history holds.
+func TestReplyStreamTimedFailureCutsTheAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := repoconversation.NewConversationRepository(t.TempDir())
+		seedStreamRoom(t, inner, "c_cut")
+		rs := newReplyStream(&brokenStreamRepo{Conversation: inner, beginErr: errors.New("disk full")}, "c_cut", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		rs.cutWith(cancel)
+		if !rs.record(ctx, event.NewDeltaEvent("first")) {
+			t.Fatal("refused before anything failed")
+		}
+		time.Sleep(2 * streamFlushAfter)
+		if ctx.Err() == nil || rs.failure() == nil {
+			t.Fatalf("attempt goes on after a failed write: ctx %v, failure %v", ctx.Err(), rs.failure())
+		}
+		if rs.record(ctx, event.NewDeltaEvent("second")) {
+			t.Fatal("shown after the history was lost")
+		}
+	})
+}
+
+// The first failed write latches: every later event, control ones too, is
+// refused, and persist declines to write a message with a hole in it.
 func TestReplyStreamErrorLatchesAndRefusesPersist(t *testing.T) {
 	t.Run("append failure mid-stream", func(t *testing.T) {
 		dir := t.TempDir()
@@ -211,10 +323,16 @@ func TestReplyStreamErrorLatchesAndRefusesPersist(t *testing.T) {
 
 		rs := newReplyStream(repo, "c_latch", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
 		if !rs.record(t.Context(), event.NewDeltaEvent("first")) {
-			t.Fatal("first durable event refused")
+			t.Fatal("first event refused")
 		}
-		if rs.record(t.Context(), event.NewDeltaEvent("second")) {
-			t.Fatal("event after journal failure published")
+		if _, ok, err := rs.stored(t.Context()); err != nil || !ok {
+			t.Fatalf("stored = %v, %v", ok, err)
+		}
+		if rs.record(t.Context(), event.NewInputSteerEvent(valueobject.UserInput{Text: "second", InputID: "in_1"})) {
+			t.Fatal("a steer was shown without being written")
+		}
+		if rs.record(t.Context(), event.NewDeltaEvent("third")) {
+			t.Fatal("event after the failed write published")
 		}
 		if rs.record(t.Context(), event.NewStatusEvent(enum.TurnStatusRetryWait, 0)) {
 			t.Fatal("control event after latch published")
@@ -224,7 +342,7 @@ func TestReplyStreamErrorLatchesAndRefusesPersist(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := rs.persist(t.Context(), &msg); err == nil {
-			t.Fatal("persist wrote despite latched journal error")
+			t.Fatal("persist wrote despite the latched error")
 		}
 		conv, err := inner.Load(t.Context(), "c_latch")
 		if err != nil {
@@ -244,11 +362,8 @@ func TestReplyStreamErrorLatchesAndRefusesPersist(t *testing.T) {
 		repo := &brokenStreamRepo{Conversation: inner, beginErr: errors.New("disk full")}
 
 		rs := newReplyStream(repo, "c_begin", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
-		if rs.record(t.Context(), event.NewDeltaEvent("first")) {
-			t.Fatal("event published with no journal")
-		}
-		if rs.started {
-			t.Fatal("stream reported started without a successful begin")
+		if rs.record(t.Context(), event.NewInputSteerEvent(valueobject.UserInput{Text: "first", InputID: "in_1"})) {
+			t.Fatal("a steer was shown without being written")
 		}
 		msg, err := entity.NewMessage(enum.RoleAssistant, "canonical")
 		if err != nil {
@@ -294,14 +409,11 @@ func TestReplyStreamPersistWithoutStreamAppendsCanonically(t *testing.T) {
 	if !found {
 		t.Fatal("canonical message missing from history")
 	}
-	if _, err := os.Stat(journalPath(dir, "c_plain")); !os.IsNotExist(err) {
-		t.Fatal("journal file created for a stream that never began")
-	}
 }
 
 // A streamed persist stamps the reserved id onto the canonical message so
-// the idempotent commit reconciles by identity; the journal stays until
-// the caller's outcome save clears it, and a same-id retry inserts nothing.
+// the idempotent commit reconciles by identity, and a same-id retry inserts
+// nothing.
 func TestReplyStreamPersistReusesStreamID(t *testing.T) {
 	dir := t.TempDir()
 	repo := repoconversation.NewConversationRepository(dir)
@@ -310,6 +422,9 @@ func TestReplyStreamPersistReusesStreamID(t *testing.T) {
 	rs := newReplyStream(repo, "c_commit", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
 	if !rs.record(t.Context(), event.NewDeltaEvent("partial")) {
 		t.Fatal("durable event refused")
+	}
+	if _, ok, err := rs.stored(t.Context()); err != nil || !ok {
+		t.Fatalf("stored = %v, %v", ok, err)
 	}
 	msg, err := entity.NewMessage(enum.RoleAssistant, "full body")
 	if err != nil {
@@ -321,9 +436,8 @@ func TestReplyStreamPersistReusesStreamID(t *testing.T) {
 	if msg.ID() != rs.head.MessageID {
 		t.Fatalf("canonical id = %q, stream reserved %q", msg.ID(), rs.head.MessageID)
 	}
-	// The journal is evidence until the outcome save clears it.
-	if _, pieces, err := repo.ReadReplyStream(t.Context(), "c_commit"); err != nil || len(pieces) != 1 {
-		t.Fatalf("journal after persist: pieces=%d err=%v", len(pieces), err)
+	if _, pieces := openStream(t, dir, "c_commit"); len(pieces) != 0 {
+		t.Fatalf("the message left its stream open: %+v", pieces)
 	}
 	// Same-id retry is idempotent: no second message, no error.
 	if err := rs.persist(t.Context(), &msg); err != nil {
@@ -350,7 +464,7 @@ func TestReplyStreamPersistReusesStreamID(t *testing.T) {
 // Recovery rebuilds the interrupted reply: adjacent text and reasoning
 // merge, media and the latest plan keep their order, calls keep their
 // identity, an open call is stamped with the exact died marker, and the
-// journal clears only after the canonical commit lands.
+// commit closes the stream.
 func TestRecoverReplyStreamBuildsInterruptedReply(t *testing.T) {
 	dir := t.TempDir()
 	repo := repoconversation.NewConversationRepository(dir)
@@ -391,13 +505,8 @@ func TestRecoverReplyStreamBuildsInterruptedReply(t *testing.T) {
 		{CallID: "call_1", Output: "chunk1"},
 		{CallID: "call_1", Output: "chunk2"},
 	}
-	if err := repo.BeginReplyStream(t.Context(), "c_recover", head, pieces[0]); err != nil {
+	if err := repo.BeginReplyStream(t.Context(), "c_recover", head, pieces); err != nil {
 		t.Fatal(err)
-	}
-	for _, p := range pieces[1:] {
-		if err := repo.AppendReplyStream(t.Context(), "c_recover", p); err != nil {
-			t.Fatal(err)
-		}
 	}
 
 	recovered, err := RecoverReplyStream(t.Context(), repo, "c_recover", enum.InterruptCauseDied)
@@ -485,9 +594,8 @@ func TestRecoverReplyStreamBuildsInterruptedReply(t *testing.T) {
 	if !verdict.OK || !verdict.Nudge {
 		t.Fatalf("ContinueEligibility = %+v, want OK+nudge", verdict)
 	}
-	// Journal cleared only after the canonical commit.
-	if _, pieces, err := repo.ReadReplyStream(t.Context(), "c_recover"); err != nil || len(pieces) != 0 {
-		t.Fatalf("journal after recovery: pieces=%d err=%v", len(pieces), err)
+	if _, pieces := openStream(t, dir, "c_recover"); len(pieces) != 0 {
+		t.Fatalf("open pieces after recovery = %d", len(pieces))
 	}
 }
 
@@ -509,13 +617,8 @@ func TestRecoverReplyStreamHonorsRecordedResult(t *testing.T) {
 		{Call: &delegated},
 		{CallID: "call_d", Result: &fals},
 	}
-	if err := repo.BeginReplyStream(t.Context(), "c_done", head, pieces[0]); err != nil {
+	if err := repo.BeginReplyStream(t.Context(), "c_done", head, pieces); err != nil {
 		t.Fatal(err)
-	}
-	for _, p := range pieces[1:] {
-		if err := repo.AppendReplyStream(t.Context(), "c_done", p); err != nil {
-			t.Fatal(err)
-		}
 	}
 	recovered, err := RecoverReplyStream(t.Context(), repo, "c_done", enum.InterruptCauseRestart)
 	if err != nil || !recovered {
@@ -561,13 +664,8 @@ func TestRecoverReplyStreamRestartMarker(t *testing.T) {
 		{Call: &call},
 		{CallID: "call_r", Output: "partial"},
 	}
-	if err := repo.BeginReplyStream(t.Context(), "c_restart", head, pieces[0]); err != nil {
+	if err := repo.BeginReplyStream(t.Context(), "c_restart", head, pieces); err != nil {
 		t.Fatal(err)
-	}
-	for _, p := range pieces[1:] {
-		if err := repo.AppendReplyStream(t.Context(), "c_restart", p); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if _, err := RecoverReplyStream(t.Context(), repo, "c_restart", enum.InterruptCauseRestart); err != nil {
 		t.Fatal(err)
@@ -587,18 +685,17 @@ func TestRecoverReplyStreamRestartMarker(t *testing.T) {
 	t.Fatal("recovered message missing")
 }
 
-// Crash between canonical append and journal clear: the idempotent commit
-// finds the message already canonical, keeps the original body, and
-// recovery still clears the journal without duplicating.
+// A stream whose message is in the history is over: there is nothing to
+// recover, and the message stays as it was committed.
 func TestRecoverReplyStreamCanonicalAlreadyExists(t *testing.T) {
 	dir := t.TempDir()
 	repo := repoconversation.NewConversationRepository(dir)
 	seedStreamRoom(t, repo, "c_dup")
 
 	head := streamHead(t)
-	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "journaled text"}
+	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "streamed text"}
 	pieces := []drepo.ReplyStreamPiece{{Part: &text}}
-	if err := repo.BeginReplyStream(t.Context(), "c_dup", head, pieces[0]); err != nil {
+	if err := repo.BeginReplyStream(t.Context(), "c_dup", head, pieces); err != nil {
 		t.Fatal(err)
 	}
 	canonical, err := entity.NewMessage(enum.RoleAssistant, "original canonical body")
@@ -611,7 +708,7 @@ func TestRecoverReplyStreamCanonicalAlreadyExists(t *testing.T) {
 	}
 
 	recovered, err := RecoverReplyStream(t.Context(), repo, "c_dup", enum.InterruptCauseDied)
-	if err != nil || !recovered {
+	if err != nil || recovered {
 		t.Fatalf("RecoverReplyStream = %v, %v", recovered, err)
 	}
 	loaded, err := repo.Load(t.Context(), "c_dup")
@@ -630,14 +727,14 @@ func TestRecoverReplyStreamCanonicalAlreadyExists(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("messages with stream id = %d", count)
 	}
-	if _, pieces, err := repo.ReadReplyStream(t.Context(), "c_dup"); err != nil || len(pieces) != 0 {
-		t.Fatalf("journal after recovery: pieces=%d err=%v", len(pieces), err)
+	if _, pieces := openStream(t, dir, "c_dup"); len(pieces) != 0 {
+		t.Fatalf("open pieces after recovery = %d", len(pieces))
 	}
 }
 
-// A persistence failure leaves the journal in place for the next boot —
-// recovery reports the error and keeps the evidence.
-func TestRecoverReplyStreamErrorLeavesJournal(t *testing.T) {
+// A persistence failure leaves the stream open for the next run — recovery
+// reports the error and keeps the evidence.
+func TestRecoverReplyStreamErrorKeepsTheStream(t *testing.T) {
 	dir := t.TempDir()
 	inner := repoconversation.NewConversationRepository(dir)
 	seedStreamRoom(t, inner, "c_fail")
@@ -645,7 +742,7 @@ func TestRecoverReplyStreamErrorLeavesJournal(t *testing.T) {
 
 	head := streamHead(t)
 	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "kept"}
-	if err := repo.BeginReplyStream(t.Context(), "c_fail", head, drepo.ReplyStreamPiece{Part: &text}); err != nil {
+	if err := repo.BeginReplyStream(t.Context(), "c_fail", head, []drepo.ReplyStreamPiece{{Part: &text}}); err != nil {
 		t.Fatal(err)
 	}
 	recovered, err := RecoverReplyStream(t.Context(), repo, "c_fail", enum.InterruptCauseDied)
@@ -655,72 +752,50 @@ func TestRecoverReplyStreamErrorLeavesJournal(t *testing.T) {
 	if recovered {
 		t.Fatal("recovery reported handled over a failed commit")
 	}
-	if _, pieces, err := inner.ReadReplyStream(t.Context(), "c_fail"); err != nil || len(pieces) != 1 {
-		t.Fatalf("journal after failed recovery: pieces=%d err=%v", len(pieces), err)
+	if _, pieces := openStream(t, dir, "c_fail"); len(pieces) != 1 {
+		t.Fatalf("open pieces after failed recovery = %d", len(pieces))
 	}
 }
 
-// Empty, missing, and torn-to-nothing journals are debris: cleared,
-// reported unhandled, never an error. Interior corruption is a read
-// error and keeps the file.
-func TestRecoverReplyStreamDebris(t *testing.T) {
+// A room with no stream has nothing to recover, a last line a crash cut short
+// is not part of one, and damage in the middle of the history is an error.
+func TestRecoverReplyStreamDamagedHistory(t *testing.T) {
 	dir := t.TempDir()
 	repo := repoconversation.NewConversationRepository(dir)
-	seedStreamRoom(t, repo, "c_missing")
-	seedStreamRoom(t, repo, "c_torn")
-
-	recovered, err := RecoverReplyStream(t.Context(), repo, "c_missing", enum.InterruptCauseDied)
-	if err != nil || recovered {
-		t.Fatalf("missing journal: recovered=%v err=%v", recovered, err)
+	seedStreamRoom(t, repo, "c_none")
+	if recovered, err := RecoverReplyStream(t.Context(), repo, "c_none", enum.InterruptCauseDied); err != nil || recovered {
+		t.Fatalf("no stream: recovered=%v err=%v", recovered, err)
 	}
-
-	// A single corrupt line is the forgiven tail: the journal reads as
-	// empty and the leftover file is removed.
-	if err := os.MkdirAll(filepath.Dir(journalPath(dir, "c_torn")), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(journalPath(dir, "c_torn"), []byte("BROKEN!\n\n \n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	recovered, err = RecoverReplyStream(t.Context(), repo, "c_torn", enum.InterruptCauseDied)
-	if err != nil || recovered {
-		t.Fatalf("torn journal: recovered=%v err=%v", recovered, err)
-	}
-	if _, err := os.Stat(journalPath(dir, "c_torn")); !os.IsNotExist(err) {
-		t.Fatal("torn journal file not removed")
-	}
-
-	// Good record then corruption: a read error, file kept.
-	seedStreamRoom(t, repo, "c_corrupt")
-	head := streamHead(t)
-	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "good"}
-	if err := repo.BeginReplyStream(t.Context(), "c_corrupt", head, drepo.ReplyStreamPiece{Part: &text}); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.OpenFile(journalPath(dir, "c_corrupt"), os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString("BROKEN!\n{\"also\":\"bad\"}\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	recovered, err = RecoverReplyStream(t.Context(), repo, "c_corrupt", enum.InterruptCauseDied)
-	if err == nil {
-		t.Fatal("interior corruption read as success")
-	}
-	if recovered {
-		t.Fatal("interior corruption reported handled")
-	}
-	if _, err := os.Stat(journalPath(dir, "c_corrupt")); err != nil {
-		t.Fatal("corrupt journal file removed on read error")
+	for name, tc := range map[string]struct {
+		after string
+		ok    bool
+	}{
+		"c_torn":    {"{\"type\":\"reply_stream\",\"mess", true},
+		"c_corrupt": {"BROKEN!\n{\"type\":\"completion_read\"}\n", false},
+	} {
+		seedStreamRoom(t, repo, name)
+		head := streamHead(t)
+		text := entity.MessagePart{Kind: entity.MessagePartText, Text: "good"}
+		if err := repo.BeginReplyStream(t.Context(), name, head, []drepo.ReplyStreamPiece{{Part: &text}}); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name, "active.jsonl")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(raw, tc.after...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		recovered, err := RecoverReplyStream(t.Context(), repo, name, enum.InterruptCauseDied)
+		if recovered != tc.ok || (err == nil) != tc.ok {
+			t.Fatalf("%s: recovered=%v err=%v", name, recovered, err)
+		}
 	}
 }
 
-// Activity for a call the journal never introduced is evidence that must
-// not be silently dropped: recovery fails and keeps the journal.
+// Activity for a call the stream never introduced is evidence that must
+// not be silently dropped: recovery fails and keeps the stream.
 func TestRecoverReplyStreamUnknownCallActivity(t *testing.T) {
 	dir := t.TempDir()
 	repo := repoconversation.NewConversationRepository(dir)
@@ -728,10 +803,10 @@ func TestRecoverReplyStreamUnknownCallActivity(t *testing.T) {
 
 	head := streamHead(t)
 	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "x"}
-	if err := repo.BeginReplyStream(t.Context(), "c_ghost", head, drepo.ReplyStreamPiece{Part: &text}); err != nil {
+	if err := repo.BeginReplyStream(t.Context(), "c_ghost", head, []drepo.ReplyStreamPiece{{Part: &text}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.AppendReplyStream(t.Context(), "c_ghost", drepo.ReplyStreamPiece{CallID: "ghost", Output: "orphan"}); err != nil {
+	if err := repo.AppendReplyStream(t.Context(), "c_ghost", head, []drepo.ReplyStreamPiece{{CallID: "ghost", Output: "orphan"}}); err != nil {
 		t.Fatal(err)
 	}
 	recovered, err := RecoverReplyStream(t.Context(), repo, "c_ghost", enum.InterruptCauseDied)
@@ -744,8 +819,8 @@ func TestRecoverReplyStreamUnknownCallActivity(t *testing.T) {
 	if recovered {
 		t.Fatal("unknown call activity reported handled")
 	}
-	if _, pieces, err := repo.ReadReplyStream(t.Context(), "c_ghost"); err != nil || len(pieces) != 2 {
-		t.Fatalf("journal after failed recovery: pieces=%d err=%v", len(pieces), err)
+	if _, pieces := openStream(t, dir, "c_ghost"); len(pieces) != 2 {
+		t.Fatalf("open pieces after failed recovery = %d", len(pieces))
 	}
 }
 
@@ -759,10 +834,10 @@ func TestRecoverReplyStreamReasoningOnly(t *testing.T) {
 	head := streamHead(t)
 	reasoning := entity.MessagePart{Kind: entity.MessagePartReasoning, Text: "only thinking"}
 	pieces := []drepo.ReplyStreamPiece{{Part: &reasoning}, {Part: &reasoning}}
-	if err := repo.BeginReplyStream(t.Context(), "c_think", head, pieces[0]); err != nil {
+	if err := repo.BeginReplyStream(t.Context(), "c_think", head, pieces[:1]); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.AppendReplyStream(t.Context(), "c_think", pieces[1]); err != nil {
+	if err := repo.AppendReplyStream(t.Context(), "c_think", head, pieces[1:]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RecoverReplyStream(t.Context(), repo, "c_think", enum.InterruptCauseDied); err != nil {
@@ -789,10 +864,10 @@ func TestRecoverReplyStreamReasoningOnly(t *testing.T) {
 }
 
 // Resolved interaction and steer events carry their canonical transcript
-// parts: the journal records them in arrival order — the same bytes finish
-// assembly would append — while request and control events still never
-// touch the journal. Recovery projects the parts verbatim.
-func TestReplyStreamResolvedAndSteerPartsJournal(t *testing.T) {
+// parts: the stream records them in arrival order — the same bytes finish
+// assembly would append — while request and control events leave nothing.
+// Recovery projects the parts verbatim.
+func TestReplyStreamRecordsResolvedAndSteerParts(t *testing.T) {
 	dir := t.TempDir()
 	repo := repoconversation.NewConversationRepository(dir)
 	seedStreamRoom(t, repo, "c_parts")
@@ -833,8 +908,8 @@ func TestReplyStreamResolvedAndSteerPartsJournal(t *testing.T) {
 
 	rs := newReplyStream(repo, "c_parts", valueobject.Author{ProviderID: "gw1", ModelID: "m1"})
 	// Request events (approval, elicitation) and control events (status)
-	// interleave the durable ones: only the six transcript events may
-	// journal.
+	// interleave the durable ones: only the six transcript events are
+	// recorded.
 	events := []event.TurnEvent{
 		event.NewApprovalEvent(approvalReq),
 		event.NewDeltaEvent("working "),
@@ -852,11 +927,7 @@ func TestReplyStreamResolvedAndSteerPartsJournal(t *testing.T) {
 		}
 	}
 
-	reopened := repoconversation.NewConversationRepository(dir)
-	_, pieces, err := reopened.ReadReplyStream(t.Context(), "c_parts")
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, pieces := openStream(t, dir, "c_parts")
 	if len(pieces) != 6 {
 		t.Fatalf("pieces = %d, want the six durable events only: %+v", len(pieces), pieces)
 	}
@@ -883,7 +954,7 @@ func TestReplyStreamResolvedAndSteerPartsJournal(t *testing.T) {
 		t.Fatalf("input steer part = %+v", wantSteerInput)
 	}
 
-	// Recovery projects every part verbatim, in journal order.
+	// Recovery projects every part verbatim, in order.
 	recovered, err := RecoverReplyStream(t.Context(), repo, "c_parts", enum.InterruptCauseDied)
 	if err != nil || !recovered {
 		t.Fatalf("RecoverReplyStream = %v, %v", recovered, err)
@@ -911,4 +982,36 @@ func TestReplyStreamResolvedAndSteerPartsJournal(t *testing.T) {
 		return
 	}
 	t.Fatal("recovered message missing")
+}
+
+// A reply whose storage failed while the server went on is not lost: the next
+// message finds it in the history, before itself.
+func TestNextSendPicksUpAnUnfinishedReply(t *testing.T) {
+	dir := t.TempDir()
+	d, repo := harnessRecoveryDeps(t, dir, &headRecordingSvc{})
+	boundQuestionRoom(t, repo, "room-left", "first")
+	head := streamHead(t)
+	text := entity.MessagePart{Kind: entity.MessagePartText, Text: "half an answer"}
+	if err := repo.BeginReplyStream(t.Context(), "room-left", head, []drepo.ReplyStreamPiece{{Part: &text}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverySend(t, d, "room-left", "second", enum.TurnOriginWeb, "gw1", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := repo.Load(t.Context(), "room-left")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, m := range conv.Messages() {
+		switch {
+		case m.ID() == head.MessageID && m.FinishReason() == enum.FinishReasonInterrupted && m.InterruptCause() == enum.InterruptCauseTransient:
+			order = append(order, m.Content())
+		case m.Content() == "first" || m.Content() == "second":
+			order = append(order, m.Content())
+		}
+	}
+	if want := []string{"first", "half an answer", "second"}; !reflect.DeepEqual(order, want) {
+		t.Fatalf("history = %q, want %q", order, want)
+	}
 }

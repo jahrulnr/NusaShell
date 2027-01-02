@@ -297,34 +297,66 @@ type toolSchemaRecord struct {
 	Permission  string          `json:"permission,omitempty"`
 }
 
-// jsonl line envelope: messages and tool-output patches share one stream
-// per file so appends stay O(1) and ordering is literal.
+// jsonl line envelope: messages, the replies being written, patches, and the
+// finishes of background work share one stream per file so appends stay O(1)
+// and ordering is literal.
 type lineRecord struct {
-	Type string `json:"type"` // "message" | "tool_output" | "delivery" | "message_part"
+	Type string `json:"type"` // one of the line* constants
 	// Data is the message a line carries — only a message line has one.
 	// Patches (a tool output, a delivery receipt) point at a stored message
 	// by id, so they carry no envelope; writing a zero one would put an
 	// empty message into every patch line (B-010). Old files that carry the
 	// empty envelope still parse: the readers never look at Data for a patch.
-	Data          *messageRecord     `json:"data,omitempty"`
-	CallID        string             `json:"callId,omitempty"`
-	MessageID     string             `json:"messageId,omitempty"` // a delivery or message_part patch's message
-	Part          *messagePartRecord `json:"part,omitempty"`      // a message_part patch's payload
-	Receipt       string             `json:"receipt,omitempty"`
-	Output        string             `json:"output,omitempty"`
-	OutputLatency string             `json:"outputLatency,omitempty"`
+	Data      *messageRecord     `json:"data,omitempty"`
+	CallID    string             `json:"callId,omitempty"`
+	MessageID string             `json:"messageId,omitempty"` // the message a patch or a stream line belongs to
+	Part      *messagePartRecord `json:"part,omitempty"`      // a message_part patch's payload, or a reply_stream piece
+	Receipt   string             `json:"receipt,omitempty"`
+	// Stream opens a reply_stream; Call and Result are its other pieces, and
+	// Output beside CallID is a chunk of that call's output.
+	Stream *streamHeadRecord `json:"stream,omitempty"`
+	Call   *toolCallRecord   `json:"call,omitempty"`
+	Result *bool             `json:"result,omitempty"`
+	// PreviewBytes says how much of a tool_output the call's tool_stream lines
+	// already hold; Output is what comes after that.
+	PreviewBytes  int    `json:"previewBytes,omitempty"`
+	Output        string `json:"output,omitempty"`
+	OutputLatency string `json:"outputLatency,omitempty"`
 	// SpillRef rides the patch so a result the turn boundary spilled keeps
 	// naming its complete copy after a reload.
 	SpillRef    string             `json:"spillRef,omitempty"`
 	Failed      bool               `json:"failed,omitempty"`
 	Attachments []attachmentRecord `json:"attachments,omitempty"`
+	// Completion is a completion line's finish, and Receipts the finishes a
+	// completion_read line says the room has read.
+	Completion *valueobject.Completion         `json:"completion,omitempty"`
+	Receipts   []valueobject.CompletionReceipt `json:"receipts,omitempty"`
+}
+
+// streamHeadRecord is what the first line of a reply_stream knows about the
+// reply beside its id.
+type streamHeadRecord struct {
+	Author    authorRecord `json:"author"`
+	CreatedAt time.Time    `json:"createdAt"`
+}
+
+// streamedRecord says what a message line leaves to the reply_stream lines
+// before it: the first Content bytes of its content and its first Parts parts,
+// the last of which goes on with Tail.
+type streamedRecord struct {
+	Content int    `json:"content,omitempty"`
+	Parts   int    `json:"parts,omitempty"`
+	Tail    string `json:"tail,omitempty"`
 }
 
 type messageRecord struct {
-	ID       string `json:"id"`
-	Role     string `json:"role"`
-	Content  string `json:"content"`
-	UserType string `json:"userType,omitempty"`
+	ID      string `json:"id"`
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	// Streamed marks a reply that was written while it streamed. Hydration
+	// resolves it, so no reader past the line stream sees one.
+	Streamed *streamedRecord `json:"streamed,omitempty"`
+	UserType string          `json:"userType,omitempty"`
 	// Relay is a relayed prompt's provenance: who asked. Its own record, never
 	// text inside Content — the head is rendered at request time.
 	Relay *relayRecord `json:"relay,omitempty"`
@@ -493,13 +525,17 @@ type toolCallRecord struct {
 	Title string `json:"title,omitempty"`
 	// Kind is the ACP kind that call reported (read, edit, execute, …) — the
 	// same kind of additive, display-only field.
-	Kind          string `json:"kind,omitempty"`
-	Input         string `json:"input"`
-	Output        string `json:"output,omitempty"`
-	OutputSet     bool   `json:"outputSet,omitempty"`
-	Failed        bool   `json:"failed,omitempty"`
-	OutputLatency string `json:"outputLatency,omitempty"`
-	OutputBudget  int    `json:"outputBudget,omitempty"`
+	Kind  string `json:"kind,omitempty"`
+	Input string `json:"input"`
+	// StreamedInput and StreamedOutput say what a streamed reply's line leaves
+	// to its reply_stream: the whole input, and the output's first bytes.
+	StreamedInput  bool   `json:"streamedInput,omitempty"`
+	StreamedOutput int    `json:"streamedOutput,omitempty"`
+	Output         string `json:"output,omitempty"`
+	OutputSet      bool   `json:"outputSet,omitempty"`
+	Failed         bool   `json:"failed,omitempty"`
+	OutputLatency  string `json:"outputLatency,omitempty"`
+	OutputBudget   int    `json:"outputBudget,omitempty"`
 	// SpillRef is the marker suffix naming where an oversized result's
 	// complete output was written — absent on calls that never spilled.
 	SpillRef          string             `json:"spillRef,omitempty"`

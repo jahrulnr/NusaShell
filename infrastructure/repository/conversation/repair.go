@@ -33,6 +33,7 @@ func (r *ConversationRepository) RepairOrphan(ctx context.Context, convID string
 		return err
 	}
 	defer unlock()
+	r.forgetTail(convID)
 	meta, err := r.readMetaUnvalidated(convID)
 	if err != nil {
 		return err
@@ -68,11 +69,20 @@ func (r *ConversationRepository) RepairOrphan(ctx context.Context, convID string
 	if !bytes.Equal(joinLines(orphanLines), orphanRaw) {
 		return fmt.Errorf("repair %s: orphan segment has incomplete lines", convID)
 	}
+	// Compact seals a message together with its patches and its stream lines.
+	// The messages are what tells the two crash windows apart.
+	var orphanMessages [][]byte
 	for _, line := range orphanLines {
 		var record lineRecord
-		if err := json.Unmarshal(line, &record); err != nil || record.Type != lineMessage {
-			return fmt.Errorf("repair %s: orphan segment contains a non-message line", convID)
+		if err := json.Unmarshal(line, &record); err != nil || !knownLine(record.Type) {
+			return fmt.Errorf("repair %s: orphan segment contains an unknown line", convID)
 		}
+		if record.Type == lineMessage {
+			orphanMessages = append(orphanMessages, line)
+		}
+	}
+	if len(orphanMessages) == 0 {
+		return fmt.Errorf("repair %s: orphan segment has no valid message lines", convID)
 	}
 	// Compact copies a prefix of active message lines verbatim. If those
 	// lines still lead active, the orphan is a duplicate from window W1.
@@ -94,17 +104,17 @@ func (r *ConversationRepository) RepairOrphan(ctx context.Context, convID string
 			return fmt.Errorf("repair %s: corrupt active line: %w", convID, err)
 		}
 		if record.Type != lineMessage {
-			continue // Compact moves interleaved patch lines to the new tail
+			continue
 		}
-		if !bytes.Equal(line, orphanLines[matched]) {
+		if !bytes.Equal(line, orphanMessages[matched]) {
 			break
 		}
 		matched++
-		if matched == len(orphanLines) {
+		if matched == len(orphanMessages) {
 			break
 		}
 	}
-	duplicate := matched == len(orphanLines)
+	duplicate := matched == len(orphanMessages)
 	if duplicate {
 		if action != drepo.RepairDiscardDuplicate {
 			return fmt.Errorf("repair %s: orphan duplicates active prefix; use discard-duplicate", convID)
@@ -125,22 +135,15 @@ func (r *ConversationRepository) RepairOrphan(ctx context.Context, convID string
 	if err != nil {
 		return fmt.Errorf("repair %s: read existing history: %w", convID, err)
 	}
-	seen := make(map[string]struct{}, len(existing)+len(orphanLines))
+	seen := make(map[string]struct{}, len(existing))
 	for _, message := range existing {
 		seen[message.ID()] = struct{}{}
 	}
-	for _, line := range orphanLines {
-		var record lineRecord
-		if err := json.Unmarshal(line, &record); err != nil {
-			return fmt.Errorf("repair %s: decode orphan message: %w", convID, err)
-		}
-		if record.Data == nil {
-			return fmt.Errorf("repair %s: orphan message line has no envelope", convID)
-		}
-		message, err := decodeMessage(*record.Data)
-		if err != nil {
-			return fmt.Errorf("repair %s: decode orphan message: %w", convID, err)
-		}
+	recovered, err := messagesFromLines(orphanLines)
+	if err != nil {
+		return fmt.Errorf("repair %s: decode orphan message: %w", convID, err)
+	}
+	for _, message := range recovered {
 		if _, exists := seen[message.ID()]; exists {
 			return fmt.Errorf("repair %s: orphan message %s already exists in history; partial overlap requires manual reconciliation — stop the app, back up the room, then inspect its files or restore from backup", convID, message.ID())
 		}
@@ -189,6 +192,7 @@ func (r *ConversationRepository) RepairRewrite(ctx context.Context, convID strin
 		return err
 	}
 	defer unlock()
+	r.forgetTail(convID)
 	meta, err := r.readMetaUnvalidated(convID)
 	if err != nil {
 		return err
@@ -237,7 +241,7 @@ func (r *ConversationRepository) RepairRewrite(ctx context.Context, convID strin
 		if err := json.Unmarshal(line, &record); err != nil {
 			return fmt.Errorf("repair %s: rewrite payload has a corrupt line: %w", convID, err)
 		}
-		if record.Type != lineMessage && record.Type != lineToolOutput && record.Type != lineDelivery && record.Type != lineMessagePart {
+		if !knownLine(record.Type) {
 			return fmt.Errorf("repair %s: rewrite payload has an unknown line type %q", convID, record.Type)
 		}
 		lines = append(lines, line)

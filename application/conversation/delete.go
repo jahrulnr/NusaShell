@@ -62,7 +62,7 @@ func (app *ConversationApp) DeleteReport(ctx context.Context, convID string, req
 	if info, ierr := deps.Convs.Info(ctx, convID); ierr == nil {
 		report.Messages = info.MessageCount
 	}
-	app.forgetCompletions(convID)
+	app.forgetCompletionState(convID)
 	app.mu.Lock()
 	delete(app.arrivals, convID)
 	delete(app.queued, convID)

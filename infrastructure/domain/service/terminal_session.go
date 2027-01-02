@@ -105,7 +105,7 @@ type TerminalSession interface {
 // record a model reads is rendered from these fields, and the wake it may trigger
 // is a separate, rate-limited trigger. One completion, one record, ever.
 // Completion is one asynchronous finish a room has not read yet. It is the
-// value object itself: the sidecar that keeps it durable, the record a turn
+// value object itself: the history line that keeps it, the record a turn
 // renders, and the session watcher that reports it all name one type.
 type Completion = valueobject.Completion
 

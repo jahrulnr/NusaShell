@@ -89,6 +89,11 @@ func FileMigrationSteps() []filemigration.Step {
 			Name:    "transcript_snapshot_takeout",
 			Apply:   migrateTranscriptSnapshotTakeout,
 		},
+		{
+			Version: 14,
+			Name:    "one_history",
+			Apply:   migrateOneHistory,
+		},
 	}
 }
 

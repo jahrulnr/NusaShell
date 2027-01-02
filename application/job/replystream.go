@@ -1,10 +1,13 @@
 package job
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/entity"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
@@ -14,325 +17,392 @@ import (
 	apperror "github.com/jahrulnr/nusashell/infrastructure/error"
 )
 
-// replyStream is one turn step's durable shadow (#302): every
-// client-visible transcript event is appended to the room's stream
-// journal — synced before the event may publish — under one provisional
-// message id the canonical commit later reuses. The caller serializes all
-// access; the recorder never touches the Conversation aggregate itself
-// (ADR-0008), only the storage port.
+const (
+	// streamFlushAfter is how long streamed text may wait in memory before it
+	// is written: what a killed process can lose of what the owner watched.
+	// Writing every token instead costs a disk write of several kilobytes for
+	// a few characters, and one line each in the history forever.
+	streamFlushAfter = time.Second
+	// streamFlushBytes writes a fast stream earlier, so the wait never holds
+	// much.
+	streamFlushBytes = 64 << 10
+)
+
+// previewCutNote ends a recording that reached drepo.MaxCallPreview. Only an
+// interrupted call shows it: a finished one has its whole result.
+const previewCutNote = "\n[the rest of this output was not recorded]"
+
+// replyStream writes one step's reply into the room's history while it streams
+// (ADR-0031), under the id the finished message will have. The caller
+// serializes record; the recorder's own lock covers its flush timer. It never
+// touches the Conversation aggregate (ADR-0008), only the storage port.
 //
-// Once a journal write fails the recorder latches: s.err suppresses every
-// later event and persist refuses the canonical write, because publishing
-// output the journal never kept would claim a durability that does not
-// exist. Control events — status, finished, requests, clock — carry no
-// transcript data and pass through untouched until that latch; an event
-// that carries its canonical transcript part (media, plan, a resolved
-// approval or elicitation, a steer fold) is durable like any other.
+// Streamed text is published at once and written within streamFlushAfter. What
+// the owner decided or wrote, and media, which cannot be made again for free,
+// is written before it may publish.
+//
+// Once a write fails the recorder latches: every later event is suppressed, the
+// attempt is cut through onFail, and persist refuses the canonical message,
+// because a reply with a hole in it must not pass for the whole.
 type replyStream struct {
-	store   drepo.Conversation
-	convID  string
-	head    drepo.ReplyStreamHead
+	store  drepo.Conversation
+	convID string
+	head   drepo.ReplyStreamHead
+	// started says the client saw something of this reply, so the attempt can
+	// no longer be thrown away and repeated.
 	started bool
+
+	mu      sync.Mutex
+	onFail  func()
 	err     error
+	written bool // the stream has lines in the history
+	done    bool // its message landed: nothing may follow
+	waiting []waitingPiece
+	size    int
+	timer   *time.Timer
+	// recorded counts each call's output against drepo.MaxCallPreview.
+	recorded map[string]int
+}
+
+// waitingPiece is a piece not yet written; text is its growing end.
+type waitingPiece struct {
+	drepo.ReplyStreamPiece
+	text []byte
 }
 
 func newReplyStream(store drepo.Conversation, convID string, author valueobject.Author) *replyStream {
-	return &replyStream{
-		store:  store,
-		convID: convID,
-		head:   drepo.ReplyStreamHead{Author: author},
-	}
+	return &replyStream{store: store, convID: convID, head: drepo.ReplyStreamHead{Author: author}}
 }
 
-// newToolReplyStream opens the tool-preview shadow (#302): the journal
-// records one pending call's streamed output chunks against the existing
-// owner message they preview — MessageID, author, and CreatedAt come from
-// that message verbatim, so a crash mid-tool patches the same call the
-// live turn would have settled. Only CallID output pieces are journaled;
-// the call's terminal result stays canonical-only.
+// newToolReplyStream records one pending call's live output beside the message
+// that owns the call, so a crash mid-tool leaves evidence on that call. Its
+// result is stored by the call's own patch.
 func newToolReplyStream(store drepo.Conversation, convID string, owner entity.Message, callID string) *replyStream {
-	return &replyStream{
-		store:  store,
-		convID: convID,
-		head: drepo.ReplyStreamHead{
-			MessageID:  owner.ID(),
-			Author:     owner.Author(),
-			CreatedAt:  owner.CreatedAt(),
-			ToolCallID: callID,
-		},
-	}
+	return &replyStream{store: store, convID: convID, head: drepo.ReplyStreamHead{
+		MessageID:  owner.ID(),
+		Author:     owner.Author(),
+		CreatedAt:  owner.CreatedAt(),
+		ToolCallID: callID,
+	}}
 }
 
-// record journals one turn event and reports whether it may publish. A
-// durable event returns true only after its Begin/Append landed; control
-// and empty events always may. The first durable event mints the
-// provisional identity — a throwaway assistant message supplies the id
-// and start time the head, the interrupted projection, and the canonical
-// reply all share.
+// cutWith names what to cancel when a write fails outside record.
+func (s *replyStream) cutWith(cancel func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onFail = cancel
+}
+
+// failure is the storage error that ended the recording, if one did.
+func (s *replyStream) failure() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+// record takes one turn event and reports whether it may publish. Control
+// events carry no transcript data and pass until a write has failed.
 func (s *replyStream) record(ctx context.Context, ev event.TurnEvent) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.err != nil {
 		return false
 	}
 	var piece drepo.ReplyStreamPiece
-	durable := true
-	// An event carrying its canonical transcript part journals that part
-	// verbatim — the resolved approval/elicitation and steer folds land
-	// here, as do media and plan — the same bytes finish assembly would
-	// append, so recovery rebuilds them without a second definition.
+	first := false
+	// An event carrying its canonical transcript part records that part
+	// verbatim — the same value finish assembly would append, so recovery
+	// rebuilds it without a second definition.
 	if part, ok := ev.TranscriptPart(); ok {
 		piece.Part = &part
+		first = part.Kind != entity.MessagePartPlan
 	} else {
 		switch ev.Kind() {
 		case enum.TurnEventDelta:
-			if ev.Delta() == "" {
-				durable = false
-			} else {
-				part := entity.MessagePart{Kind: entity.MessagePartText, Text: ev.Delta()}
-				piece.Part = &part
-			}
+			piece.Part = &entity.MessagePart{Kind: entity.MessagePartText, Text: ev.Delta()}
 		case enum.TurnEventReasoning, enum.TurnEventReasoningSummary:
-			if ev.Delta() == "" {
-				durable = false
-			} else {
-				part := entity.MessagePart{Kind: entity.MessagePartReasoning, Text: ev.Delta()}
-				piece.Part = &part
-			}
+			piece.Part = &entity.MessagePart{Kind: entity.MessagePartReasoning, Text: ev.Delta()}
 		case enum.TurnEventToolCall:
 			call := ev.ToolCall()
 			piece.Call = &call
 		case enum.TurnEventToolOutput:
-			if ev.Delta() == "" {
-				durable = false
-			} else {
-				piece.CallID = ev.ToolCall().ID()
-				piece.Output = ev.Delta()
-			}
+			piece.CallID, piece.Output = ev.ToolCall().ID(), ev.Delta()
 		case enum.TurnEventToolResult:
 			failed := ev.ToolFailed()
-			piece.CallID = ev.ToolCall().ID()
-			piece.Result = &failed
+			piece.CallID, piece.Result = ev.ToolCall().ID(), &failed
 		default:
-			durable = false
+			return true
+		}
+		if piece.Call == nil && piece.Result == nil && ev.Delta() == "" {
+			return true
 		}
 	}
-	if !durable {
-		return true
-	}
-	// Journal I/O rides a detached context: a cancel landing mid-stream
-	// must not drop output the owner already watched arrive.
-	jctx := context.WithoutCancel(ctx)
-	if !s.started {
-		if s.head.MessageID == "" {
-			// Reply mode mints the provisional identity lazily; a tool
-			// preview head already names its existing owner message.
-			seed, err := entity.NewMessage(enum.RoleAssistant, "")
-			if err != nil {
-				s.err = apperror.New(500, "could not save streamed output", err)
-				return false
-			}
-			s.head.MessageID = seed.ID()
-			s.head.CreatedAt = seed.CreatedAt()
-		}
-		if err := s.store.BeginReplyStream(jctx, s.convID, s.head, piece); err != nil {
-			s.err = apperror.New(500, "could not save streamed output", err)
+	if s.head.MessageID == "" {
+		// A throwaway message supplies the id and start time that the stream,
+		// the interrupted projection, and the finished reply all share.
+		seed, err := entity.NewMessage(enum.RoleAssistant, "")
+		if err != nil {
+			s.fail(err)
 			return false
 		}
-		s.started = true
-		return true
+		s.head.MessageID, s.head.CreatedAt = seed.ID(), seed.CreatedAt()
 	}
-	if err := s.store.AppendReplyStream(jctx, s.convID, piece); err != nil {
-		s.err = apperror.New(500, "could not save streamed output", err)
-		return false
+	s.started = true
+	s.wait(piece)
+	if first || s.size >= streamFlushBytes {
+		s.flush(ctx, false)
+		return s.err == nil
+	}
+	if s.timer == nil && len(s.waiting) > 0 {
+		ctx = context.WithoutCancel(ctx)
+		s.timer = time.AfterFunc(streamFlushAfter, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.timer = nil
+			if s.err != nil || s.done {
+				return
+			}
+			s.flush(ctx, false)
+			if s.err != nil && s.onFail != nil {
+				s.onFail()
+			}
+		})
 	}
 	return true
 }
 
-// persist commits the turn's canonical assistant message. When the
-// journal streamed, the message takes the reserved id so the idempotent
-// commit reconciles against it — author and createdAt stay the runtime
-// message's own. The journal is deliberately not cleared here: the
-// caller clears it only after the normal outcome save lands, so a crash
-// between the two still leaves the evidence. With nothing durable
-// recorded the ordinary append path runs unchanged; a latched journal
-// error refuses the write entirely — an unfiltered canonical message
-// would claim durability the journal never kept.
-func (s *replyStream) persist(ctx context.Context, msg *entity.Message) error {
+// wait queues a piece, joining it to the one it continues.
+func (s *replyStream) wait(p drepo.ReplyStreamPiece) {
+	if p.Output != "" {
+		had := s.recorded[p.CallID]
+		if had >= drepo.MaxCallPreview {
+			return
+		}
+		if s.recorded == nil {
+			s.recorded = map[string]int{}
+		}
+		if room := drepo.MaxCallPreview - had; len(p.Output) > room {
+			p.Output = strings.ToValidUTF8(p.Output[:room], "") + previewCutNote
+			s.recorded[p.CallID] = drepo.MaxCallPreview
+		} else {
+			s.recorded[p.CallID] += len(p.Output)
+		}
+	}
+	if p.Call != nil {
+		// An agent describes a call again as it learns more; the newest
+		// description is the one that counts.
+		for i := range s.waiting {
+			if c := s.waiting[i].Call; c != nil && c.ID() == p.Call.ID() {
+				s.waiting[i].Call = p.Call
+				return
+			}
+		}
+	}
+	w := waitingPiece{ReplyStreamPiece: p}
+	runs := p.Part != nil && (p.Part.Kind == entity.MessagePartText || p.Part.Kind == entity.MessagePartReasoning)
+	if runs {
+		w.text = []byte(p.Part.Text)
+	} else if p.Output != "" {
+		w.text = []byte(p.Output)
+	}
+	s.size += len(w.text)
+	if n := len(s.waiting); n > 0 && len(w.text) > 0 {
+		last := &s.waiting[n-1]
+		if runs && last.text != nil && last.Part != nil && last.Part.Kind == p.Part.Kind ||
+			p.Output != "" && last.text != nil && last.Part == nil && last.CallID == p.CallID {
+			last.text = append(last.text, w.text...)
+			return
+		}
+	}
+	s.waiting = append(s.waiting, w)
+}
+
+// flush writes what waits as one synced append. A character cut in half by a
+// chunk border stays behind for its other half, unless all is asked for.
+// Callers hold the lock.
+func (s *replyStream) flush(ctx context.Context, all bool) {
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.err != nil || s.done || len(s.waiting) == 0 {
+		return
+	}
+	pieces := make([]drepo.ReplyStreamPiece, 0, len(s.waiting))
+	var left []waitingPiece
+	for i, w := range s.waiting {
+		p := w.ReplyStreamPiece
+		if w.text != nil {
+			text := w.text
+			if cut := halfRune(text); cut < len(text) && i == len(s.waiting)-1 && !all {
+				rest := w
+				rest.text = bytes.Clone(text[cut:])
+				left = []waitingPiece{rest}
+				text = text[:cut]
+			}
+			if len(text) == 0 {
+				continue
+			}
+			if p.Part != nil {
+				part := *p.Part
+				part.Text = string(text)
+				p.Part = &part
+			} else {
+				p.Output = string(text)
+			}
+		}
+		pieces = append(pieces, p)
+	}
+	if len(pieces) == 0 {
+		return
+	}
+	// Storage rides a detached context: a cancel landing mid-stream must not
+	// drop output the owner already watched arrive.
+	ctx = context.WithoutCancel(ctx)
+	var err error
+	if s.written {
+		err = s.store.AppendReplyStream(ctx, s.convID, s.head, pieces)
+	} else {
+		err = s.store.BeginReplyStream(ctx, s.convID, s.head, pieces)
+	}
+	if err != nil {
+		s.fail(err)
+		return
+	}
+	s.written = true
+	s.waiting, s.size = left, 0
+	for _, w := range left {
+		s.size += len(w.text)
+	}
+}
+
+// halfRune is where an unfinished character at the end of b starts, len(b)
+// when there is none.
+func halfRune(b []byte) int {
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if c := b[len(b)-i]; utf8.RuneStart(c) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				return len(b) - i
+			}
+			break
+		}
+	}
+	return len(b)
+}
+
+func (s *replyStream) fail(err error) {
+	s.err = apperror.New(500, "could not save streamed output", err)
+}
+
+// finish runs the write that closes the stream. What still waits is part of
+// it, so nothing is written twice; only when it fails is the rest kept as the
+// evidence it then is.
+func (s *replyStream) finish(ctx context.Context, commit func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.err != nil {
 		return s.err
 	}
-	if s.head.ToolCallID != "" {
-		// A tool preview journal shadows output chunks on an existing
-		// message — there is no assistant reply for it to commit.
-		return errors.New("tool preview stream has no assistant message to persist")
-	}
-	if !s.started {
-		_, err := s.store.AppendMessage(ctx, s.convID, *msg)
+	if err := commit(); err != nil {
+		s.flush(ctx, true)
 		return err
 	}
-	msg.SetID(s.head.MessageID)
-	_, err := s.store.PersistStreamMessage(ctx, s.convID, *msg)
-	return err
-}
-
-// streamCall is one call's recovery state: the latest introduction's
-// metadata plus the output chunks and terminal verdict accumulated
-// separately, so a repeated introduction updates identity without
-// touching evidence already journaled.
-type streamCall struct {
-	call   entity.ToolCall
-	output strings.Builder
-	result *bool
-}
-
-// clear drops the room's journal once its content is canonical. It is a
-// no-op for a stream that never began, and rides a detached context: the
-// journal is evidence until the canonical commit lands, and a dead turn
-// ctx must not strand it.
-func (s *replyStream) clear(ctx context.Context) error {
-	if !s.started {
-		return nil
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
 	}
-	return s.store.ClearStreamJournal(context.WithoutCancel(ctx), s.convID)
+	s.done, s.waiting, s.size = true, nil, 0
+	return nil
 }
 
-// readInterruptedReply reads the room's journal and projects it into the
-// interrupted assistant reply a dead or failed turn leaves behind — the
-// same identity a live persist would have used, every call closed
-// honestly. It persists nothing and clears nothing: callers own those
-// writes. A missing, empty, or torn-to-nothing journal reports ok=false;
-// a read error reports the error and keeps the file.
-func readInterruptedReply(ctx context.Context, store drepo.ReplyStreams, convID string, cause enum.InterruptCause) (entity.Message, bool, error) {
-	head, pieces, err := store.ReadReplyStream(ctx, convID)
+// persist commits the turn's canonical assistant message under the stream's
+// id — author and createdAt stay the message's own. A reply short enough to
+// have left no line is one ordinary append.
+func (s *replyStream) persist(ctx context.Context, msg *entity.Message) error {
+	if s.head.ToolCallID != "" {
+		// A tool recording belongs to a message that is already stored.
+		return errors.New("tool preview stream has no assistant message to persist")
+	}
+	return s.finish(ctx, func() error {
+		if s.head.MessageID != "" {
+			msg.SetID(s.head.MessageID)
+		}
+		if !s.written {
+			_, err := s.store.AppendMessage(ctx, s.convID, *msg)
+			return err
+		}
+		_, err := s.store.PersistStreamMessage(ctx, s.convID, *msg)
+		return err
+	})
+}
+
+// stored writes everything recorded so far and reads the stream back, ok=false
+// when it holds nothing.
+func (s *replyStream) stored(ctx context.Context) (drepo.ReplyStream, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flush(ctx, true)
+	if s.err != nil {
+		return drepo.ReplyStream{}, false, s.err
+	}
+	open, err := s.store.OpenReplyStreams(ctx, s.convID)
 	if err != nil {
+		return drepo.ReplyStream{}, false, err
+	}
+	for _, o := range open {
+		if o.Head.MessageID == s.head.MessageID && o.Head.ToolCallID == s.head.ToolCallID {
+			return o, true, nil
+		}
+	}
+	return drepo.ReplyStream{}, false, nil
+}
+
+// interrupted projects what was recorded into the interrupted assistant reply
+// a dead or failed turn leaves behind. It commits nothing: callers own that.
+func (s *replyStream) interrupted(ctx context.Context, cause enum.InterruptCause) (entity.Message, bool, error) {
+	o, ok, err := s.stored(ctx)
+	if err != nil || !ok {
 		return entity.Message{}, false, err
 	}
-	if len(pieces) == 0 {
-		return entity.Message{}, false, nil
-	}
-	if head.ToolCallID != "" {
-		return entity.Message{}, false, fmt.Errorf("stream journal %s: tool preview journal is not an assistant reply", convID)
-	}
-	msg, err := projectInterruptedReply(head, pieces, cause)
+	msg, err := projectInterruptedReply(o, cause)
 	if err != nil {
 		return entity.Message{}, false, err
 	}
 	return msg, true, nil
 }
 
-// projectInterruptedReply folds journaled pieces into the interrupted
-// assistant reply they describe — the pure half of readInterruptedReply,
-// shared with the boot recovery's read-once dispatch.
-func projectInterruptedReply(head drepo.ReplyStreamHead, pieces []drepo.ReplyStreamPiece, cause enum.InterruptCause) (entity.Message, error) {
-	var content strings.Builder
-	var parts []entity.MessagePart
-	calls := map[string]*streamCall{}
-	var callOrder []string
-	curKind, planIdx := "", -1
-	var curText strings.Builder
-	flush := func() {
-		if curText.Len() == 0 {
-			return
-		}
-		parts = append(parts, entity.MessagePart{Kind: curKind, Text: curText.String()})
-		curText.Reset()
-	}
-	for _, piece := range pieces {
-		switch {
-		case piece.Part != nil:
-			p := *piece.Part
-			switch p.Kind {
-			case entity.MessagePartText:
-				content.WriteString(p.Text)
-				if curKind == entity.MessagePartText {
-					curText.WriteString(p.Text)
-				} else {
-					flush()
-					curKind = entity.MessagePartText
-					curText.WriteString(p.Text)
-				}
-			case entity.MessagePartReasoning:
-				if curKind == entity.MessagePartReasoning {
-					curText.WriteString(p.Text)
-				} else {
-					flush()
-					curKind = entity.MessagePartReasoning
-					curText.WriteString(p.Text)
-				}
-			case entity.MessagePartPlan:
-				// A plan event carries the whole current plan: later
-				// updates rewrite the first plan part's text in place.
-				flush()
-				curKind = ""
-				if planIdx >= 0 {
-					parts[planIdx].Text = p.Text
-				} else {
-					planIdx = len(parts)
-					parts = append(parts, p)
-				}
-			default:
-				flush()
-				curKind = ""
-				parts = append(parts, p)
-			}
-		case piece.Call != nil:
-			flush()
-			curKind = ""
-			id := piece.Call.ID()
-			if st, ok := calls[id]; ok {
-				st.call = *piece.Call
-			} else {
-				calls[id] = &streamCall{call: *piece.Call}
-				callOrder = append(callOrder, id)
-				parts = append(parts, entity.MessagePart{Kind: entity.MessagePartToolCall, ToolCallID: id})
-			}
-		case piece.CallID != "":
-			st, ok := calls[piece.CallID]
-			if !ok {
-				return entity.Message{}, fmt.Errorf("stream journal: activity for unknown call %q", piece.CallID)
-			}
-			if piece.Output != "" {
-				st.output.WriteString(piece.Output)
-			}
-			if piece.Result != nil {
-				failed := *piece.Result
-				st.result = &failed
-			}
-		}
-	}
-	flush()
-
-	msg, err := entity.NewMessage(enum.RoleAssistant, content.String())
+// projectInterruptedReply folds a stream into the interrupted reply it
+// describes, every call closed honestly.
+func projectInterruptedReply(o drepo.ReplyStream, cause enum.InterruptCause) (entity.Message, error) {
+	folded, err := drepo.FoldReply(o.Pieces)
 	if err != nil {
 		return entity.Message{}, err
 	}
-	msg.SetID(head.MessageID)
-	msg.SetAuthor(head.Author)
-	msg.SetCreatedAt(head.CreatedAt)
+	msg, err := entity.NewMessage(enum.RoleAssistant, folded.Content)
+	if err != nil {
+		return entity.Message{}, err
+	}
+	msg.SetID(o.Head.MessageID)
+	msg.SetAuthor(o.Head.Author)
+	msg.SetCreatedAt(o.Head.CreatedAt)
 	msg.SetFinishReason(enum.FinishReasonInterrupted)
 	msg.SetInterruptCause(cause)
-	msg.SetParts(parts)
-	for _, id := range callOrder {
-		st := calls[id]
-		call := st.call
-		out := st.output.String()
-		if st.result == nil {
+	msg.SetParts(folded.Parts)
+	for _, c := range folded.Calls {
+		call, out := c.Call, c.Output
+		if c.Result == nil {
 			// Still open when the process died: terminal evidence, never
 			// executable — the stamp is what keeps #301's tail continuable
 			// and decision 8's no-rerun rule standing.
 			call.SetFailed(true)
-			marker := "interrupted"
-			if cause == enum.InterruptCauseDied {
-				marker = "interrupted — nusashell died before this tool finished"
-			}
 			if out != "" {
 				out += "\n"
 			}
-			out += marker
-			call.SetStoredOutput(out, "")
+			out += interruptedMarker(cause)
 		} else {
-			call.SetFailed(*st.result)
-			call.SetStoredOutput(out, "")
+			call.SetFailed(*c.Result)
 		}
+		call.SetStoredOutput(out, "")
 		if err := msg.AddToolCall(call); err != nil {
 			return entity.Message{}, err
 		}
@@ -340,110 +410,75 @@ func projectInterruptedReply(head drepo.ReplyStreamHead, pieces []drepo.ReplyStr
 	return msg, nil
 }
 
-// RecoverReplyStream materializes a room's pending reply journal into the
-// canonical assistant message after a hard death (#302). It runs before
-// death-settle and continuation eligibility: the recovered reply is what
-// the interrupted projection and the auto-continue tail read.
-//
-// The journal's head supplies the message id, author, and start time —
-// the same identity a live persist would have used — so a crash between
-// the canonical append and the journal clear reconciles by id instead of
-// duplicating. Canonical commit first, journal clear second: a crash
-// between them leaves the journal for the next boot, whose idempotent
-// persist finds the message already canonical and only clears. An
-// empty, missing, or torn-first journal is debris: it is cleared and
-// reports false; a read error leaves the file for the next boot and
-// fails the caller instead.
-func RecoverReplyStream(ctx context.Context, store drepo.Conversation, convID string, cause enum.InterruptCause) (bool, error) {
-	head, pieces, err := store.ReadReplyStream(ctx, convID)
-	if err != nil {
-		return false, err
+func interruptedMarker(cause enum.InterruptCause) string {
+	if cause == enum.InterruptCauseDied {
+		return "interrupted — nusashell died before this tool finished"
 	}
-	if len(pieces) == 0 {
-		if err := store.ClearStreamJournal(ctx, convID); err != nil {
-			return false, err
-		}
-		return false, nil
-	}
-	if head.ToolCallID != "" {
-		// Tool-preview journal: the patch lands on the call's existing
-		// owner message. The helper never clears — this entry clears
-		// exactly once, and only after the patch succeeded.
-		if _, err := recoverToolStream(ctx, store, convID, head, pieces, cause); err != nil {
-			return false, err
-		}
-		if err := store.ClearStreamJournal(ctx, convID); err != nil {
-			return true, err
-		}
-		return true, nil
-	}
-	msg, err := projectInterruptedReply(head, pieces, cause)
-	if err != nil {
-		return false, err
-	}
-	if _, err := store.PersistStreamMessage(ctx, convID, msg); err != nil {
-		return false, err
-	}
-	if err := store.ClearStreamJournal(ctx, convID); err != nil {
-		return true, err
-	}
-	return true, nil
+	return "interrupted"
 }
 
-// recoverToolStream commits a tool-preview journal onto the call it
-// shadowed (#302): the latest active message owning head.ToolCallID must
-// be head.MessageID's owner and an origin call — a reused id on a
-// different message is corruption, never a patch target, and nothing is
-// cleared. A call that already HasOutput is canonical truth: it is
-// returned as-is and no duplicate patch is written. Otherwise the
-// journaled chunks concatenate in arrival order, the interruption
-// marker closes them, the call is marked failed, and the canonical
-// patch lands through UpdateToolCallOutput on a detached context.
-func recoverToolStream(ctx context.Context, store drepo.Conversation, convID string, head drepo.ReplyStreamHead, pieces []drepo.ReplyStreamPiece, cause enum.InterruptCause) (entity.ToolCall, error) {
+// RecoverReplyStream turns the streams a room was left with into history: an
+// open reply becomes an interrupted assistant message, and a call's recording
+// becomes its failed output. It runs before anything reads the room's tail —
+// at boot for rooms the process died under, and when a turn starts, for a room
+// whose storage failed it earlier. Each write closes its stream, so a crash
+// between two of them leaves only the rest for the next run.
+func RecoverReplyStream(ctx context.Context, store drepo.Conversation, convID string, cause enum.InterruptCause) (bool, error) {
+	open, err := store.OpenReplyStreams(ctx, convID)
+	if err != nil {
+		return false, err
+	}
+	for i, o := range open {
+		if o.Head.ToolCallID != "" {
+			_, err = recoverToolStream(ctx, store, convID, o, cause)
+		} else {
+			var msg entity.Message
+			if msg, err = projectInterruptedReply(o, cause); err == nil {
+				_, err = store.PersistStreamMessage(ctx, convID, msg)
+			}
+		}
+		if err != nil {
+			return i > 0, err
+		}
+	}
+	return len(open) > 0, nil
+}
+
+// recoverStreams clears what an earlier turn could not save, before this one
+// reads the room. A room that does not exist yet has nothing.
+func (d Deps) recoverStreams(ctx context.Context, convID string) error {
+	_, err := RecoverReplyStream(ctx, d.Convs, convID, enum.InterruptCauseTransient)
+	if err != nil && apperror.As(err).StatusCode() == apperror.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+// recoverToolStream stores a call's recorded output as its failed result.
+func recoverToolStream(ctx context.Context, store drepo.Conversation, convID string, o drepo.ReplyStream, cause enum.InterruptCause) (entity.ToolCall, error) {
 	conv, err := store.Load(ctx, convID)
 	if err != nil {
 		return entity.ToolCall{}, err
 	}
-	var call entity.ToolCall
-	found := false
-	msgs := conv.Messages()
-	for i := len(msgs) - 1; i >= 0 && !found; i-- {
-		for _, tc := range msgs[i].ToolCalls() {
-			if tc.ID() != head.ToolCallID {
-				continue
-			}
-			if msgs[i].ID() != head.MessageID {
-				return entity.ToolCall{}, fmt.Errorf("stream journal %s: call %s belongs to message %s, not head owner %s", convID, head.ToolCallID, msgs[i].ID(), head.MessageID)
-			}
-			if tc.Type() != enum.TooltypeOrigin {
-				return entity.ToolCall{}, fmt.Errorf("stream journal %s: call %s on message %s is %s, not an origin call", convID, head.ToolCallID, head.MessageID, tc.Type())
-			}
-			call, found = tc, true
-			break
-		}
-	}
-	if !found {
-		return entity.ToolCall{}, fmt.Errorf("stream journal %s: no active message owns call %s", convID, head.ToolCallID)
-	}
-	if call.HasOutput() {
-		// The canonical patch already landed before the crash — the
-		// journal is debris the caller clears; nothing is appended twice.
-		return call, nil
-	}
 	var out strings.Builder
-	for _, p := range pieces {
+	for _, p := range o.Pieces {
 		out.WriteString(p.Output)
 	}
-	marker := "interrupted"
-	if cause == enum.InterruptCauseDied {
-		marker = "interrupted — nusashell died before this tool finished"
+	out.WriteString("\n" + interruptedMarker(cause))
+	for _, m := range conv.Messages() {
+		if m.ID() != o.Head.MessageID {
+			continue
+		}
+		for _, call := range m.ToolCalls() {
+			if call.ID() != o.Head.ToolCallID {
+				continue
+			}
+			if !call.HasOutput() {
+				call.SetFailed(true)
+				call.SetStoredOutput(out.String(), call.OutputLatency())
+			}
+			return call, store.UpdateToolCallOutput(context.WithoutCancel(ctx), convID, call)
+		}
 	}
-	out.WriteString("\n" + marker)
-	call.SetFailed(true)
-	call.SetStoredOutput(out.String(), call.OutputLatency())
-	jctx := context.WithoutCancel(ctx)
-	if err := store.UpdateToolCallOutput(jctx, convID, call); err != nil {
-		return entity.ToolCall{}, err
-	}
-	return call, nil
+	return entity.ToolCall{}, errors.New("tool stream: message " + o.Head.MessageID + " has no call " + o.Head.ToolCallID)
 }
