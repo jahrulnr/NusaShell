@@ -121,6 +121,9 @@ func sideRuntime(side valueobject.FusionSide) string {
 		}
 		return s
 	}
+	if b.Combo() != "" {
+		return "model combo " + b.Combo()
+	}
 	s := "model " + b.ProviderID() + "/" + b.ModelID()
 	if e := side.Effort(); !e.IsUnset() {
 		s += " · effort " + e.String()

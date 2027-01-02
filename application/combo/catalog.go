@@ -139,6 +139,53 @@ func (c *Catalog) Usable(ctx context.Context, id string, place dservice.ComboPla
 	return combo, usable, nil
 }
 
+// Names are the names of every stored combo, by id.
+func (c *Catalog) Names(ctx context.Context) (map[string]string, error) {
+	combos, err := c.store.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(combos))
+	for _, combo := range combos {
+		out[combo.ID()] = combo.Name()
+	}
+	return out, nil
+}
+
+// Name is how the owner knows a combo; its id when it cannot be read.
+func (c *Catalog) Name(ctx context.Context, id string) string {
+	if combo, err := c.store.Get(ctx, id); err == nil {
+		return combo.Name()
+	}
+	return id
+}
+
+// Alive reports whether a combo has a member that still exists, wherever it
+// may run.
+func (c *Catalog) Alive(ctx context.Context, id string) bool {
+	combo, err := c.store.Get(ctx, id)
+	if err != nil {
+		return false
+	}
+	members, err := c.Members(ctx, combo, dservice.ComboPlace{Agents: true})
+	return err == nil && slices.ContainsFunc(members, func(m Member) bool { return !m.Skip.Missing() })
+}
+
+// RefusedLocalOnly says why a combo cannot run in a project that uses local
+// models only; "" when a member can, or the combo cannot be read.
+func (c *Catalog) RefusedLocalOnly(ctx context.Context, id string) string {
+	combo, err := c.store.Get(ctx, id)
+	if err != nil {
+		return ""
+	}
+	place := dservice.ComboPlace{LocalModelsOnly: true}
+	members, err := c.Members(ctx, combo, place)
+	if err != nil {
+		return ""
+	}
+	return refusedText(combo.Name(), members, place)
+}
+
 // unavailable is the refusal of a combo with nobody left in a place.
 func unavailable(name string, members []Member, place dservice.ComboPlace) error {
 	cause := ErrAllRemoved

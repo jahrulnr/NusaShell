@@ -267,6 +267,9 @@ func localRefusalText(ctx context.Context, deps appjob.Deps, info drepo.Conversa
 		}
 		return ""
 	}
+	if info.ComboID != "" && deps.Combos != nil {
+		return deps.Combos.RefusedLocalOnly(ctx, info.ComboID)
+	}
 	if info.Kind().MirrorsAgentCommands() {
 		return refuse(applocalmodel.RefuseAgent, nil, entity.Model{})
 	}
@@ -284,6 +287,14 @@ func localRefusalText(ctx context.Context, deps appjob.Deps, info drepo.Conversa
 		}
 		for _, side := range []valueobject.FusionSide{f.Lead(), f.Sidekick()} {
 			b := side.Binding()
+			if b.Combo() != "" {
+				if deps.Combos != nil {
+					if text := deps.Combos.RefusedLocalOnly(ctx, b.Combo()); text != "" {
+						return text
+					}
+				}
+				continue
+			}
 			if b.Kind() == enum.RuntimeAgent {
 				return refuse(applocalmodel.RefuseAgent, nil, entity.Model{})
 			}
@@ -340,12 +351,45 @@ func decorateBindingHealth(ctx context.Context, deps appjob.Deps, rows []drepo.C
 		})
 	}
 	appjob.DecorateBindingHealth(rows, snap, deps.Models, channelRooms)
+	decorateComboHealth(ctx, deps, rows, channelRooms)
 	for i := range rows {
 		chatLinks := byRoom[rows[i].ID]
 		slices.SortStableFunc(chatLinks, func(a, b drepo.ChatLinkInfo) int { return a.Since.Compare(b.Since) })
 		rows[i].ChatLinks = chatLinks
 	}
 	return nil
+}
+
+// decorateComboHealth corrects the rows a model combo has a say in. A room on
+// a combo is well while one of its models exists, whatever became of the one
+// that served last; and a Threads role on a combo covers a room whose own
+// model is gone.
+func decorateComboHealth(ctx context.Context, deps appjob.Deps, rows []drepo.ConversationInfo, channelRooms map[string]bool) {
+	if deps.Combos == nil {
+		return
+	}
+	alive := map[string]bool{}
+	lives := func(id string) bool {
+		if _, ok := alive[id]; !ok {
+			alive[id] = deps.Combos.Alive(ctx, id)
+		}
+		return alive[id]
+	}
+	role := deps.Models.Threads
+	cover := valueobject.ComboOf(role.Provider, role.Model)
+	for i := range rows {
+		r := &rows[i]
+		if r.BindingStatus == enum.BindingOK {
+			continue
+		}
+		if r.ComboID != "" && lives(r.ComboID) {
+			r.BindingStatus, r.BindingFallback = enum.BindingOK, nil
+			continue
+		}
+		if cover != "" && r.BindingStatus != enum.BindingMissingAgent && !channelRooms[r.ID] && lives(cover) {
+			r.BindingFallback = &valueobject.BindingFallbackPreview{Role: "threads", ProviderID: role.Provider, ModelID: role.Model}
+		}
+	}
 }
 
 // History returns a ranged slice of the conversation's global message history.
@@ -656,6 +700,9 @@ func (app *ConversationApp) withPersona(ctx context.Context, convID string, a An
 		return a, err
 	}
 	a.Runtime = &b
+	if b.Combo() != "" {
+		return a, nil // each of its models brings its own settings
+	}
 	if e := p.Effort(); !e.IsUnset() && a.Effort == nil {
 		a.Effort = &e
 	}
@@ -697,8 +744,11 @@ func (app *ConversationApp) parkSelection(ctx context.Context, convID string, a 
 		if a.Effort != nil || a.Upstream != nil {
 			// The turn that applies a parked pick drops an effort or upstream it
 			// cannot take, so the refusal comes here, while the owner is present.
-			kind, err := parkedKind(ctx, deps, conv, a.Runtime != nil)
+			kind, comboID, err := parkedKind(ctx, deps, conv, a.Runtime != nil)
 			if err != nil {
+				return err
+			}
+			if err := appjob.ComboPickRefusal(comboID, a.Effort, a.Upstream, len(a.AgentOptions)); err != nil {
 				return err
 			}
 			if err := appjob.AgentPickRefusal(kind, a.Effort, a.Upstream); err != nil {
@@ -710,22 +760,23 @@ func (app *ConversationApp) parkSelection(ctx context.Context, convID string, a 
 	return deps.Convs.SavePendingSelection(ctx, convID, sel)
 }
 
-// parkedKind is the kind the next turn runs once a pick parks. bound says
+// parkedKind is the kind the next turn runs once a pick parks, and the combo
+// it runs on. bound says
 // the pick's own binding is already applied to conv, and then conv answers.
 // Otherwise a binding that already waits decides, and the room's own kind
 // answers when nothing waits. The parked binding's kind owns the pick.
-func parkedKind(ctx context.Context, deps appjob.Deps, conv *aggregate.Conversation, bound bool) (enum.Runtime, error) {
+func parkedKind(ctx context.Context, deps appjob.Deps, conv *aggregate.Conversation, bound bool) (kind enum.Runtime, comboID string, err error) {
 	if bound {
-		return conv.Runtime(), nil
+		return conv.Runtime(), conv.ComboID(), nil
 	}
 	waiting, ok, err := deps.Convs.PendingSelection(ctx, conv.ID())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if ok && waiting.Binding != nil && !waiting.Binding.IsZero() {
-		return waiting.Binding.Kind(), nil
+		return waiting.Binding.Kind(), waiting.Binding.Combo(), nil
 	}
-	return conv.Runtime(), nil
+	return conv.Runtime(), conv.ComboID(), nil
 }
 
 // Pending answers what the room waits to apply on its next turn.

@@ -770,7 +770,7 @@ func TestComboPlaceOfARoom(t *testing.T) {
 		"sandboxed":     {enum.EnvironmentLocal, valueobject.RoomMarks{Sandboxed: true}, false},
 		"SSH":           {enum.EnvironmentSSH, valueobject.RoomMarks{}, false},
 	} {
-		if got := d.comboPlace(t.Context(), tc.env, tc.marks, ""); got.Agents != tc.agents || got.LocalModelsOnly {
+		if got := d.ComboPlace(t.Context(), tc.env, tc.marks, ""); got.Agents != tc.agents || got.LocalModelsOnly {
 			t.Errorf("%s: place = %+v, want agents %v", name, got, tc.agents)
 		}
 	}

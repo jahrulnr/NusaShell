@@ -125,7 +125,14 @@ func (a *App) status(ctx context.Context, chat valueobject.ChatRef, convID strin
 	if info.Label != "" {
 		lines = append(lines, "Label: @"+info.Label)
 	}
-	if !rt.empty() {
+	switch {
+	case info.ComboID != "":
+		on := "Runs on: " + a.comboName(ctx, info.ComboID) + " (model combo)"
+		if info.ProviderID != "" || rt.Kind.MirrorsAgentCommands() {
+			on += ", last answered by " + rt.String()
+		}
+		lines = append(lines, on)
+	case !rt.empty():
 		lines = append(lines, "Runs on: "+rt.String())
 	}
 	if next, ok := a.peekNext(convID); ok {
@@ -133,6 +140,18 @@ func (a *App) status(ctx context.Context, chat valueobject.ChatRef, convID strin
 	}
 	lines = append(lines, "State: "+state)
 	a.reply(ctx, chat, strings.Join(lines, "\n"))
+}
+
+// comboName is how the owner knows a combo; its id when it is not listed.
+func (a *App) comboName(ctx context.Context, id string) string {
+	if choices, err := a.catalog.Choices(ctx); err == nil {
+		for _, c := range choices {
+			if c.Runtime.Combo != "" && c.Runtime.ModelID == id {
+				return c.Runtime.Combo
+			}
+		}
+	}
+	return id
 }
 
 // room shows or switches the thread this chat talks to.
@@ -217,13 +236,17 @@ func (a *App) use(ctx context.Context, chat valueobject.ChatRef, convID string, 
 }
 
 // useName is how a runtime is typed after /use: the agent id, the agent id
-// and model, or provider/model.
+// and model, provider/model, or combo/ with the combo's name, whose spaces
+// become dashes.
 func useName(r Runtime) string {
 	if r.Kind.MirrorsAgentCommands() {
 		if r.ModelID != "" {
 			return r.AgentID + "/" + r.ModelID
 		}
 		return r.AgentID
+	}
+	if r.Combo != "" {
+		return valueobject.ComboProviderID + "/" + strings.ToLower(strings.Join(strings.Fields(r.Combo), "-"))
 	}
 	return r.ProviderID + "/" + r.ModelID
 }

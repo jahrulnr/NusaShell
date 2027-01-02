@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	drepo "github.com/jahrulnr/nusashell/infrastructure/domain/repository"
@@ -22,14 +23,16 @@ import (
 type App struct {
 	store     drepo.Fusion
 	providers drepo.Provider
+	combos    *appcombo.Catalog
 	now       func() time.Time
 	mu        sync.Mutex // serializes read-modify-write per process
 }
 
 // New wires the use case. providers may be nil — away flags then stay
-// empty and the gate still refuses at run time.
-func New(store drepo.Fusion, providers drepo.Provider) *App {
-	return &App{store: store, providers: providers, now: time.Now}
+// empty and the gate still refuses at run time. combos answers the same for
+// a side that runs on a model combo.
+func New(store drepo.Fusion, providers drepo.Provider, combos *appcombo.Catalog) *App {
+	return &App{store: store, providers: providers, combos: combos, now: time.Now}
 }
 
 // Side is one side of a pair: its runtime — an agent (agentId, with the model
@@ -231,6 +234,12 @@ func (a *App) away(ctx context.Context, f *aggregate.Fusion) string {
 	worst := ""
 	for _, side := range []valueobject.FusionSide{f.Lead(), f.Sidekick()} {
 		b := side.Binding()
+		if b.Combo() != "" {
+			if a.combos != nil && worst == "" && a.combos.RefusedLocalOnly(ctx, b.Combo()) != "" {
+				worst = dservice.LocalModelCloudProvider.Away()
+			}
+			continue
+		}
 		if b.Kind() == enum.RuntimeAgent {
 			return string(dservice.LocalModelAgent)
 		}

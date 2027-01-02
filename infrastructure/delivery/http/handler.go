@@ -22,6 +22,7 @@ import (
 	httpbackup "github.com/jahrulnr/nusashell/infrastructure/delivery/http/backup"
 	httpboard "github.com/jahrulnr/nusashell/infrastructure/delivery/http/board"
 	httpboss "github.com/jahrulnr/nusashell/infrastructure/delivery/http/boss"
+	httpcombo "github.com/jahrulnr/nusashell/infrastructure/delivery/http/combo"
 	httpcontact "github.com/jahrulnr/nusashell/infrastructure/delivery/http/contact"
 	httpdesktop "github.com/jahrulnr/nusashell/infrastructure/delivery/http/desktop"
 	httpfusion "github.com/jahrulnr/nusashell/infrastructure/delivery/http/fusion"
@@ -154,6 +155,8 @@ type Deps struct {
 	Leaderboard httpleaderboard.Service
 	// Fusions manages lead–sidekick pairs; nil registers nothing.
 	Fusions httpfusion.Service
+	// Combos manages model combos; nil registers nothing.
+	Combos httpcombo.Service
 	// Browser shows threads' browser sessions; nil leaves the routes
 	// unregistered. BrowserWS upgrades the live view.
 	Browser   httpbrowser.Service
@@ -334,6 +337,7 @@ func NewHandler(d Deps) *gin.Engine {
 	httptelemetry.Register(api, d.Telemetry)
 	httpleaderboard.Register(api, d.Leaderboard)
 	httpfusion.Register(api, d.Fusions)
+	httpcombo.Register(api, d.Combos)
 	if d.Profile != nil {
 		httpprofile.Register(api, d.Profile)
 	}

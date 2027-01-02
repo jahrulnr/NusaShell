@@ -131,10 +131,18 @@ func (f *turnFact) bound(conv *aggregate.Conversation, providerID, modelID strin
 		model = modelID
 	}
 	f.fact.AgentID, f.fact.ProviderID, f.fact.ModelID = agent, prov, model
+	f.fact.ComboID = conv.ComboID()
 	f.fact.Runtime = conv.Runtime()
 	f.fact.BindingSource = enum.TurnBindingStored
 	if agent != f.storedAgent || prov != f.storedProv || model != f.storedModel {
 		f.fact.BindingSource = enum.TurnBindingOverride
+	}
+}
+
+// combo names the combo the turn runs on.
+func (f *turnFact) combo(ct *comboTurn) {
+	if f != nil && ct != nil {
+		f.fact.ComboName = ct.walk.Combo.Name()
 	}
 }
 

@@ -172,7 +172,7 @@ func BindRuntime(ctx context.Context, d Deps, conv *aggregate.Conversation, b Ru
 		if d.Combos == nil {
 			return apperror.New(503, "model combos unavailable", nil)
 		}
-		if _, _, err := d.Combos.Usable(ctx, id, d.comboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID())); err != nil {
+		if _, _, err := d.Combos.Usable(ctx, id, d.ComboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID())); err != nil {
 			return err
 		}
 		if err := conv.SetCombo(id); err != nil {
@@ -355,6 +355,9 @@ func (j *Annotate) Execute(execCtx context.Context) (err error) {
 			} else if err != nil {
 				return RoomMoveError(err, "invalid binding")
 			}
+		}
+		if err := ComboPickRefusal(conv.ComboID(), j.Effort, j.Upstream, len(j.AgentOptions)); err != nil {
+			return err
 		}
 		// Options after the rebind: binding another agent clears the old
 		// one's picks, and these belong to the agent the room now runs.

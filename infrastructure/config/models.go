@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // ModelsConfig assigns a model to each job the server does on its own
@@ -12,6 +13,9 @@ import (
 // (Chat instead falls back to the first agent, then the first provider;
 // Threads to the last model picked in that browser).
 type ModelsConfig struct {
+	// Threads, Chat, and Utility may also run on a model combo, stored as the
+	// provider "combo" and the combo's id.
+	//
 	// Threads is what a thread the owner starts in the WebUI begins on,
 	// on every device, until they pick another: an agent, a provider
 	// and model, or a fusion.
@@ -87,6 +91,25 @@ func (r ModelRole) Kind() enum.Runtime {
 	return ""
 }
 
+// Combo is the model combo the role names; "" when it names anything else.
+// A combo is stored in the provider and model leaves.
+func (r ModelRole) Combo() string { return valueobject.ComboOf(r.Provider, r.Model) }
+
+// ComboRoles names the roles that run on a model combo, as Settings → Models
+// labels them.
+func (c ModelsConfig) ComboRoles(id string) []string {
+	var out []string
+	for _, r := range []struct {
+		label string
+		role  ModelRole
+	}{{"New threads", c.Threads}, {"Chat channels", c.Chat}, {"Utility", c.Utility}} {
+		if id != "" && r.role.Combo() == id {
+			out = append(out, r.label)
+		}
+	}
+	return out
+}
+
 func (r *ModelRole) normalize() {
 	r.Agent = strings.TrimSpace(r.Agent)
 	r.Provider = strings.TrimSpace(r.Provider)
@@ -145,6 +168,9 @@ func (c ModelsConfig) validate() error {
 				if r.Provider == "" || r.Model == "" {
 					return fmt.Errorf("models.%s.effort needs a provider and model", name)
 				}
+				if r.Provider == valueobject.ComboProviderID {
+					return fmt.Errorf("models.%s.effort cannot be combined with a model combo; each of its models brings its own", name)
+				}
 			}
 		}
 	}
@@ -176,6 +202,9 @@ func (c ModelsConfig) validate() error {
 		}
 		if r.Agent != "" {
 			return fmt.Errorf("models.%s takes a provider and model, not an agent", name)
+		}
+		if r.Provider == valueobject.ComboProviderID {
+			return fmt.Errorf("models.%s takes a provider and model, not a model combo", name)
 		}
 		if r.Effort != "" && !r.Effort.IsUnset() {
 			return fmt.Errorf("models.%s does not take a reasoning effort", name)

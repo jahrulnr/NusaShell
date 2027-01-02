@@ -84,9 +84,9 @@ func (ct *comboTurn) handover(convID string) (entity.Message, bool) {
 	return *ct.line, true
 }
 
-// comboPlace is what the place a room's turn runs in allows a member. The
+// ComboPlace is what the place a room's turn runs in allows a member. The
 // project is passed because a new room joins it after its runtime is bound.
-func (d Deps) comboPlace(ctx context.Context, environment enum.Environment, marks valueobject.RoomMarks, projectID string) dservice.ComboPlace {
+func (d Deps) ComboPlace(ctx context.Context, environment enum.Environment, marks valueobject.RoomMarks, projectID string) dservice.ComboPlace {
 	place := dservice.ComboPlace{Agents: environment.RunsAgents() && marks.RunsOn(enum.RuntimeAgent)}
 	if projectID != "" && d.Projects != nil {
 		// A project that cannot be read keeps its content here, as the gate
@@ -375,6 +375,10 @@ func quotaWords(err error) bool {
 	text := strings.ToLower(apperror.As(err).Caused())
 	return slices.ContainsFunc([]string{"quota", "credit", "billing", "insufficient_balance", "payment"}, func(w string) bool { return strings.Contains(text, w) })
 }
+
+// ComboReasonOf reads the failure of a one-shot call to a combo's member: why
+// it did not answer, and false when another member would fare no better.
+func ComboReasonOf(err error) (enum.ComboReason, bool) { return comboReason(err) }
 
 // comboMovesOn reports whether a failed call ends only this member's part of
 // the turn. The loops ask it before they settle a failure, wait, or write one

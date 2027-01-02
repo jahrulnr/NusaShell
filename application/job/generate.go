@@ -26,7 +26,7 @@ type GeneratedText struct {
 // single instruction: no tools, no history, nothing persisted. The one-shot
 // runner (appconversation.RunText) is its only caller; convID only labels
 // the call.
-func (d Deps) GenerateText(ctx context.Context, convID, providerID, modelID, system, user string) (GeneratedText, error) {
+func (d Deps) GenerateText(ctx context.Context, convID, providerID, modelID string, effort enum.Effort, system, user string) (GeneratedText, error) {
 	if convID == "" {
 		// A call with no room of its own records no conversation: the
 		// scratch aggregate's generated id would read as a deleted thread.
@@ -50,6 +50,9 @@ func (d Deps) GenerateText(ctx context.Context, convID, providerID, modelID, sys
 	prov, model, svc, err := d.resolveProvider(ctx, convID, scratch, driver, providerID, modelID)
 	if err != nil {
 		return GeneratedText{}, err
+	}
+	if !effort.IsUnset() {
+		model.SetEffort(effort)
 	}
 	// A single answer from a model this app runs on this computer goes
 	// without the thinking a small model spends minutes on, unless the owner

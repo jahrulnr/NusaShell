@@ -614,7 +614,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 		if fresh {
 			marks = j.Opts.Marks
 		}
-		ct, err := d.startCombo(ctx, conv, d.comboPlace(ctx, conv.Environment(), marks, cmp.Or(j.Opts.Project, conv.ProjectID())), j.newAttachments(), func(next turnExecutor) {
+		ct, err := d.startCombo(ctx, conv, d.ComboPlace(ctx, conv.Environment(), marks, cmp.Or(j.Opts.Project, conv.ProjectID())), j.newAttachments(), func(next turnExecutor) {
 			ex, j.exec = next, next
 			j.setActive(next.snapshot(conv, "", ""))
 		})
@@ -622,6 +622,7 @@ func (j *Send) Execute(execCtx context.Context) (err error) {
 			return err
 		}
 		ctx = ct.bound(ctx)
+		fact.combo(ct)
 		fact.bound(conv, j.ProviderID, j.ModelID)
 		if ex, err = executorFor(conv.Runtime()); err != nil {
 			return err

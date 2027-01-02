@@ -91,7 +91,7 @@ func (d Deps) resolveHarnessWithFallback(ctx context.Context, convID string, con
 	if !interactive || !role.Assigned() || role.Agent != "" || role.Fusion != "" || role.Provider == "" || role.Model == "" {
 		return nil, model, nil, nil, err
 	}
-	fp, fm, fsvc, ferr := d.resolveProvider(ctx, convID, conv, driver, role.Provider, role.Model)
+	fp, fm, fsvc, ferr := d.resolveRole(ctx, convID, conv, driver, role)
 	if ferr != nil {
 		return nil, model, nil, nil, err
 	}
@@ -102,6 +102,32 @@ func (d Deps) resolveHarnessWithFallback(ctx context.Context, convID string, con
 		To:     valueobject.BindingEndpoint{ProviderID: fp.ID(), ModelID: fm.ID()},
 	}
 	return fp, fm, fsvc, record, nil
+}
+
+// resolveRole resolves the provider model a role stands in with. A role on a
+// model combo stands in with the first of its models that can be called.
+func (d Deps) resolveRole(ctx context.Context, convID string, conv *aggregate.Conversation, driver EnvironmentDriver, role config.ModelRole) (*aggregate.Provider, entity.Model, dservice.TextModelService, error) {
+	combo := valueobject.ComboOf(role.Provider, role.Model)
+	if combo == "" {
+		return d.resolveProvider(ctx, convID, conv, driver, role.Provider, role.Model)
+	}
+	if d.Combos == nil {
+		return nil, entity.Model{}, nil, apperror.New(503, "model combos unavailable", nil)
+	}
+	place := d.ComboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID())
+	place.Agents = false
+	_, members, err := d.Combos.Usable(ctx, combo, place)
+	if err != nil {
+		return nil, entity.Model{}, nil, err
+	}
+	for _, m := range members {
+		prov, model, svc, rerr := d.resolveProvider(ctx, convID, conv, driver, m.Binding().ProviderID(), m.Binding().ModelID())
+		if rerr == nil {
+			return prov, model, svc, nil
+		}
+		err = rerr
+	}
+	return nil, entity.Model{}, nil, err
 }
 
 // appendBindingFallbackNotice persists the one system line a fallback turn

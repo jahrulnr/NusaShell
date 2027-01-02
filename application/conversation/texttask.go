@@ -8,6 +8,8 @@ import (
 	"time"
 
 	appagent "github.com/jahrulnr/nusashell/application/agent"
+	appcombo "github.com/jahrulnr/nusashell/application/combo"
+	appjob "github.com/jahrulnr/nusashell/application/job"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	dservice "github.com/jahrulnr/nusashell/infrastructure/domain/service"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
@@ -42,6 +44,9 @@ type TextTarget struct {
 	// Model is the provider's model, or the agent's model pick ("" keeps
 	// the agent's own choice).
 	Model string
+	// Effort is the reasoning effort of a provider's model; unset keeps the
+	// model's own.
+	Effort enum.Effort
 	// AgentOptions are session-option selections applied over the agent's
 	// defaults. A mode among them is kept; without one the runner pins the
 	// most restrictive mode the agent offers.
@@ -108,8 +113,72 @@ func (app *ConversationApp) RunText(ctx context.Context, call TextCall) (TextAns
 		}
 		target = *call.Target
 	}
-	utility := call.Task.ServedByUtility()
-	if target.Agent != "" && utility {
+	if combo := valueobject.ComboOf(target.Provider, target.Model); combo != "" {
+		return app.comboText(ctx, call, combo)
+	}
+	answer, err := app.runTarget(ctx, call, target)
+	if err != nil {
+		return TextAnswer{}, utilityAgentError(call, target, err)
+	}
+	return answer, nil
+}
+
+// comboText runs a text task on a model combo (ADR-0028): each member gets
+// the task's own time limit, and the next one is asked when it fails.
+func (app *ConversationApp) comboText(ctx context.Context, call TextCall, comboID string) (TextAnswer, error) {
+	deps := app.depsSnapshot()
+	if deps.Combos == nil {
+		return TextAnswer{}, apperror.New(503, "model combos unavailable", nil)
+	}
+	projectID := ""
+	if call.ConversationID != "" {
+		info, err := deps.Convs.Info(ctx, call.ConversationID)
+		if err != nil && apperror.As(err).StatusCode() != apperror.StatusNotFound {
+			return TextAnswer{}, err
+		}
+		projectID = info.ProjectID
+	}
+	walk, err := deps.Combos.Start(ctx, comboID, deps.ComboPlace(ctx, enum.EnvironmentLocal, valueobject.RoomMarks{}, projectID), appcombo.Need{})
+	if err != nil {
+		return TextAnswer{}, err
+	}
+	for {
+		m, ok := walk.Next()
+		if !ok {
+			return TextAnswer{}, walk.Exhausted(err)
+		}
+		b := m.Binding()
+		target := TextTarget{Provider: b.ProviderID(), Model: b.ModelID(), Effort: m.Effort()}
+		if b.Kind() == enum.RuntimeAgent {
+			target = TextTarget{Agent: b.AgentID(), Model: b.AgentModel(), AgentOptions: m.Options()}
+		}
+		var answer TextAnswer
+		if answer, err = app.runTarget(ctx, call, target); err == nil {
+			return answer, nil
+		}
+		if ctx.Err() != nil {
+			return TextAnswer{}, err
+		}
+		reason, ok := appjob.ComboReasonOf(err)
+		switch {
+		case errors.Is(err, ErrUtilityBusy), !ok && b.Kind() == enum.RuntimeAgent:
+			// The one utility slot is taken, or the agent could not be run
+			// at all: another member is no worse off.
+			reason = enum.ComboFailed
+		case !ok && apperror.As(err).StatusCode() < 500:
+			// The provider or its model is gone, or its key does not resolve.
+			reason = enum.ComboCredential
+		case !ok:
+			return TextAnswer{}, err
+		}
+		walk.Failed(m, reason)
+	}
+}
+
+// runTarget runs a text task on one runtime and answers that runtime's own
+// error.
+func (app *ConversationApp) runTarget(ctx context.Context, call TextCall, target TextTarget) (TextAnswer, error) {
+	if target.Agent != "" && call.Task.ServedByUtility() {
 		if !utilityAgentSlot.TryLock() {
 			return TextAnswer{}, apperror.New(409, "the utility agent is busy — retry", ErrUtilityBusy)
 		}
@@ -127,7 +196,7 @@ func (app *ConversationApp) RunText(ctx context.Context, call TextCall) (TextAns
 	if target.Agent != "" {
 		answer, err = app.textAgent(ctx, parent, call, target, system)
 	} else {
-		out, genErr := app.depsSnapshot().GenerateText(ctx, call.ConversationID, target.Provider, target.Model, system, call.User)
+		out, genErr := app.depsSnapshot().GenerateText(ctx, call.ConversationID, target.Provider, target.Model, target.Effort, system, call.User)
 		err = genErr
 		if err == nil {
 			err = unusableFinish(out.Finish)
@@ -179,6 +248,15 @@ func (app *ConversationApp) textAgent(ctx, parent context.Context, call TextCall
 	}
 	app.recordAgentCall(ctx, call.ConversationID, target.Agent, attempted, call.Task.Purpose(), start, res, err)
 	if err != nil {
+		return TextAnswer{}, err
+	}
+	return TextAnswer{Text: res.Text, AgentID: res.AgentID, Model: res.Model}, nil
+}
+
+// utilityAgentError is what the caller of a text task reads when its runtime
+// failed.
+func utilityAgentError(call TextCall, target TextTarget, err error) error {
+	if target.Agent != "" {
 		// A configured utility agent that cannot serve is a broken role, not
 		// an upstream to retry around: the caller gets a bounded 409 and
 		// nothing falls back to another runtime. Cancellation, the time
@@ -186,13 +264,13 @@ func (app *ConversationApp) textAgent(ctx, parent context.Context, call TextCall
 		// keep their own answers; the cause stays wrapped for logs and the
 		// recorded row. A task that named its own agent passes the agent's
 		// error through: that is what the owner must read.
-		if !call.Task.ServedByUtility() || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		if !call.Task.ServedByUtility() || errors.Is(err, ErrUtilityBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 			errors.Is(err, errUnusableAnswer) || apperror.As(err).StatusCode() == 503 {
-			return TextAnswer{}, err
+			return err
 		}
-		return TextAnswer{}, apperror.New(409, fmt.Sprintf("the utility agent %q cannot serve — check Settings → Models", target.Agent), err)
+		return apperror.New(409, fmt.Sprintf("the utility agent %q cannot serve — check Settings → Models", target.Agent), err)
 	}
-	return TextAnswer{Text: res.Text, AgentID: res.AgentID, Model: res.Model}, nil
+	return err
 }
 
 // unusableFinish refuses an answer the model did not finish: one cut at

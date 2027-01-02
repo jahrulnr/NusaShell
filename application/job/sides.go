@@ -44,6 +44,10 @@ func (d Deps) SideNotes(ctx context.Context, conv *aggregate.Conversation) (stri
 // as unknown, never as a failed turn.
 func (d Deps) sideNote(ctx context.Context, role string, side valueobject.FusionSide) string {
 	binding := side.Binding()
+	if binding.Combo() != "" {
+		facts := d.comboSideFacts(ctx, binding.Combo())
+		return "- " + role + ", " + facts.name + ": " + facts.reads()
+	}
 	if binding.Kind() == enum.RuntimeAgent {
 		facts := d.agentSideFacts(ctx, side)
 		return "- " + role + ", " + facts.name + ": " + facts.reads() + facts.contextText()
@@ -60,6 +64,39 @@ type sideFacts struct {
 	match     string
 	context   int
 	hasWindow bool
+}
+
+// comboSideFacts is what a side on a model combo can take in. It sees images
+// when one of its models does, because a handoff with an image asks that one
+// first.
+func (d Deps) comboSideFacts(ctx context.Context, comboID string) sideFacts {
+	facts := sideFacts{name: "a model combo"}
+	if d.Combos == nil {
+		return facts
+	}
+	facts.name = "the model combo “" + d.Combos.Name(ctx, comboID) + "”"
+	_, members, err := d.Combos.Usable(ctx, comboID, dservice.ComboPlace{Agents: true})
+	if err != nil {
+		return facts
+	}
+	known := true
+	for _, m := range members {
+		one := sideFacts{}
+		if m.Binding().Kind() == enum.RuntimeAgent {
+			one = d.agentSideFacts(ctx, m.FusionSide)
+		} else {
+			one = d.providerSideFacts(ctx, m.Binding())
+		}
+		if slices.Contains(one.inputs, enum.ModalityImage) {
+			facts.inputs = one.inputs
+			return facts
+		}
+		known = known && len(one.inputs) > 0
+	}
+	if known {
+		facts.inputs = []enum.Modality{enum.ModalityText}
+	}
+	return facts
 }
 
 // providerSideFacts reads an API side's model: the provider's own catalog

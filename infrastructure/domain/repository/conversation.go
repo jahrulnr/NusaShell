@@ -230,6 +230,21 @@ func (i ConversationInfo) HostWorkspace() string {
 	return i.Workspace
 }
 
+// Unrouted reports a room that has nothing to run on yet: no combo, no agent,
+// and no provider.
+func (i ConversationInfo) Unrouted() bool {
+	return i.ComboID == "" && i.Kind().UsesProviderRoute() && i.ProviderID == ""
+}
+
+// Route is what another room has to be given to run as this one does: an
+// agent and its model, or a provider and a model. A combo is given as one.
+func (i ConversationInfo) Route() (agentID, providerID, modelID string) {
+	if i.ComboID != "" {
+		return "", valueobject.ComboProviderID, i.ComboID
+	}
+	return i.AgentID, i.ProviderID, i.ModelID
+}
+
 // Kind is the room's runtime. A projection that already carries one wins,
 // so an active turn can answer with the kind it is running. Otherwise the
 // stored agent id is the only derivation.

@@ -171,12 +171,13 @@ func (j *Edit) Execute(execCtx context.Context) (err error) {
 		if err := d.pickCombo(conv, &j.ProviderID, &j.ModelID, &j.Opts); err != nil {
 			return err
 		}
-		ct, err := d.startCombo(ctx, conv, d.comboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID()), j.Input.Attachments, func(next turnExecutor) { j.exec = next })
+		ct, err := d.startCombo(ctx, conv, d.ComboPlace(ctx, conv.Environment(), conv.Marks(), conv.ProjectID()), j.Input.Attachments, func(next turnExecutor) { j.exec = next })
 		if err != nil {
 			return err
 		}
 		if ct != nil {
 			ctx = ct.bound(ctx)
+			j.fact.combo(ct)
 			if _, _, err := ct.open(ctx, conv, driver); err != nil {
 				return err
 			}
