@@ -130,7 +130,7 @@ func Model(args []string, stdout, stderr io.Writer) int {
 	if conv.ComboID != "" {
 		// The runtime below is the member that answered last.
 		fmt.Fprintf(stdout, "combo:    %s\n", conv.ComboID)
-		if conv.ProviderID == "" && conv.AgentID == "" {
+		if conv.Runtime != "agent" && conv.ProviderID == "" {
 			return 0
 		}
 	}
