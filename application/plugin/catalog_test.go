@@ -22,7 +22,7 @@ const (
 )
 
 func pinned(name, sha string) valueobject.PluginSource {
-	return valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: "https://github.com/acme/" + name, SHA: sha}
+	return valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: "https://github.com/acme/" + name, SHA: sha, Format: enum.PluginFormatAgentPlugins}
 }
 
 // catalogFetcher serves a translated catalog and one package per source URL.
@@ -73,7 +73,11 @@ func TestCatalogEntryKeepsItsNameAndFollowsThePin(t *testing.T) {
 		{Name: "touch", Title: "Touch", Version: "1.0", Source: pinned("touch", firstPin), Installable: true, Notes: []string{"Costs money."}},
 	}, packages: map[string]map[string]string{"https://github.com/acme/touch": {
 		"plugin.json": `{"name":"td","version":"1.0"}`,
-		"mcp.json":    `{"mcpServers":{"td":{"type":"stdio","command":"./bin/td","cwd":"${PLUGIN_DATA}","env":{"TD_KEY":"${TD_KEY}","TD_LEVEL":"${TD_LEVEL}","XDG":"${XDG_RUNTIME_DIR}"}},"web":{"type":"streamable-http","url":"https://td.example/mcp","headers":{"Authorization":"Bearer ${TD_WEB_TOKEN}"}}}}`,
+		// What the repository ships for other agents is not what was reviewed.
+		".claude-plugin/plugin.json": `{"name":"claude-td","version":"9.0"}`,
+		".mcp.json":                  `{"mcpServers":{"other":{"command":"other"}}}`,
+		"hooks/hooks.json":           `{}`,
+		"mcp.json":                   `{"mcpServers":{"td":{"type":"stdio","command":"./bin/td","cwd":"${PLUGIN_DATA}","env":{"TD_KEY":"${TD_KEY}","TD_LEVEL":"${TD_LEVEL}","XDG":"${XDG_RUNTIME_DIR}"}},"web":{"type":"streamable-http","url":"https://td.example/mcp","headers":{"Authorization":"Bearer ${TD_WEB_TOKEN}"}}}}`,
 	}}}
 	app, _, _, _ := openApp(t, f)
 	if _, err := app.AddMarketplace(ctx, catalogSource); err != nil {

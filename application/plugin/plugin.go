@@ -1086,9 +1086,6 @@ func (a *App) install(ctx context.Context, src valueobject.PluginSource, marketp
 		return View{}, err
 	}
 	defer ready.cleanup()
-	if entry != nil && entry.Unchecked && ready.manifest.Format == enum.PluginFormatBare {
-		return View{}, apperror.NewCoded(409, "plugin_not_portable", name+" has no package NusaShell can run: it is made for the agent its marketplace belongs to. Nothing was installed.", nil)
-	}
 	var old *aggregate.Plugin
 	existing, err := a.plugins.Get(ctx, ready.id)
 	if err == nil {
@@ -1155,9 +1152,12 @@ func (a *App) fetchInstall(ctx context.Context, src valueobject.PluginSource, ma
 	}
 	ready := installReady{src: src, dir: dir, revision: revision, cleanup: cleanup}
 	ready.fallback = fallbackName(src, dir)
-	manifest, err := a.files.Read(ctx, dir, ready.fallback)
+	manifest, err := a.files.Read(ctx, dir, ready.fallback, src.Format)
 	if err != nil {
 		cleanup()
+		if errors.Is(err, drepo.ErrPluginFormatMissing) {
+			return installReady{}, apperror.NewCoded(409, "plugin_not_portable", cmp.Or(name, ready.fallback)+" has no package NusaShell can run: it is made for the agent its marketplace belongs to. Nothing was installed.", err)
+		}
 		return installReady{}, apperror.New(400, "could not read plugin", err)
 	}
 	// A direct install of a marketplace root would silently become a different
@@ -1217,7 +1217,7 @@ func (a *App) storeInstall(ctx context.Context, ready installReady, old *aggrega
 		p.SetInstalled(ready.version, now)
 		p.SetConfig(old.Config())
 	}
-	stored, err := a.files.Read(ctx, installDir, ready.fallback)
+	stored, err := a.files.Read(ctx, installDir, ready.fallback, ready.src.Format)
 	if err != nil {
 		return View{}, apperror.New(500, "stored plugin is unreadable", err)
 	}

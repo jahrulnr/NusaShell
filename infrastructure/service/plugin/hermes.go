@@ -165,7 +165,7 @@ func hermesListing(name string, raw hermesEntry) valueobject.PluginMarketplaceEn
 		entry.Systems = append(entry.Systems, platform)
 	}
 	entry.Source = valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: strings.TrimSpace(raw.Repo), SHA: strings.ToLower(strings.TrimSpace(raw.SHA)),
-		Subdir: strings.Trim(strings.TrimSpace(raw.Subdir), "/")}
+		Subdir: strings.Trim(strings.TrimSpace(raw.Subdir), "/"), Format: enum.PluginFormatAgentPlugins}
 	// The catalog's promise is a reviewed commit. Without one there is nothing
 	// to install that anybody reviewed.
 	if err := entry.Source.Validate(); err != nil {

@@ -122,7 +122,7 @@ func (r *Repository) scan(row scanner) (*aggregate.Plugin, error) {
 	}
 	p.SetConfig(config)
 	dir := filepath.Join(r.root, filepath.FromSlash(rel))
-	manifest, readErr := r.Read(context.Background(), dir, id.Name())
+	manifest, readErr := r.Read(context.Background(), dir, id.Name(), source.Format)
 	problem := ""
 	if readErr != nil {
 		problem = readErr.Error()
@@ -313,7 +313,7 @@ type rawManifest struct {
 
 // Read normalizes one package directory. Disk layout and manifest syntax are
 // storage mechanics; the resulting value object is the format-independent inventory.
-func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueobject.PluginManifest, error) {
+func (r *Repository) Read(ctx context.Context, dir, fallbackName string, want enum.PluginFormat) (valueobject.PluginManifest, error) {
 	if err := ctx.Err(); err != nil {
 		return valueobject.PluginManifest{}, err
 	}
@@ -335,10 +335,16 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 		{filepath.Join(dir, ".cursor-plugin", "plugin.json"), enum.PluginFormatCursor},
 		{filepath.Join(dir, "plugin.json"), enum.PluginFormatAgentPlugins},
 	} {
+		if want != "" && candidate.format != want {
+			continue
+		}
 		if st, err := os.Stat(candidate.path); err == nil && !st.IsDir() {
 			manifestPath, format = candidate.path, candidate.format
 			break
 		}
+	}
+	if want != "" && manifestPath == "" {
+		return valueobject.PluginManifest{}, drepo.ErrPluginFormatMissing
 	}
 	m := valueobject.PluginManifest{Name: fallbackName, Format: format, Components: valueobject.PluginComponents{MCPServers: map[string]valueobject.PluginMCPServer{}}}
 	var raw rawManifest
@@ -435,6 +441,18 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 		}
 	}
 
+	// An Agent Plugins package is its skills and mcp.json. What lies beside them
+	// belongs to another format, which a catalog that names this one did not
+	// review.
+	if want == enum.PluginFormatAgentPlugins {
+		if m.Components.MCPServers, err = readMCP(dir, "mcp.json"); err != nil {
+			return m, err
+		}
+		m.Components.UserConfig = environmentSettings(m.Components.MCPServers)
+		sortUniqueStrings(&m.Components.Skills)
+		return m, nil
+	}
+
 	commandsDefault := readComponentFiles(dir, "commands", format == enum.PluginFormatCursor)
 	commandsDeclared, err := readPathList(raw.Commands)
 	if err != nil {
@@ -508,7 +526,7 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 		m.Components.Hooks = append(m.Components.Hooks, rel)
 	}
 
-	mcpServers, err := readDefaultMCP(dir)
+	mcpServers, err := readMCP(dir, ".mcp.json", "mcp.json")
 	if err != nil {
 		return m, err
 	}
@@ -540,16 +558,7 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 	// An Agent Plugins package has no settings of its own: the keys its servers
 	// read from the host's environment are the settings the owner fills in.
 	if format == enum.PluginFormatAgentPlugins && len(raw.UserConfig) == 0 {
-		settings := map[string]valueobject.PluginUserConfig{}
-		for _, server := range mcpServers {
-			for _, entry := range server.EnvSettings() {
-				entry.Required = entry.Required || settings[entry.Key].Required
-				settings[entry.Key] = entry
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(settings)) {
-			m.Components.UserConfig = append(m.Components.UserConfig, settings[name])
-		}
+		m.Components.UserConfig = environmentSettings(mcpServers)
 	}
 
 	if len(raw.UserConfig) > 0 {
@@ -605,6 +614,23 @@ func (r *Repository) Read(ctx context.Context, dir, fallbackName string) (valueo
 	sortUniqueStrings(&m.Components.Unsupported)
 	sortUniqueStrings(&m.Components.Missing)
 	return m, nil
+}
+
+// environmentSettings are the values the servers read from the environment, as
+// the settings the owner fills in.
+func environmentSettings(servers map[string]valueobject.PluginMCPServer) []valueobject.PluginUserConfig {
+	settings := map[string]valueobject.PluginUserConfig{}
+	for _, server := range servers {
+		for _, entry := range server.EnvSettings() {
+			entry.Required = entry.Required || settings[entry.Key].Required
+			settings[entry.Key] = entry
+		}
+	}
+	var out []valueobject.PluginUserConfig
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		out = append(out, settings[name])
+	}
+	return out
 }
 
 func pluginUserConfigType(kind string) string {
@@ -832,9 +858,9 @@ func readMCPFile(path string) (map[string]valueobject.PluginMCPServer, error) {
 	return out, nil
 }
 
-func readDefaultMCP(root string) (map[string]valueobject.PluginMCPServer, error) {
+func readMCP(root string, names ...string) (map[string]valueobject.PluginMCPServer, error) {
 	out := map[string]valueobject.PluginMCPServer{}
-	for _, name := range []string{".mcp.json", "mcp.json"} {
+	for _, name := range names {
 		path := filepath.Join(root, name)
 		if !isFile(path) {
 			continue

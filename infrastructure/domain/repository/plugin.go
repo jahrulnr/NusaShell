@@ -6,12 +6,17 @@ import (
 	"io/fs"
 
 	"github.com/jahrulnr/nusashell/infrastructure/domain/aggregate"
+	"github.com/jahrulnr/nusashell/infrastructure/domain/enum"
 	"github.com/jahrulnr/nusashell/infrastructure/domain/valueobject"
 )
 
 // ErrPluginMarketplaceNotFound reports a package root that holds no
 // marketplace manifest — distinct from a manifest that fails to parse.
 var ErrPluginMarketplaceNotFound = errors.New("plugin marketplace manifest not found")
+
+// ErrPluginFormatMissing reports a package without the manifest its source
+// names.
+var ErrPluginFormatMissing = errors.New("the package has no manifest of the format its catalog names")
 
 // PluginCatalogFile is where a marketplace directory holds a catalog NusaShell
 // translated itself (valueobject.PluginCatalog).
@@ -63,7 +68,9 @@ type PluginHooks struct {
 // PluginFiles is the installed packages on disk.
 type PluginFiles interface {
 	// Read normalizes the package at dir; fallbackName names a manifest-less one.
-	Read(ctx context.Context, dir, fallbackName string) (valueobject.PluginManifest, error)
+	// format picks one manifest and only what it covers; "" takes the first
+	// found and everything NusaShell knows beside it.
+	Read(ctx context.Context, dir, fallbackName string, format enum.PluginFormat) (valueobject.PluginManifest, error)
 	// Store copies the package at src into the cache for id at version and answers its directory. Atomic: a failed copy leaves nothing.
 	Store(ctx context.Context, src string, id valueobject.PluginID, version string) (string, error)
 	// Remove deletes id's cached versions, and its data directory unless keepData.

@@ -89,7 +89,7 @@ func TestHermesCatalogSaysWhatRunsHereAtThePinnedCommit(t *testing.T) {
 	got := fetchCatalog(t, f, src, nil)
 	p := got["portable"]
 	if !p.Installable || p.Unchecked || p.Title != "Portable One" || p.Version != "1.2" || p.Tier != "verified" || strings.Join(p.Systems, ",") != "darwin,linux" ||
-		p.Source != (valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: "https://github.com/acme/mono", SHA: testSHA, Subdir: "packages/one"}) {
+		p.Source != (valueobject.PluginSource{Kind: enum.PluginSourceGit, URL: "https://github.com/acme/mono", SHA: testSHA, Subdir: "packages/one", Format: enum.PluginFormatAgentPlugins}) {
 		t.Fatalf("portable = %+v", p)
 	}
 	if want := []string{hermesOAuth, "Needs a phone: it has to be on.", "Plain words."}; fmt.Sprint(p.Notes) != fmt.Sprint(want) {

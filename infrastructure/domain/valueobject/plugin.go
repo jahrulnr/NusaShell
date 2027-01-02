@@ -74,6 +74,9 @@ type PluginSource struct {
 	Subdir  string                `json:"subdir,omitempty"`
 	Package string                `json:"package,omitempty"`
 	Version string                `json:"version,omitempty"`
+	// Format names which of a package's manifests the catalog reviewed, for a
+	// repository that carries several; "" takes the first one found.
+	Format enum.PluginFormat `json:"format,omitempty"`
 }
 
 func (s PluginSource) Validate() error {
@@ -112,6 +115,9 @@ func (s PluginSource) Validate() error {
 		}
 	default:
 		return errors.New("plugin source kind is path, git, npm, or builtin")
+	}
+	if s.Format != "" && s.Format != enum.PluginFormatAgentPlugins {
+		return errors.New("a plugin source names no format but agent-plugins")
 	}
 	if s.SHA != "" {
 		if len(s.SHA) < 7 || len(s.SHA) > 40 {

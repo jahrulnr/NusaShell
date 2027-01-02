@@ -38,7 +38,7 @@ func TestReadNormalizesEverySupportedFormat(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.fixture, func(t *testing.T) {
-			m, err := r.Read(context.Background(), filepath.Join("testdata", tc.fixture), tc.fixture)
+			m, err := r.Read(context.Background(), filepath.Join("testdata", tc.fixture), tc.fixture, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,7 +86,7 @@ func TestReadNormalizesEverySupportedFormat(t *testing.T) {
 }
 
 func TestReadManifestInlineMCPOverridesFileServer(t *testing.T) {
-	m, err := New(nil, t.TempDir()).Read(context.Background(), filepath.Join("testdata", "claude"), "claude")
+	m, err := New(nil, t.TempDir()).Read(context.Background(), filepath.Join("testdata", "claude"), "claude", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestReadRefusesEscapingComponentPaths(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := New(nil, t.TempDir()).Read(context.Background(), dir, "escape-demo")
+			_, err := New(nil, t.TempDir()).Read(context.Background(), dir, "escape-demo", "")
 			if err == nil || !inError(err, "commands") {
 				t.Fatalf("err = %v, want commands escape refusal", err)
 			}
@@ -140,7 +140,7 @@ func TestReadRefusesASymlinkLeavingThePackage(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := New(nil, t.TempDir()).Read(context.Background(), dir, "escape-demo")
+	_, err := New(nil, t.TempDir()).Read(context.Background(), dir, "escape-demo", "")
 	if err == nil || !inError(err, "symlink") {
 		t.Fatalf("err = %v, want symlink refusal", err)
 	}
@@ -165,7 +165,7 @@ func TestReadRefusesANestedSymlinkLeavingThePackage(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := New(nil, t.TempDir()).Read(context.Background(), dir, "escape-demo")
+	_, err := New(nil, t.TempDir()).Read(context.Background(), dir, "escape-demo", "")
 	if err == nil || !inError(err, "symlink") {
 		t.Fatalf("err = %v, want symlink refusal", err)
 	}
@@ -180,7 +180,7 @@ func TestReadReportsMissingDeclaredSkillsAndKeepsInlineMCP(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "missing-demo")
+	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "missing-demo", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestReadReportsMissingDeclaredComponentsWithoutFailing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "missing-demo")
+	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "missing-demo", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestReadKeepsUserConfigOrder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "order")
+	m, err := New(nil, t.TempDir()).Read(context.Background(), dir, "order", "")
 	if err != nil {
 		t.Fatal(err)
 	}

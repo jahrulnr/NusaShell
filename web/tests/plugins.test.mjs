@@ -941,7 +941,7 @@ test('a server without its program offers the install, says what it changes, and
     extra: {
       'GET /api/plugin-tools/node': () => offer(),
       'POST /api/plugin-tools/node/install': () => { installed = true; return offer(); },
-      'GET /api/plugins/': () => view(),
+      'GET /api/plugins': (call) => (call.url === '/api/plugins' ? { data: [] } : view()),
       'POST /api/plugins': () => view(),
     },
   });
